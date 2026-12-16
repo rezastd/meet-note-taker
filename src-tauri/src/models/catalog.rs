@@ -144,20 +144,44 @@ pub fn catalog_artifacts() -> Vec<ModelArtifact> {
         },
         ModelArtifact {
             id: "runtime-whisper-cli".into(),
-            name: "whisper.cpp CLI Runtime (Windows x64)".into(),
+            name: if cfg!(target_os = "macos") {
+                "whisper.cpp CLI Runtime (macOS Metal via Homebrew)".into()
+            } else {
+                "whisper.cpp CLI Runtime (Windows x64)".into()
+            },
             kind: "runtime".into(),
-            description: "Prebuilt native whisper-cli.exe engine for local transcription.".into(),
+            description: if cfg!(target_os = "macos") {
+                "Installs whisper-cli with Apple Silicon Metal support via Homebrew (brew install whisper-cpp).".into()
+            } else {
+                "Prebuilt native whisper-cli.exe engine for local transcription.".into()
+            },
             size_mb: 12,
-            url: "https://api.github.com/repos/ggml-org/whisper.cpp/releases?per_page=10".into(),
-            archive_type: "github_release".into(),
+            url: if cfg!(target_os = "macos") {
+                "https://formulae.brew.sh/formula/whisper-cpp".into()
+            } else {
+                "https://api.github.com/repos/ggml-org/whisper.cpp/releases?per_page=10".into()
+            },
+            archive_type: if cfg!(target_os = "macos") {
+                "homebrew_whisper".into()
+            } else {
+                "github_release".into()
+            },
             relative_path: "bin/whisper".into(),
             recommended: true,
         },
         ModelArtifact {
             id: "runtime-sherpa-onnx".into(),
-            name: "sherpa-onnx Diarization Runtime (Windows x64)".into(),
+            name: if cfg!(target_os = "macos") {
+                "sherpa-onnx Diarization Runtime (macOS Universal2)".into()
+            } else {
+                "sherpa-onnx Diarization Runtime (Windows x64)".into()
+            },
             kind: "runtime".into(),
-            description: "Prebuilt sherpa-onnx offline speaker diarization CLI binary.".into(),
+            description: if cfg!(target_os = "macos") {
+                "Prebuilt sherpa-onnx offline speaker diarization binary for Apple Silicon & Intel Macs.".into()
+            } else {
+                "Prebuilt sherpa-onnx offline speaker diarization CLI binary.".into()
+            },
             size_mb: 35,
             url: "https://api.github.com/repos/k2-fsa/sherpa-onnx/releases?per_page=10".into(),
             archive_type: "github_release".into(),

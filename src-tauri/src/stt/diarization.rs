@@ -32,6 +32,22 @@ pub fn diarize_wav_local(app_data_dir: &Path, wav_path: &Path) -> AppResult<Vec<
         if let Ok(joined) = std::env::join_paths(search_paths) {
             cmd.env("PATH", joined);
         }
+        #[cfg(target_os = "macos")]
+        {
+            let mut dyld = vec![cli_dir.to_path_buf()];
+            if let Some(parent) = cli_dir.parent() {
+                let lib_dir = parent.join("lib");
+                if lib_dir.is_dir() {
+                    dyld.push(lib_dir);
+                }
+            }
+            if let Some(existing) = std::env::var_os("DYLD_LIBRARY_PATH") {
+                dyld.extend(std::env::split_paths(&existing));
+            }
+            if let Ok(joined) = std::env::join_paths(dyld) {
+                cmd.env("DYLD_LIBRARY_PATH", joined);
+            }
+        }
     }
     #[cfg(target_os = "windows")]
     {

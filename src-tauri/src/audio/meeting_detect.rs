@@ -52,7 +52,54 @@ fn find_active_mic_app() -> Option<String> {
     None
 }
 
-#[cfg(not(target_os = "windows"))]
+#[cfg(target_os = "macos")]
+fn find_active_mic_app() -> Option<String> {
+    use std::process::Command;
+
+    let audio_active = Command::new("ioreg")
+        .args(["-r", "-c", "IOAudioEngine"])
+        .output()
+        .ok()
+        .map(|o| {
+            let s = String::from_utf8_lossy(&o.stdout);
+            s.contains("\"IOAudioEngineState\" = 1")
+        })
+        .unwrap_or(false)
+        || Command::new("pmset")
+            .args(["-g", "assertions"])
+            .output()
+            .ok()
+            .map(|o| {
+                let s = String::from_utf8_lossy(&o.stdout).to_ascii_lowercase();
+                s.contains("coreaudiod")
+            })
+            .unwrap_or(false);
+
+    if !audio_active {
+        return None;
+    }
+
+    let ps = Command::new("ps").args(["-axo", "comm"]).output().ok()?;
+    let procs = String::from_utf8_lossy(&ps.stdout).to_ascii_lowercase();
+    let known_apps = [
+        ("zoom.us", "Zoom"),
+        ("microsoft teams", "Microsoft Teams"),
+        ("msteams", "Microsoft Teams"),
+        ("discord", "Discord"),
+        ("slack", "Slack"),
+        ("webex", "Webex"),
+        ("facetime", "FaceTime"),
+    ];
+
+    for (needle, label) in known_apps {
+        if procs.contains(needle) {
+            return Some(label.to_string());
+        }
+    }
+    None
+}
+
+#[cfg(not(any(target_os = "windows", target_os = "macos")))]
 fn find_active_mic_app() -> Option<String> {
     None
 }

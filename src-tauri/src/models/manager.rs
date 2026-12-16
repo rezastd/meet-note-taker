@@ -128,6 +128,15 @@ pub fn resolve_diarization_models(app_data_dir: &Path) -> Option<(PathBuf, PathB
 }
 
 fn which_in_path(bin: &str) -> Result<PathBuf, ()> {
+    #[cfg(target_os = "macos")]
+    {
+        for dir in ["/opt/homebrew/bin", "/usr/local/bin"] {
+            let candidate = Path::new(dir).join(bin);
+            if candidate.is_file() {
+                return Ok(candidate);
+            }
+        }
+    }
     let paths = std::env::var_os("PATH").ok_or(())?;
     for dir in std::env::split_paths(&paths) {
         let candidate = dir.join(bin);
@@ -202,10 +211,19 @@ fn archive_type_for_name(name: &str) -> Option<&'static str> {
     }
 }
 
-/// Selects the best Windows x64 archive `(download_url, archive_type)` from GitHub releases.
+/// Selects the best archive `(download_url, archive_type)` from GitHub releases for the current OS.
 pub fn select_release_asset(
     artifact_id: &str,
     releases: &[GitHubRelease],
+) -> Option<(String, String)> {
+    select_release_asset_for_os(artifact_id, releases, std::env::consts::OS)
+}
+
+/// Selects the best archive `(download_url, archive_type)` from GitHub releases for `target_os`.
+pub fn select_release_asset_for_os(
+    artifact_id: &str,
+    releases: &[GitHubRelease],
+    target_os: &str,
 ) -> Option<(String, String)> {
     match artifact_id {
         "runtime-whisper-cli" => {
@@ -245,15 +263,19 @@ pub fn select_release_asset(
             None
         }
         "runtime-sherpa-onnx" => {
+            let platform_needle = if target_os == "macos" {
+                "osx-universal2"
+            } else {
+                "win-x64"
+            };
             for rel in releases
                 .iter()
                 .filter(|r| !r.draft && r.tag_name.starts_with('v'))
             {
-                // Prefer full shared win-x64 build without cuda/directml/no-tts
                 if let Some(preferred) = rel.assets.iter().find(|a| {
                     let n = a.name.to_ascii_lowercase();
                     archive_type_for_name(&n).is_some()
-                        && n.contains("win-x64")
+                        && n.contains(platform_needle)
                         && n.contains("shared")
                         && !n.contains("cuda")
                         && !n.contains("directml")
@@ -263,11 +285,10 @@ pub fn select_release_asset(
                         return Some((preferred.browser_download_url.clone(), kind.to_string()));
                     }
                 }
-                // Accept any shared win-x64 build (e.g. -no-tts) if full build not present
                 if let Some(shared) = rel.assets.iter().find(|a| {
                     let n = a.name.to_ascii_lowercase();
                     archive_type_for_name(&n).is_some()
-                        && n.contains("win-x64")
+                        && n.contains(platform_needle)
                         && n.contains("shared")
                         && !n.contains("cuda")
                         && !n.contains("directml")
@@ -276,10 +297,11 @@ pub fn select_release_asset(
                         return Some((shared.browser_download_url.clone(), kind.to_string()));
                     }
                 }
-                // Fallback to any win-x64 archive
                 if let Some(fallback) = rel.assets.iter().find(|a| {
                     let n = a.name.to_ascii_lowercase();
-                    archive_type_for_name(&n).is_some() && n.contains("win-x64")
+                    archive_type_for_name(&n).is_some()
+                        && (n.contains(platform_needle)
+                            || (target_os == "macos" && n.contains("osx-arm64")))
                 }) {
                     if let Some(kind) = archive_type_for_name(&fallback.name) {
                         return Some((fallback.browser_download_url.clone(), kind.to_string()));
@@ -322,6 +344,34 @@ pub async fn download_artifact(
     };
 
     emit(0, None, "downloading", None);
+
+    if artifact.archive_type == "homebrew_whisper" {
+        let brew = which_in_path("brew").map_err(|_| {
+            let msg = "Homebrew not found. Install Homebrew (https://brew.sh) or run 'brew install whisper-cpp' in Terminal.".to_string();
+            emit(0, None, "error", Some(msg.clone()));
+            AppError::NotFound(msg)
+        })?;
+        let out = tokio::task::spawn_blocking(move || {
+            std::process::Command::new(brew)
+                .args(["install", "whisper-cpp"])
+                .output()
+        })
+        .await
+        .map_err(|e| AppError::Io(std::io::Error::other(e.to_string())))??;
+
+        if !out.status.success() {
+            let stderr = String::from_utf8_lossy(&out.stderr);
+            let msg = format!("brew install whisper-cpp failed: {}", stderr.trim());
+            emit(0, None, "error", Some(msg.clone()));
+            return Err(AppError::Io(std::io::Error::other(msg)));
+        }
+
+        emit(1, Some(1), "completed", None);
+        return list_model_statuses(app_data_dir)
+            .into_iter()
+            .find(|s| s.artifact.id == artifact_id)
+            .ok_or_else(|| AppError::NotFound(artifact_id.to_string()));
+    }
 
     let client = reqwest::Client::builder()
         .user_agent("Folio-MeetNoteTaker/0.1")
@@ -421,6 +471,10 @@ pub async fn download_artifact(
             let mut archive = Archive::new(decompressor);
             archive.unpack(&extract_dest)?;
         }
+        #[cfg(unix)]
+        {
+            ensure_unix_executables(&extract_dest);
+        }
         let _ = std::fs::remove_file(&target_file);
     }
 
@@ -451,6 +505,33 @@ pub fn delete_artifact(app_data_dir: &Path, artifact_id: &str) -> AppResult<()> 
         }
     }
     Ok(())
+}
+
+#[cfg(unix)]
+fn ensure_unix_executables(dir: &Path) {
+    use std::os::unix::fs::PermissionsExt;
+    let mut stack = vec![dir.to_path_buf()];
+    while let Some(cur) = stack.pop() {
+        if let Ok(entries) = std::fs::read_dir(&cur) {
+            for entry in entries.flatten() {
+                let p = entry.path();
+                if p.is_dir() {
+                    stack.push(p);
+                } else if p
+                    .parent()
+                    .and_then(|par| par.file_name())
+                    .and_then(|s| s.to_str())
+                    == Some("bin")
+                {
+                    if let Ok(meta) = std::fs::metadata(&p) {
+                        let mut perms = meta.permissions();
+                        perms.set_mode(perms.mode() | 0o755);
+                        let _ = std::fs::set_permissions(&p, perms);
+                    }
+                }
+            }
+        }
+    }
 }
 
 #[cfg(test)]
@@ -547,5 +628,44 @@ mod tests {
         );
 
         let _ = std::fs::remove_dir_all(&tmp);
+    }
+
+    #[test]
+    fn selects_sherpa_macos_universal2() {
+        let releases = vec![
+            GitHubRelease {
+                tag_name: "speaker-segmentation-models".into(),
+                draft: false,
+                prerelease: false,
+                assets: vec![GitHubAsset {
+                    name: "sherpa-onnx-pyannote-segmentation-3-0.tar.bz2".into(),
+                    browser_download_url: "https://example.com/model.tar.bz2".into(),
+                }],
+            },
+            GitHubRelease {
+                tag_name: "v1.12.23".into(),
+                draft: false,
+                prerelease: false,
+                assets: vec![
+                    GitHubAsset {
+                        name: "sherpa-onnx-v1.12.23-win-x64-shared.tar.bz2".into(),
+                        browser_download_url: "https://example.com/win.tar.bz2".into(),
+                    },
+                    GitHubAsset {
+                        name: "sherpa-onnx-v1.12.23-osx-universal2-shared.tar.bz2".into(),
+                        browser_download_url: "https://example.com/osx-universal2-shared.tar.bz2"
+                            .into(),
+                    },
+                ],
+            },
+        ];
+
+        let picked =
+            select_release_asset_for_os("runtime-sherpa-onnx", &releases, "macos").unwrap();
+        assert_eq!(
+            picked.0,
+            "https://example.com/osx-universal2-shared.tar.bz2"
+        );
+        assert_eq!(picked.1, "tar.bz2");
     }
 }
