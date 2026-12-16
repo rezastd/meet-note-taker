@@ -1,5 +1,5 @@
 import React from "react";
-import { Mic, Square, Volume2 } from "lucide-react";
+import { Mic, Moon, Square, Volume2 } from "lucide-react";
 
 interface RecordingBarProps {
   isRecording: boolean;
@@ -7,6 +7,7 @@ interface RecordingBarProps {
   micLevel: number;
   systemLevel: number;
   transcriptionMessage: string | null;
+  liveNotesBadge: string | null;
   onStartRecording: () => void;
   onStopRecording: () => void;
 }
@@ -47,6 +48,7 @@ export const RecordingBar: React.FC<RecordingBarProps> = ({
   micLevel,
   systemLevel,
   transcriptionMessage,
+  liveNotesBadge,
   onStartRecording,
   onStopRecording,
 }) => {
@@ -99,6 +101,14 @@ export const RecordingBar: React.FC<RecordingBarProps> = ({
                 <Volume2 className="w-3.5 h-3.5" />
                 <LevelBars level={systemLevel} active={true} />
               </div>
+              <span
+                className="inline-flex items-center gap-1 pl-1 text-[11.5px]"
+                title="System sleep prevented while recording"
+                style={{ color: "var(--ink-muted)" }}
+              >
+                <Moon className="w-3 h-3" />
+                {liveNotesBadge ? liveNotesBadge : "Awake"}
+              </span>
             </div>
           </>
         ) : (

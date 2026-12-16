@@ -1,6 +1,7 @@
 use crate::audio::resample::{
     downmix_to_mono, f32_to_i16, resample_mono_f32, rms_level, VadChunk, VadChunker,
 };
+use crate::audio::wakelock::WakeLockGuard;
 use crate::error::{AppError, AppResult};
 use hound::{SampleFormat, WavSpec, WavWriter};
 use serde::Serialize;
@@ -37,9 +38,14 @@ pub struct RecordingHandle {
     stop_flag: Arc<AtomicBool>,
     started_at: Instant,
     threads: Vec<JoinHandle<()>>,
+    _wake_lock: WakeLockGuard,
 }
 
 impl RecordingHandle {
+    pub fn stop_flag(&self) -> Arc<AtomicBool> {
+        self.stop_flag.clone()
+    }
+
     pub fn stop(self) -> (PathBuf, i64) {
         self.stop_flag.store(true, Ordering::SeqCst);
         for h in self.threads {
@@ -421,6 +427,7 @@ mod platform {
             stop_flag,
             started_at,
             threads: vec![t_mic, t_sys, t_mix],
+            _wake_lock: WakeLockGuard::acquire(),
         })
     }
 }
@@ -720,6 +727,7 @@ mod platform {
             stop_flag,
             started_at,
             threads: vec![t_mic, t_sys, t_mix],
+            _wake_lock: WakeLockGuard::acquire(),
         })
     }
 }

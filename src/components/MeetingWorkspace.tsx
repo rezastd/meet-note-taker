@@ -32,6 +32,11 @@ interface MeetingWorkspaceProps {
   onEnhanceNotes: (templateId: string) => Promise<void>;
   isEnhancing: boolean;
   enhanceStreamText: string;
+  liveNotesEnabled: boolean;
+  liveNotesIntervalSecs: number;
+  liveNotesStatusText: string | null;
+  liveNotesStreamText: string;
+  onToggleLiveNotes: () => Promise<void>;
   onCopyMarkdown: () => Promise<void>;
   onExportMarkdown: () => Promise<void>;
   audioRef: React.RefObject<HTMLAudioElement | null>;
@@ -78,6 +83,11 @@ export const MeetingWorkspace: React.FC<MeetingWorkspaceProps> = ({
   onEnhanceNotes,
   isEnhancing,
   enhanceStreamText,
+  liveNotesEnabled,
+  liveNotesIntervalSecs,
+  liveNotesStatusText,
+  liveNotesStreamText,
+  onToggleLiveNotes,
   onCopyMarkdown,
   onExportMarkdown,
   audioRef,
@@ -150,7 +160,11 @@ export const MeetingWorkspace: React.FC<MeetingWorkspaceProps> = ({
     };
   }, [meeting.id, meeting.audioPath, meeting.status, meeting.durationSecs]);
 
-  const renderedEnhanced = isEnhancing ? enhanceStreamText : enhancedNotes;
+  const renderedEnhanced = isEnhancing
+    ? enhanceStreamText
+    : liveNotesStreamText
+    ? liveNotesStreamText
+    : enhancedNotes;
 
   const handleCopy = async () => {
     await onCopyMarkdown();
@@ -214,6 +228,27 @@ export const MeetingWorkspace: React.FC<MeetingWorkspaceProps> = ({
             {meeting.localOnly ? <Lock className="w-3 h-3" /> : <Unlock className="w-3 h-3" />}
             {meeting.localOnly ? "Local only" : "Hybrid allowed"}
           </button>
+
+          {meeting.status === "recording" && (
+            <button
+              type="button"
+              onClick={onToggleLiveNotes}
+              title="Toggle near-realtime automatic note updates while recording"
+              className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full text-[12px] border cursor-pointer transition-colors"
+              style={{
+                backgroundColor: liveNotesEnabled ? "var(--accent-subtle)" : "transparent",
+                borderColor: liveNotesEnabled ? "var(--accent)" : "var(--border-hairline)",
+                color: liveNotesEnabled ? "var(--accent)" : "var(--ink-secondary)",
+              }}
+            >
+              <Sparkles className="w-3 h-3" />
+              {liveNotesStatusText
+                ? liveNotesStatusText
+                : liveNotesEnabled
+                ? `Auto-notes (${liveNotesIntervalSecs}s)`
+                : "Auto-notes off"}
+            </button>
+          )}
         </div>
 
         <div className="flex items-center gap-2 shrink-0">

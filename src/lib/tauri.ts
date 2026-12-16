@@ -61,6 +61,9 @@ const mockSettings: AppSettings = {
   micDeviceId: "",
   loopbackDeviceId: "",
   diarizationEnabled: true,
+  liveSttUseLocal: true,
+  liveNotesEnabled: true,
+  liveNotesIntervalSecs: 60,
 };
 
 const mockMeeting: MeetingDetail = {

@@ -5,6 +5,9 @@ import { api, isTauriEnv, listenEvent } from "./lib/tauri";
 import type {
   AppSettings,
   AudioLevelPayload,
+  LiveNotesStatusPayload,
+  LiveNotesUpdatedPayload,
+  LiveSttStatusPayload,
   LlmStreamChunkPayload,
   MeetingDetail,
   MeetingDetectedPayload,
@@ -37,6 +40,8 @@ export function App() {
   const [systemLevel, setSystemLevel] = useState(0);
 
   const [transcriptionProgress, setTranscriptionProgress] = useState<string | null>(null);
+  const [liveNotesStatusText, setLiveNotesStatusText] = useState<string | null>(null);
+  const [liveNotesStreamText, setLiveNotesStreamText] = useState("");
   const [isEnhancing, setIsEnhancing] = useState(false);
   const [enhanceStreamText, setEnhanceStreamText] = useState("");
   const [isAskingAi, setIsAskingAi] = useState(false);
@@ -164,9 +169,62 @@ export function App() {
 
     listenEvent<TranscriptSegment>("transcript-segment", (seg) => {
       if (seg.meetingId === activeMeetingIdRef.current) {
+        setActiveMeeting((prev) => {
+          if (!prev || prev.id !== seg.meetingId) return prev;
+          const hasSpeaker = prev.speakers.some((s) => s.speakerKey === seg.speakerKey);
+          const nextSpeakers = hasSpeaker
+            ? prev.speakers
+            : [
+                ...prev.speakers,
+                {
+                  id: `live-${seg.speakerKey}`,
+                  meetingId: prev.id,
+                  speakerKey: seg.speakerKey,
+                  displayName: seg.speakerKey === "you" ? "You" : "Remote",
+                  color: seg.speakerKey === "you" ? "#1F5E4B" : "#3B6E8C",
+                },
+              ];
+          return {
+            ...prev,
+            speakers: nextSpeakers,
+            segments: [...prev.segments, seg],
+          };
+        });
+      }
+    }).then((u) => unlisteners.push(u));
+
+    listenEvent<LiveSttStatusPayload>("live-stt-status", (p) => {
+      if (p.meetingId === activeMeetingIdRef.current) {
+        if (p.status === "error" || p.status === "warning") {
+          setTranscriptionProgress(p.message);
+        }
+      }
+    }).then((u) => unlisteners.push(u));
+
+    listenEvent<LiveNotesStatusPayload>("live-notes-status", (p) => {
+      if (p.meetingId !== activeMeetingIdRef.current) return;
+      if (p.status === "updating") {
+        setLiveNotesStreamText("");
+        setLiveNotesStatusText("Updating notes...");
+      } else if (p.status === "updated" && p.updatedAt) {
+        setLiveNotesStreamText("");
+        const timeStr = new Date(p.updatedAt).toLocaleTimeString(undefined, {
+          hour: "2-digit",
+          minute: "2-digit",
+        });
+        setLiveNotesStatusText(`Updated ${timeStr}`);
+      } else if (p.status === "error") {
+        setLiveNotesStreamText("");
+        setLiveNotesStatusText("Auto-notes paused");
+      }
+    }).then((u) => unlisteners.push(u));
+
+    listenEvent<LiveNotesUpdatedPayload>("live-notes-updated", (p) => {
+      if (p.meetingId === activeMeetingIdRef.current) {
+        setLiveNotesStreamText("");
         setActiveMeeting((prev) =>
-          prev && prev.id === seg.meetingId
-            ? { ...prev, segments: [...prev.segments, seg] }
+          prev && prev.id === p.meetingId
+            ? { ...prev, enhancedNotes: p.enhancedNotes }
             : prev
         );
       }
@@ -200,6 +258,13 @@ export function App() {
       } else if (chunk.streamId === activeStreamIdRef.current.qa) {
         if (!chunk.done) {
           setQaStreamingText((prev) => prev + chunk.delta);
+        }
+      } else if (
+        chunk.streamId.startsWith("live-notes-") &&
+        chunk.meetingId === activeMeetingIdRef.current
+      ) {
+        if (!chunk.done) {
+          setLiveNotesStreamText((prev) => prev + chunk.delta);
         }
       }
     }).then((u) => unlisteners.push(u));
@@ -406,6 +471,14 @@ export function App() {
     }
   };
 
+  const handleToggleLiveNotes = async () => {
+    if (!settings) return;
+    const next = !settings.liveNotesEnabled;
+    const updated = await api.updateSettings({ live_notes_enabled: String(next) });
+    setSettings(updated);
+    if (!next) setLiveNotesStatusText(null);
+  };
+
   const completeOnboarding = async () => {
     const updated = await api.updateSettings({ onboarding_completed: "true" });
     setSettings(updated);
@@ -439,6 +512,11 @@ export function App() {
             onEnhanceNotes={handleEnhanceNotes}
             isEnhancing={isEnhancing}
             enhanceStreamText={enhanceStreamText}
+            liveNotesEnabled={settings?.liveNotesEnabled ?? true}
+            liveNotesIntervalSecs={settings?.liveNotesIntervalSecs ?? 60}
+            liveNotesStatusText={liveNotesStatusText}
+            liveNotesStreamText={liveNotesStreamText}
+            onToggleLiveNotes={handleToggleLiveNotes}
             onCopyMarkdown={handleCopyMarkdown}
             onExportMarkdown={handleExportMarkdown}
             audioRef={audioRef}
@@ -515,6 +593,7 @@ export function App() {
         micLevel={micLevel}
         systemLevel={systemLevel}
         transcriptionMessage={transcriptionProgress}
+        liveNotesBadge={liveNotesStatusText}
         onStartRecording={() => handleStartRecording(true)}
         onStopRecording={handleStopRecording}
       />

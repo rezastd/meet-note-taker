@@ -17,6 +17,7 @@ use crate::db::{
 use crate::error::{AppError, AppResult};
 use crate::export::{render_meeting_markdown, sync_to_obsidian};
 use crate::llm::client::{discover_models, stream_chat_completion};
+use crate::llm::live_notes::spawn_live_notes_worker;
 use crate::llm::prompts::{build_enhance_messages, build_qa_messages};
 use crate::models::catalog::{detect_hardware, HardwareInfo, ModelStatus};
 use crate::models::manager::{delete_artifact, download_artifact, list_model_statuses};
@@ -234,6 +235,13 @@ async fn start_recording(
         settings.loopback_device_id,
         vad_tx,
     )?;
+
+    spawn_live_notes_worker(
+        app.clone(),
+        state.db.clone(),
+        meeting.id.clone(),
+        handle.stop_flag(),
+    );
 
     {
         let mut guard = state.recording.lock().unwrap();

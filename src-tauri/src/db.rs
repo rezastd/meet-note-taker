@@ -117,6 +117,9 @@ pub struct AppSettings {
     pub mic_device_id: String,
     pub loopback_device_id: String,
     pub diarization_enabled: bool,
+    pub live_stt_use_local: bool,
+    pub live_notes_enabled: bool,
+    pub live_notes_interval_secs: i64,
 }
 
 const SPEAKER_COLORS: &[&str] = &[
@@ -307,6 +310,9 @@ impl Database {
             ("mic_device_id", ""),
             ("loopback_device_id", ""),
             ("diarization_enabled", "true"),
+            ("live_stt_use_local", "true"),
+            ("live_notes_enabled", "true"),
+            ("live_notes_interval_secs", "60"),
         ];
 
         for (k, v) in defaults {
@@ -355,6 +361,12 @@ impl Database {
             mic_device_id: get("mic_device_id", ""),
             loopback_device_id: get("loopback_device_id", ""),
             diarization_enabled: get_bool("diarization_enabled", true),
+            live_stt_use_local: get_bool("live_stt_use_local", true),
+            live_notes_enabled: get_bool("live_notes_enabled", true),
+            live_notes_interval_secs: get("live_notes_interval_secs", "60")
+                .parse::<i64>()
+                .unwrap_or(60)
+                .clamp(15, 600),
         })
     }
 

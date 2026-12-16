@@ -48,6 +48,27 @@ pub fn resolve_whisper_model_path(app_data_dir: &Path, model_id_or_path: &str) -
     None
 }
 
+/// Picks the best installed local Whisper model for live streaming:
+/// tries `preferred_live`, then `fallback_final`, then any installed catalog Whisper model.
+pub fn resolve_best_live_whisper_model(
+    app_data_dir: &Path,
+    preferred_live: &str,
+    fallback_final: &str,
+) -> Option<String> {
+    if resolve_whisper_model_path(app_data_dir, preferred_live).is_some() {
+        return Some(preferred_live.to_string());
+    }
+    if resolve_whisper_model_path(app_data_dir, fallback_final).is_some() {
+        return Some(fallback_final.to_string());
+    }
+    for id in ["whisper-small", "whisper-large-v3-turbo-q5_0", "whisper-medium"] {
+        if resolve_whisper_model_path(app_data_dir, id).is_some() {
+            return Some(id.to_string());
+        }
+    }
+    None
+}
+
 pub fn find_executable_in_dir(dir: &Path, candidates: &[&str]) -> Option<PathBuf> {
     if !dir.exists() {
         return None;

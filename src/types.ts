@@ -90,6 +90,9 @@ export interface AppSettings {
   micDeviceId: string;
   loopbackDeviceId: string;
   diarizationEnabled: boolean;
+  liveSttUseLocal: boolean;
+  liveNotesEnabled: boolean;
+  liveNotesIntervalSecs: number;
 }
 
 export interface AudioDeviceInfo {
@@ -162,4 +165,23 @@ export interface HardwareInfo {
 export interface MeetingDetectedPayload {
   appName: string;
   detectedAt: string;
+}
+
+export interface LiveSttStatusPayload {
+  meetingId: string;
+  status: string;
+  message: string;
+}
+
+export interface LiveNotesStatusPayload {
+  meetingId: string;
+  status: "updating" | "updated" | "error" | string;
+  updatedAt: string | null;
+  message: string | null;
+}
+
+export interface LiveNotesUpdatedPayload {
+  meetingId: string;
+  enhancedNotes: string;
+  updatedAt: string;
 }

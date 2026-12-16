@@ -33,6 +33,7 @@ thiserror = "2"
 zip = "2"
 bzip2 = "0.4"
 tar = "0.4"
+base64 = "0.22"
 
 [target.'cfg(target_os = "windows")'.dependencies]
 wasapi = "0.17"

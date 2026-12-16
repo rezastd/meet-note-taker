@@ -25,6 +25,7 @@ const LLM_PRESETS = [
   { id: "local_lmstudio", label: "LM Studio (Local)", baseUrl: "http://localhost:1234/v1" },
   { id: "local_llamacpp", label: "llama-server (Local)", baseUrl: "http://localhost:8080/v1" },
   { id: "openai", label: "OpenAI", baseUrl: "https://api.openai.com/v1" },
+  { id: "gemini", label: "Google Gemini", baseUrl: "https://generativelanguage.googleapis.com/v1beta/openai" },
   { id: "openrouter", label: "OpenRouter", baseUrl: "https://openrouter.ai/api/v1" },
   { id: "groq", label: "Groq", baseUrl: "https://api.groq.com/openai/v1" },
   { id: "deepseek", label: "DeepSeek", baseUrl: "https://api.deepseek.com/v1" },
@@ -33,6 +34,7 @@ const LLM_PRESETS = [
 
 const STT_PRESETS = [
   { id: "local", label: "Local whisper.cpp + sherpa-onnx", baseUrl: "" },
+  { id: "gemini", label: "Google Gemini Audio (Multimodal + Diarization)", baseUrl: "https://generativelanguage.googleapis.com/v1beta" },
   { id: "openai_compat", label: "OpenAI / Groq / Whisper API", baseUrl: "https://api.openai.com/v1" },
 ];
 
@@ -90,6 +92,9 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
         mic_device_id: form.micDeviceId,
         loopback_device_id: form.loopbackDeviceId,
         diarization_enabled: String(form.diarizationEnabled),
+        live_stt_use_local: String(form.liveSttUseLocal),
+        live_notes_enabled: String(form.liveNotesEnabled),
+        live_notes_interval_secs: String(form.liveNotesIntervalSecs),
       };
       if (sttApiKey.trim()) patch.stt_api_key = sttApiKey.trim();
       if (llmApiKey.trim()) patch.llm_api_key = llmApiKey.trim();
@@ -225,7 +230,9 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                           sttProvider: e.target.value,
                           sttBaseUrl: p?.baseUrl || f.sttBaseUrl,
                           sttModel:
-                            e.target.value === "openai_compat"
+                            e.target.value === "gemini"
+                              ? "gemini-2.5-flash"
+                              : e.target.value === "openai_compat"
                               ? "whisper-1"
                               : "whisper-large-v3-turbo-q5_0",
                         }));
@@ -314,7 +321,13 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                         type="password"
                         value={sttApiKey}
                         onChange={(e) => setSttApiKey(e.target.value)}
-                        placeholder={form.sttHasApiKey ? "••••••••••••" : "sk-..."}
+                        placeholder={
+                          form.sttHasApiKey
+                            ? "••••••••••••"
+                            : form.sttProvider === "gemini"
+                            ? "AIza..."
+                            : "sk-..."
+                        }
                         className="w-full px-3 py-2 rounded-lg border outline-none"
                         style={{
                           backgroundColor: "var(--bg-surface)",
@@ -324,6 +337,17 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                     </label>
                   </div>
                 )}
+
+                <label className="flex items-center gap-2 pt-1 text-[13px] cursor-pointer">
+                  <input
+                    type="checkbox"
+                    checked={form.liveSttUseLocal}
+                    onChange={(e) =>
+                      setForm((f) => ({ ...f, liveSttUseLocal: e.target.checked }))
+                    }
+                  />
+                  Always use local Whisper for real-time live captions while recording
+                </label>
               </section>
 
               <hr style={{ borderColor: "var(--border-hairline)" }} />
@@ -344,6 +368,10 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                           ...f,
                           llmProvider: e.target.value,
                           llmBaseUrl: preset?.baseUrl || f.llmBaseUrl,
+                          llmModel:
+                            e.target.value === "gemini"
+                              ? "gemini-2.5-flash"
+                              : f.llmModel,
                         }));
                       }}
                       className="w-full px-3 py-2 rounded-lg border outline-none"
@@ -445,6 +473,43 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                         borderColor: "var(--border-hairline)",
                       }}
                     />
+                  </label>
+                </div>
+
+                <div className="pt-2 grid grid-cols-1 sm:grid-cols-2 gap-3 items-center">
+                  <label className="flex items-center gap-2 text-[13px] cursor-pointer">
+                    <input
+                      type="checkbox"
+                      checked={form.liveNotesEnabled}
+                      onChange={(e) =>
+                        setForm((f) => ({ ...f, liveNotesEnabled: e.target.checked }))
+                      }
+                    />
+                    Auto-update meeting notes while recording
+                  </label>
+
+                  <label className="block space-y-1 text-[13px]">
+                    <span style={{ color: "var(--ink-secondary)" }}>Live Update Interval</span>
+                    <select
+                      value={form.liveNotesIntervalSecs}
+                      onChange={(e) =>
+                        setForm((f) => ({
+                          ...f,
+                          liveNotesIntervalSecs: Number(e.target.value),
+                        }))
+                      }
+                      disabled={!form.liveNotesEnabled}
+                      className="w-full px-3 py-2 rounded-lg border outline-none disabled:opacity-50"
+                      style={{
+                        backgroundColor: "var(--bg-surface)",
+                        borderColor: "var(--border-hairline)",
+                      }}
+                    >
+                      <option value={30}>Every 30 seconds</option>
+                      <option value={60}>Every 1 minute</option>
+                      <option value={120}>Every 2 minutes</option>
+                      <option value={180}>Every 3 minutes</option>
+                    </select>
                   </label>
                 </div>
               </section>

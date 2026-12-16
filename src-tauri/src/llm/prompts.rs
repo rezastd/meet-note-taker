@@ -132,3 +132,120 @@ pub fn build_qa_messages(
 
     msgs
 }
+
+/// Builds a rolling near-realtime update prompt for an in-progress meeting,
+/// integrating any previous live summary, rough notes, and latest transcript lines.
+pub fn build_live_update_messages(meeting: &MeetingDetail, template: &Template) -> Vec<ChatMessage> {
+    let lang_directive = if meeting.summary_language == "same" || meeting.summary_language.trim().is_empty() {
+        "Write in the same primary language used in the transcript (or rough notes).".to_string()
+    } else {
+        format!("Write the output in {}.", meeting.summary_language)
+    };
+
+    let system_prompt = format!(
+        "You are Folio, updating live meeting notes in real time while a call is still happening.\n\
+         Produce concise, well-organized Markdown notes incorporating new topics, decisions, and action items from the live transcript while preserving all key points from the user's rough notes and the previous note snapshot.\n\
+         Rules:\n\
+         - Keep formatting clean and scannable (Overview so far, Key Points, Decisions / Action Items).\n\
+         - Ground every point strictly in the provided transcript and rough notes. Do not invent facts.\n\
+         - {lang_directive}\n\
+         - Output clean Markdown only (no outer code fences).\n\
+         \n\
+         Template Guidance ({}):\n\
+         {}",
+        template.name, template.system_prompt
+    );
+
+    let prev = if meeting.enhanced_notes.trim().is_empty() {
+        "(None yet — first live summary pass.)"
+    } else {
+        meeting.enhanced_notes.trim()
+    };
+
+    let rough = if meeting.manual_notes.trim().is_empty() {
+        "(None)"
+    } else {
+        meeting.manual_notes.trim()
+    };
+
+    let transcript = format_transcript_for_llm(meeting);
+
+    let user_prompt = format!(
+        "Meeting Title (in progress): {}\n\n\
+         === PREVIOUS LIVE NOTES ===\n{}\n\n\
+         === USER'S ROUGH NOTES ===\n{}\n\n\
+         === LIVE TRANSCRIPT SO FAR ===\n{}",
+        meeting.title, prev, rough, transcript
+    );
+
+    vec![
+        ChatMessage {
+            role: "system".into(),
+            content: system_prompt,
+        },
+        ChatMessage {
+            role: "user".into(),
+            content: user_prompt,
+        },
+    ]
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::db::{Speaker, TranscriptSegment};
+
+    #[test]
+    fn builds_live_update_prompt_preserving_notes() {
+        let meeting = MeetingDetail {
+            id: "m1".into(),
+            title: "Sprint Sync".into(),
+            created_at: "2026-12-16T10:00:00Z".into(),
+            updated_at: "2026-12-16T10:05:00Z".into(),
+            duration_secs: 0,
+            status: "recording".into(),
+            audio_path: None,
+            local_only: false,
+            language: "auto".into(),
+            summary_language: "same".into(),
+            template_id: "tpl-general".into(),
+            manual_notes: "- Check release blocker".into(),
+            enhanced_notes: "## Overview\nReviewed sprint goals.".into(),
+            source_type: "live".into(),
+            tags: vec![],
+            speakers: vec![Speaker {
+                id: "s1".into(),
+                meeting_id: "m1".into(),
+                speaker_key: "you".into(),
+                display_name: "You".into(),
+                color: "#1F5E4B".into(),
+            }],
+            segments: vec![TranscriptSegment {
+                id: "seg1".into(),
+                meeting_id: "m1".into(),
+                channel: "mic".into(),
+                speaker_key: "you".into(),
+                start_ms: 60_000,
+                end_ms: 65_000,
+                text: "Let's deploy the hotfix today.".into(),
+                is_final: false,
+                pass: "live".into(),
+            }],
+            qa_messages: vec![],
+        };
+        let tpl = Template {
+            id: "tpl-general".into(),
+            name: "General Meeting".into(),
+            description: "".into(),
+            system_prompt: "Overview and actions".into(),
+            is_builtin: true,
+            created_at: "".into(),
+        };
+
+        let msgs = build_live_update_messages(&meeting, &tpl);
+        assert_eq!(msgs.len(), 2);
+        assert!(msgs[1].content.contains("Reviewed sprint goals."));
+        assert!(msgs[1].content.contains("- Check release blocker"));
+        assert!(msgs[1].content.contains("[01:00] You: Let's deploy the hotfix today."));
+    }
+}

@@ -84,10 +84,10 @@ impl VadChunker {
     pub fn new(sample_rate: u32) -> Self {
         Self {
             sample_rate,
-            threshold_rms: 0.012,
-            hangover_samples: (sample_rate as usize * 700) / 1000,
-            min_chunk_samples: (sample_rate as usize * 1200) / 1000,
-            max_chunk_samples: sample_rate as usize * 14,
+            threshold_rms: 0.008,
+            hangover_samples: (sample_rate as usize * 500) / 1000,
+            min_chunk_samples: (sample_rate as usize * 800) / 1000,
+            max_chunk_samples: sample_rate as usize * 6,
             buffer: Vec::new(),
             in_speech: false,
             silence_counter: 0,
