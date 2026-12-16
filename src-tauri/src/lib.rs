@@ -10,6 +10,7 @@ pub mod stt;
 use crate::audio::capture::{list_audio_devices, start_dual_capture, AudioDeviceInfo, RecordingHandle};
 use crate::audio::import::decode_audio_to_16k_mono_wav;
 use crate::audio::meeting_detect::spawn_meeting_detector;
+use crate::audio::server::{start_audio_server, AudioServerInfo};
 use crate::db::{
     AppSettings, Database, MeetingDetail, MeetingSummary, QaMessage, Speaker, Template,
 };
@@ -36,6 +37,7 @@ pub struct AppState {
     pub app_data_dir: PathBuf,
     pub recording: Mutex<Option<RecordingHandle>>,
     pub is_recording: Arc<AtomicBool>,
+    pub audio_server: AudioServerInfo,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -516,6 +518,29 @@ fn delete_model(state: State<'_, AppState>, artifact_id: String) -> AppResult<()
     delete_artifact(&state.app_data_dir, &artifact_id)
 }
 
+#[tauri::command]
+fn get_audio_url(state: State<'_, AppState>, meeting_id: String) -> AppResult<Option<String>> {
+    let meeting = state.db.get_meeting(&meeting_id)?;
+    if meeting.status == "recording" {
+        return Ok(None);
+    }
+    let Some(path_str) = meeting.audio_path else {
+        return Ok(None);
+    };
+    let path = std::path::Path::new(&path_str);
+    let Ok(meta) = std::fs::metadata(path) else {
+        return Ok(None);
+    };
+    if !meta.is_file() || meta.len() <= 44 {
+        return Ok(None);
+    }
+    let ver = format!("{}-{}", meeting.duration_secs, meta.len());
+    Ok(Some(format!(
+        "http://127.0.0.1:{}/audio/{}/{}.wav?v={}",
+        state.audio_server.port, state.audio_server.token, meeting.id, ver
+    )))
+}
+
 fn setup_tray(app: &AppHandle) -> tauri::Result<()> {
     let show_item = MenuItem::with_id(app, "show", "Open Folio", true, None::<&str>)?;
     let toggle_rec_item = MenuItem::with_id(
@@ -599,12 +624,15 @@ pub fn run() {
 
             let is_recording = Arc::new(AtomicBool::new(false));
             spawn_meeting_detector(app.handle().clone(), db.clone(), is_recording.clone());
+            let audio_server = start_audio_server(db.clone())
+                .map_err(|e| std::io::Error::other(e.to_string()))?;
 
             app.manage(AppState {
                 db,
                 app_data_dir,
                 recording: Mutex::new(None),
                 is_recording,
+                audio_server,
             });
 
             let _ = setup_tray(app.handle());
@@ -637,6 +665,7 @@ pub fn run() {
             list_models,
             download_model,
             delete_model,
+            get_audio_url,
         ])
         .run(tauri::generate_context!())
         .expect("error while running Folio");

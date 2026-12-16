@@ -13,7 +13,7 @@ import {
   Unlock,
 } from "lucide-react";
 import type { MeetingDetail, Template } from "../types";
-import { toAssetUrl } from "../lib/tauri";
+import { api } from "../lib/tauri";
 
 interface MeetingWorkspaceProps {
   meeting: MeetingDetail;
@@ -90,6 +90,7 @@ export const MeetingWorkspace: React.FC<MeetingWorkspaceProps> = ({
   );
   const [editingEnhanced, setEditingEnhanced] = useState(false);
   const [copied, setCopied] = useState(false);
+  const [audioSrc, setAudioSrc] = useState<string | null>(null);
 
   useEffect(() => {
     setTitle(meeting.title);
@@ -130,7 +131,25 @@ export const MeetingWorkspace: React.FC<MeetingWorkspaceProps> = ({
     return () => clearTimeout(t);
   }, [title]);
 
-  const audioSrc = toAssetUrl(meeting.audioPath);
+  useEffect(() => {
+    let cancelled = false;
+    if (!meeting.audioPath || meeting.status === "recording") {
+      setAudioSrc(null);
+      return;
+    }
+    api
+      .getAudioUrl(meeting.id)
+      .then((url) => {
+        if (!cancelled) setAudioSrc(url);
+      })
+      .catch(() => {
+        if (!cancelled) setAudioSrc(null);
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [meeting.id, meeting.audioPath, meeting.status, meeting.durationSecs]);
+
   const renderedEnhanced = isEnhancing ? enhanceStreamText : enhancedNotes;
 
   const handleCopy = async () => {
@@ -353,7 +372,14 @@ export const MeetingWorkspace: React.FC<MeetingWorkspaceProps> = ({
                 borderColor: "var(--border-hairline)",
               }}
             >
-              <audio ref={audioRef} controls src={audioSrc} className="w-full h-8" />
+              <audio
+                key={audioSrc}
+                ref={audioRef}
+                controls
+                preload="metadata"
+                src={audioSrc}
+                className="w-full h-8"
+              />
             </div>
           )}
 

@@ -221,6 +221,9 @@ export const api = {
       ? invoke("get_recording_status")
       : Promise.resolve({ isRecording: false, meetingId: null }),
 
+  getAudioUrl: (meetingId: string): Promise<string | null> =>
+    isTauriEnv() ? invoke("get_audio_url", { meetingId }) : Promise.resolve(null),
+
   startRecording: (meetingId?: string): Promise<MeetingDetail> =>
     invoke("start_recording", { meetingId: meetingId ?? null }),
 
