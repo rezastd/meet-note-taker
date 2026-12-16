@@ -1,0 +1,133 @@
+@import "tailwindcss";
+@import "./tokens.css";
+
+* {
+  box-sizing: border-box;
+}
+
+html,
+body,
+#root {
+  height: 100%;
+  margin: 0;
+  padding: 0;
+  background-color: var(--bg-canvas);
+  color: var(--ink-primary);
+  font-family: var(--font-sans);
+  font-size: 15px;
+  line-height: 1.6;
+  -webkit-font-smoothing: antialiased;
+}
+
+button,
+input,
+select,
+textarea {
+  font-family: inherit;
+  color: inherit;
+}
+
+:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 2px;
+}
+
+.font-serif-display {
+  font-family: var(--font-serif);
+}
+
+.font-mono-time {
+  font-family: var(--font-mono);
+  font-variant-numeric: tabular-nums;
+}
+
+/* Custom subtle scrollbars */
+::-webkit-scrollbar {
+  width: 7px;
+  height: 7px;
+}
+::-webkit-scrollbar-track {
+  background: transparent;
+}
+::-webkit-scrollbar-thumb {
+  background: var(--border-strong);
+  border-radius: 999px;
+}
+::-webkit-scrollbar-thumb:hover {
+  background: var(--ink-muted);
+}
+
+/* Markdown editorial styling */
+.folio-markdown {
+  max-width: 68ch;
+  color: var(--ink-primary);
+  line-height: 1.72;
+}
+
+.folio-markdown h1,
+.folio-markdown h2,
+.folio-markdown h3 {
+  font-family: var(--font-serif);
+  font-weight: 500;
+  color: var(--ink-primary);
+  letter-spacing: -0.015em;
+  margin-top: 1.5em;
+  margin-bottom: 0.55em;
+  line-height: 1.3;
+}
+
+.folio-markdown h1 {
+  font-size: 1.55rem;
+}
+.folio-markdown h2 {
+  font-size: 1.28rem;
+  border-bottom: 1px solid var(--border-hairline);
+  padding-bottom: 0.3em;
+}
+.folio-markdown h3 {
+  font-size: 1.08rem;
+}
+
+.folio-markdown p {
+  margin: 0.65em 0;
+}
+
+.folio-markdown ul,
+.folio-markdown ol {
+  margin: 0.6em 0 0.9em;
+  padding-left: 1.4em;
+}
+
+.folio-markdown li {
+  margin: 0.3em 0;
+}
+
+.folio-markdown strong {
+  font-weight: 600;
+  color: var(--ink-primary);
+}
+
+.folio-markdown blockquote {
+  border-left: 2px solid var(--accent);
+  margin: 0.9em 0;
+  padding: 0.2em 0 0.2em 1em;
+  color: var(--ink-secondary);
+}
+
+.folio-markdown code {
+  font-family: var(--font-mono);
+  font-size: 0.88em;
+  background: var(--bg-hover);
+  padding: 0.15em 0.35em;
+  border-radius: 4px;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  *,
+  *::before,
+  *::after {
+    animation-duration: 0.01ms !important;
+    animation-iteration-count: 1 !important;
+    transition-duration: 0.01ms !important;
+  }
+}

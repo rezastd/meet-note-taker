@@ -1,0 +1,39 @@
+[package]
+name = "folio"
+version = "0.1.0"
+description = "Folio — Local-first meeting note taker with transcription, diarization, and hybrid AI notes"
+authors = ["Folio"]
+edition = "2021"
+
+[lib]
+name = "folio_lib"
+crate-type = ["staticlib", "cdylib", "rlib"]
+
+[build-dependencies]
+tauri-build = { version = "2", features = [] }
+
+[dependencies]
+tauri = { version = "2", features = ["tray-icon", "protocol-asset"] }
+tauri-plugin-dialog = "2"
+tauri-plugin-notification = "2"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+tokio = { version = "1", features = ["full"] }
+rusqlite = { version = "0.32", features = ["bundled"] }
+reqwest = { version = "0.12", default-features = false, features = ["json", "multipart", "stream", "rustls-tls"] }
+futures-util = "0.3"
+uuid = { version = "1", features = ["v4"] }
+chrono = { version = "0.4", features = ["serde"] }
+hound = "3.5"
+symphonia = { version = "0.5", features = ["all"] }
+keyring = "3"
+url = "2"
+dirs = "5"
+thiserror = "2"
+zip = "2"
+bzip2 = "0.4"
+tar = "0.4"
+
+[target.'cfg(target_os = "windows")'.dependencies]
+wasapi = "0.17"
+winreg = "0.52"

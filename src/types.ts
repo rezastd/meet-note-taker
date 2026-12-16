@@ -1,0 +1,165 @@
+export interface MeetingSummary {
+  id: string;
+  title: string;
+  createdAt: string;
+  updatedAt: string;
+  durationSecs: number;
+  status: string;
+  localOnly: boolean;
+  sourceType: string;
+  preview: string;
+  speakerCount: number;
+}
+
+export interface Speaker {
+  id: string;
+  meetingId: string;
+  speakerKey: string;
+  displayName: string;
+  color: string;
+}
+
+export interface TranscriptSegment {
+  id: string;
+  meetingId: string;
+  channel: string;
+  speakerKey: string;
+  startMs: number;
+  endMs: number;
+  text: string;
+  isFinal: boolean;
+  pass: string;
+}
+
+export interface QaMessage {
+  id: string;
+  meetingId: string;
+  role: "user" | "assistant" | string;
+  content: string;
+  createdAt: string;
+}
+
+export interface MeetingDetail {
+  id: string;
+  title: string;
+  createdAt: string;
+  updatedAt: string;
+  durationSecs: number;
+  status: string;
+  audioPath: string | null;
+  localOnly: boolean;
+  language: string;
+  summaryLanguage: string;
+  templateId: string;
+  manualNotes: string;
+  enhancedNotes: string;
+  sourceType: string;
+  tags: string[];
+  speakers: Speaker[];
+  segments: TranscriptSegment[];
+  qaMessages: QaMessage[];
+}
+
+export interface Template {
+  id: string;
+  name: string;
+  description: string;
+  systemPrompt: string;
+  isBuiltin: boolean;
+  createdAt: string;
+}
+
+export interface AppSettings {
+  sttProvider: string;
+  sttBaseUrl: string;
+  sttModel: string;
+  sttLiveModel: string;
+  sttHasApiKey: boolean;
+  llmProvider: string;
+  llmBaseUrl: string;
+  llmModel: string;
+  llmHasApiKey: boolean;
+  strictLocalOnly: boolean;
+  theme: "light" | "dark" | "system" | string;
+  audioRetention: string;
+  obsidianVaultPath: string;
+  meetingDetectionEnabled: boolean;
+  defaultLanguage: string;
+  defaultSummaryLanguage: string;
+  onboardingCompleted: boolean;
+  micDeviceId: string;
+  loopbackDeviceId: string;
+  diarizationEnabled: boolean;
+}
+
+export interface AudioDeviceInfo {
+  id: string;
+  name: string;
+  kind: "mic" | "loopback";
+  isDefault: boolean;
+}
+
+export interface RecordingStatus {
+  isRecording: boolean;
+  meetingId: string | null;
+}
+
+export interface AudioLevelPayload {
+  meetingId: string;
+  micLevel: number;
+  systemLevel: number;
+  elapsedSecs: number;
+}
+
+export interface TranscriptionProgressPayload {
+  meetingId: string;
+  stage: string;
+  message: string;
+}
+
+export interface LlmStreamChunkPayload {
+  streamId: string;
+  meetingId: string;
+  delta: string;
+  done: boolean;
+}
+
+export interface ModelArtifact {
+  id: string;
+  name: string;
+  kind: "whisper" | "diarization" | "runtime" | string;
+  description: string;
+  sizeMb: number;
+  url: string;
+  archiveType: string;
+  relativePath: string;
+  recommended: boolean;
+}
+
+export interface ModelStatus {
+  artifact: ModelArtifact;
+  installed: boolean;
+  localPath: string | null;
+}
+
+export interface ModelDownloadProgress {
+  id: string;
+  downloadedBytes: number;
+  totalBytes: number | null;
+  stage: "downloading" | "extracting" | "completed" | "error" | string;
+  error: string | null;
+}
+
+export interface HardwareInfo {
+  os: string;
+  arch: string;
+  gpuName: string | null;
+  vramMb: number | null;
+  recommendedBackend: string;
+  recommendedWhisperModel: string;
+}
+
+export interface MeetingDetectedPayload {
+  appName: string;
+  detectedAt: string;
+}

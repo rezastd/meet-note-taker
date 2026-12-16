@@ -1,0 +1,457 @@
+import React, { useEffect, useRef, useState } from "react";
+import ReactMarkdown from "react-markdown";
+import remarkGfm from "remark-gfm";
+import {
+  Check,
+  Edit2,
+  MessageSquare,
+  PanelRightClose,
+  RefreshCw,
+  Send,
+  Sparkles,
+  Trash2,
+  Users,
+} from "lucide-react";
+import type { MeetingDetail, Speaker } from "../types";
+
+interface RightDrawerProps {
+  meeting: MeetingDetail;
+  isOpen: boolean;
+  onClose: () => void;
+  onRenameSpeaker: (speakerKey: string, newName: string) => Promise<void>;
+  onRetranscribe: () => Promise<void>;
+  onSeekAudio: (seconds: number) => void;
+  onAskAi: (question: string) => Promise<void>;
+  onClearQa: () => Promise<void>;
+  qaStreamingText: string;
+  isAskingAi: boolean;
+  transcriptionProgress: string | null;
+}
+
+function formatMs(ms: number): string {
+  const totalSecs = Math.max(0, Math.floor(ms / 1000));
+  const m = Math.floor(totalSecs / 60);
+  const s = totalSecs % 60;
+  return `${String(m).padStart(2, "0")}:${String(s).padStart(2, "0")}`;
+}
+
+export const RightDrawer: React.FC<RightDrawerProps> = ({
+  meeting,
+  isOpen,
+  onClose,
+  onRenameSpeaker,
+  onRetranscribe,
+  onSeekAudio,
+  onAskAi,
+  onClearQa,
+  qaStreamingText,
+  isAskingAi,
+  transcriptionProgress,
+}) => {
+  const [tab, setTab] = useState<"transcript" | "ask">("transcript");
+  const [selectedSpeaker, setSelectedSpeaker] = useState<string | null>(null);
+  const [editingSpeaker, setEditingSpeaker] = useState<Speaker | null>(null);
+  const [speakerDraft, setSpeakerDraft] = useState("");
+  const [question, setQuestion] = useState("");
+  const transcriptEndRef = useRef<HTMLDivElement | null>(null);
+  const qaEndRef = useRef<HTMLDivElement | null>(null);
+
+  useEffect(() => {
+    setSelectedSpeaker(null);
+    setEditingSpeaker(null);
+  }, [meeting.id]);
+
+  useEffect(() => {
+    if (meeting.status === "recording" && tab === "transcript") {
+      transcriptEndRef.current?.scrollIntoView({ behavior: "smooth" });
+    }
+  }, [meeting.segments.length, meeting.status, tab]);
+
+  useEffect(() => {
+    if (tab === "ask") {
+      qaEndRef.current?.scrollIntoView({ behavior: "smooth" });
+    }
+  }, [meeting.qaMessages.length, qaStreamingText, tab]);
+
+  if (!isOpen) return null;
+
+  const speakerMap = new Map(meeting.speakers.map((s) => [s.speakerKey, s]));
+  const filteredSegments = selectedSpeaker
+    ? meeting.segments.filter((seg) => seg.speakerKey === selectedSpeaker)
+    : meeting.segments;
+
+  const handleSaveSpeaker = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!editingSpeaker || !speakerDraft.trim()) return;
+    await onRenameSpeaker(editingSpeaker.speakerKey, speakerDraft.trim());
+    setEditingSpeaker(null);
+  };
+
+  const handleAskSubmit = async (e: React.FormEvent) => {
+    e.preventDefault();
+    const q = question.trim();
+    if (!q || isAskingAi) return;
+    setQuestion("");
+    await onAskAi(q);
+  };
+
+  return (
+    <aside
+      className="w-[380px] shrink-0 h-full flex flex-col border-l"
+      style={{
+        backgroundColor: "var(--bg-sidebar)",
+        borderColor: "var(--border-hairline)",
+      }}
+    >
+      {/* Tabs header */}
+      <div
+        className="px-3.5 py-2.5 border-b flex items-center justify-between gap-2"
+        style={{ borderColor: "var(--border-hairline)" }}
+      >
+        <div
+          className="flex items-center p-0.5 rounded-lg border"
+          style={{
+            backgroundColor: "var(--bg-canvas)",
+            borderColor: "var(--border-hairline)",
+          }}
+        >
+          <button
+            type="button"
+            onClick={() => setTab("transcript")}
+            className="flex items-center gap-1.5 px-2.5 py-1 rounded-md text-[12.5px] font-medium cursor-pointer transition-colors"
+            style={{
+              backgroundColor: tab === "transcript" ? "var(--bg-active)" : "transparent",
+              color: tab === "transcript" ? "var(--accent)" : "var(--ink-secondary)",
+            }}
+          >
+            <Users className="w-3.5 h-3.5" />
+            Transcript
+          </button>
+          <button
+            type="button"
+            onClick={() => setTab("ask")}
+            className="flex items-center gap-1.5 px-2.5 py-1 rounded-md text-[12.5px] font-medium cursor-pointer transition-colors"
+            style={{
+              backgroundColor: tab === "ask" ? "var(--bg-active)" : "transparent",
+              color: tab === "ask" ? "var(--accent)" : "var(--ink-secondary)",
+            }}
+          >
+            <MessageSquare className="w-3.5 h-3.5" />
+            Ask AI
+          </button>
+        </div>
+
+        <button
+          type="button"
+          onClick={onClose}
+          title="Close panel"
+          className="p-1.5 rounded-md cursor-pointer"
+          style={{ color: "var(--ink-secondary)" }}
+        >
+          <PanelRightClose className="w-4 h-4" />
+        </button>
+      </div>
+
+      {tab === "transcript" ? (
+        <div className="flex-1 flex flex-col min-h-0">
+          {/* Speaker bar & re-transcribe control */}
+          <div
+            className="px-3.5 py-2.5 border-b space-y-2"
+            style={{ borderColor: "var(--border-hairline)" }}
+          >
+            <div className="flex items-center justify-between gap-2">
+              <span className="text-[12px]" style={{ color: "var(--ink-secondary)" }}>
+                {meeting.segments.length} segments
+                {meeting.speakers.length > 0 ? `, ${meeting.speakers.length} speakers` : ""}
+              </span>
+              {meeting.audioPath && meeting.status !== "recording" && (
+                <button
+                  type="button"
+                  onClick={onRetranscribe}
+                  disabled={meeting.status === "transcribing"}
+                  className="inline-flex items-center gap-1 text-[12px] px-2 py-1 rounded-md border cursor-pointer disabled:opacity-50"
+                  style={{
+                    borderColor: "var(--border-hairline)",
+                    backgroundColor: "var(--bg-canvas)",
+                    color: "var(--ink-primary)",
+                  }}
+                >
+                  <RefreshCw
+                    className={`w-3 h-3 ${meeting.status === "transcribing" ? "animate-spin" : ""}`}
+                  />
+                  {meeting.status === "transcribing" ? "Processing..." : "Re-transcribe"}
+                </button>
+              )}
+            </div>
+
+            {transcriptionProgress && (
+              <div
+                className="text-[12px] px-2.5 py-1.5 rounded-md"
+                style={{
+                  backgroundColor: "var(--accent-subtle)",
+                  color: "var(--accent)",
+                }}
+              >
+                {transcriptionProgress}
+              </div>
+            )}
+
+            {meeting.speakers.length > 0 && (
+              <div className="flex flex-wrap items-center gap-1.5">
+                {meeting.speakers.map((sp) => {
+                  const active = selectedSpeaker === sp.speakerKey;
+                  return (
+                    <div
+                      key={sp.id}
+                      className="inline-flex items-center gap-1 rounded-full px-2 py-0.5 text-[12px] border"
+                      style={{
+                        backgroundColor: active ? "var(--bg-active)" : "var(--bg-canvas)",
+                        borderColor: active ? "var(--accent)" : "var(--border-hairline)",
+                      }}
+                    >
+                      <button
+                        type="button"
+                        onClick={() =>
+                          setSelectedSpeaker(active ? null : sp.speakerKey)
+                        }
+                        className="inline-flex items-center gap-1.5 cursor-pointer"
+                      >
+                        <span
+                          className="w-2 h-2 rounded-full"
+                          style={{ backgroundColor: sp.color }}
+                        />
+                        <span>{sp.displayName}</span>
+                      </button>
+                      <button
+                        type="button"
+                        title={`Rename ${sp.displayName}`}
+                        onClick={() => {
+                          setEditingSpeaker(sp);
+                          setSpeakerDraft(sp.displayName);
+                        }}
+                        className="p-0.5 opacity-60 hover:opacity-100 cursor-pointer"
+                      >
+                        <Edit2 className="w-2.5 h-2.5" />
+                      </button>
+                    </div>
+                  );
+                })}
+              </div>
+            )}
+
+            {editingSpeaker && (
+              <form onSubmit={handleSaveSpeaker} className="flex items-center gap-1.5 pt-1">
+                <input
+                  type="text"
+                  autoFocus
+                  value={speakerDraft}
+                  onChange={(e) => setSpeakerDraft(e.target.value)}
+                  placeholder="Speaker name"
+                  className="flex-1 px-2 py-1 text-[12.5px] rounded-md border outline-none"
+                  style={{
+                    backgroundColor: "var(--bg-canvas)",
+                    borderColor: "var(--accent)",
+                  }}
+                />
+                <button
+                  type="submit"
+                  className="p-1.5 rounded-md cursor-pointer"
+                  style={{
+                    backgroundColor: "var(--accent)",
+                    color: "var(--accent-ink)",
+                  }}
+                >
+                  <Check className="w-3.5 h-3.5" />
+                </button>
+              </form>
+            )}
+          </div>
+
+          {/* Segments feed */}
+          <div className="flex-1 overflow-y-auto px-3.5 py-3 space-y-3.5 pb-20">
+            {filteredSegments.length === 0 ? (
+              <div
+                className="text-center py-12 text-[13px]"
+                style={{ color: "var(--ink-muted)" }}
+              >
+                {meeting.status === "recording"
+                  ? "Listening... Live transcript lines will appear after each phrase."
+                  : "No transcript yet. Record a meeting or import an audio/video file."}
+              </div>
+            ) : (
+              filteredSegments.map((seg) => {
+                const sp = speakerMap.get(seg.speakerKey);
+                const displayName = sp?.displayName || seg.speakerKey;
+                const color = sp?.color || "var(--accent)";
+                return (
+                  <div key={seg.id} className="group">
+                    <div className="flex items-center justify-between gap-2 mb-0.5">
+                      <button
+                        type="button"
+                        onClick={() => {
+                          if (sp) {
+                            setEditingSpeaker(sp);
+                            setSpeakerDraft(sp.displayName);
+                          }
+                        }}
+                        className="inline-flex items-center gap-1.5 text-[12.5px] font-medium cursor-pointer hover:underline"
+                        style={{ color }}
+                      >
+                        {displayName}
+                      </button>
+                      <div className="flex items-center gap-1.5">
+                        {!seg.isFinal && (
+                          <span
+                            className="text-[10.5px] px-1.5 rounded"
+                            style={{
+                              backgroundColor: "var(--bg-hover)",
+                              color: "var(--ink-muted)",
+                            }}
+                          >
+                            Live
+                          </span>
+                        )}
+                        <button
+                          type="button"
+                          onClick={() => onSeekAudio(seg.startMs / 1000)}
+                          title="Jump audio to timestamp"
+                          className="font-mono-time text-[11.5px] cursor-pointer hover:underline"
+                          style={{ color: "var(--ink-muted)" }}
+                        >
+                          {formatMs(seg.startMs)}
+                        </button>
+                      </div>
+                    </div>
+                    <p
+                      className="text-[13.5px] leading-relaxed m-0"
+                      style={{ color: "var(--ink-primary)" }}
+                    >
+                      {seg.text}
+                    </p>
+                  </div>
+                );
+              })
+            )}
+            <div ref={transcriptEndRef} />
+          </div>
+        </div>
+      ) : (
+        <div className="flex-1 flex flex-col min-h-0">
+          <div className="flex-1 overflow-y-auto px-3.5 py-3 space-y-3">
+            {meeting.qaMessages.length === 0 && !qaStreamingText ? (
+              <div className="space-y-3 py-4">
+                <div className="flex items-center gap-2 text-[13px] font-medium">
+                  <Sparkles className="w-4 h-4" style={{ color: "var(--accent)" }} />
+                  Ask anything about this meeting
+                </div>
+                <p className="text-[12.5px] m-0" style={{ color: "var(--ink-secondary)" }}>
+                  Questions are grounded strictly in this meeting&apos;s notes and transcript.
+                </p>
+                <div className="space-y-1.5 pt-1">
+                  {[
+                    "List all action items and who owns each",
+                    "What key decisions were made?",
+                    "Draft a short follow-up email summarizing next steps",
+                  ].map((prompt) => (
+                    <button
+                      key={prompt}
+                      type="button"
+                      onClick={() => onAskAi(prompt)}
+                      className="w-full text-left text-[12.5px] px-3 py-2 rounded-lg border cursor-pointer transition-colors"
+                      style={{
+                        backgroundColor: "var(--bg-canvas)",
+                        borderColor: "var(--border-hairline)",
+                        color: "var(--ink-primary)",
+                      }}
+                    >
+                      {prompt}
+                    </button>
+                  ))}
+                </div>
+              </div>
+            ) : (
+              <>
+                {meeting.qaMessages.map((msg) => (
+                  <div
+                    key={msg.id}
+                    className={`rounded-xl px-3 py-2.5 text-[13.5px] ${
+                      msg.role === "user" ? "ml-6" : "mr-2 border"
+                    }`}
+                    style={{
+                      backgroundColor:
+                        msg.role === "user" ? "var(--bg-active)" : "var(--bg-canvas)",
+                      borderColor: "var(--border-hairline)",
+                    }}
+                  >
+                    {msg.role === "assistant" ? (
+                      <div className="folio-markdown text-[13.5px]">
+                        <ReactMarkdown remarkPlugins={[remarkGfm]}>{msg.content}</ReactMarkdown>
+                      </div>
+                    ) : (
+                      <span>{msg.content}</span>
+                    )}
+                  </div>
+                ))}
+                {qaStreamingText && (
+                  <div
+                    className="rounded-xl px-3 py-2.5 text-[13.5px] mr-2 border"
+                    style={{
+                      backgroundColor: "var(--bg-canvas)",
+                      borderColor: "var(--border-hairline)",
+                    }}
+                  >
+                    <div className="folio-markdown text-[13.5px]">
+                      <ReactMarkdown remarkPlugins={[remarkGfm]}>{qaStreamingText}</ReactMarkdown>
+                    </div>
+                  </div>
+                )}
+              </>
+            )}
+            <div ref={qaEndRef} />
+          </div>
+
+          <form
+            onSubmit={handleAskSubmit}
+            className="p-3 border-t flex items-center gap-2 pb-20"
+            style={{ borderColor: "var(--border-hairline)" }}
+          >
+            {meeting.qaMessages.length > 0 && (
+              <button
+                type="button"
+                onClick={onClearQa}
+                title="Clear conversation"
+                className="p-2 rounded-lg cursor-pointer"
+                style={{ color: "var(--ink-muted)" }}
+              >
+                <Trash2 className="w-4 h-4" />
+              </button>
+            )}
+            <input
+              type="text"
+              value={question}
+              onChange={(e) => setQuestion(e.target.value)}
+              placeholder="Ask about this meeting..."
+              disabled={isAskingAi}
+              className="flex-1 px-3 py-2 rounded-lg border text-[13px] outline-none"
+              style={{
+                backgroundColor: "var(--bg-canvas)",
+                borderColor: "var(--border-hairline)",
+              }}
+            />
+            <button
+              type="submit"
+              disabled={isAskingAi || !question.trim()}
+              className="p-2 rounded-lg cursor-pointer disabled:opacity-45"
+              style={{
+                backgroundColor: "var(--accent)",
+                color: "var(--accent-ink)",
+              }}
+            >
+              <Send className="w-4 h-4" />
+            </button>
+          </form>
+        </div>
+      )}
+    </aside>
+  );
+};

@@ -1,0 +1,285 @@
+import { convertFileSrc, invoke } from "@tauri-apps/api/core";
+import { listen, type UnlistenFn } from "@tauri-apps/api/event";
+import type {
+  AppSettings,
+  AudioDeviceInfo,
+  HardwareInfo,
+  MeetingDetail,
+  MeetingSummary,
+  ModelStatus,
+  QaMessage,
+  RecordingStatus,
+  Speaker,
+  Template,
+} from "../types";
+
+declare global {
+  interface Window {
+    __TAURI_INTERNALS__?: unknown;
+  }
+}
+
+export function isTauriEnv(): boolean {
+  return typeof window !== "undefined" && typeof window.__TAURI_INTERNALS__ !== "undefined";
+}
+
+export function toAssetUrl(path: string | null): string | null {
+  if (!path) return null;
+  if (!isTauriEnv()) return path;
+  return convertFileSrc(path);
+}
+
+export async function listenEvent<T>(
+  event: string,
+  handler: (payload: T) => void
+): Promise<UnlistenFn> {
+  if (!isTauriEnv()) {
+    return () => {};
+  }
+  return listen<T>(event, (e) => handler(e.payload));
+}
+
+// --- Browser preview mock state (only used when opened directly in browser outside Tauri) ---
+const mockSettings: AppSettings = {
+  sttProvider: "local",
+  sttBaseUrl: "https://api.openai.com/v1",
+  sttModel: "whisper-large-v3-turbo-q5_0",
+  sttLiveModel: "whisper-small",
+  sttHasApiKey: false,
+  llmProvider: "local_ollama",
+  llmBaseUrl: "http://localhost:11434/v1",
+  llmModel: "llama3.2",
+  llmHasApiKey: false,
+  strictLocalOnly: false,
+  theme: "system",
+  audioRetention: "keep_forever",
+  obsidianVaultPath: "",
+  meetingDetectionEnabled: true,
+  defaultLanguage: "auto",
+  defaultSummaryLanguage: "same",
+  onboardingCompleted: true,
+  micDeviceId: "",
+  loopbackDeviceId: "",
+  diarizationEnabled: true,
+};
+
+const mockMeeting: MeetingDetail = {
+  id: "preview-1",
+  title: "Q4 Architecture & Local AI Sync",
+  createdAt: new Date().toISOString(),
+  updatedAt: new Date().toISOString(),
+  durationSecs: 1420,
+  status: "ready",
+  audioPath: null,
+  localOnly: true,
+  language: "auto",
+  summaryLanguage: "same",
+  templateId: "tpl-general",
+  manualNotes:
+    "- Check RTX 4050 VRAM budget for turbo model\n- Need speaker renaming right in transcript\n- Strict local-only toggle per meeting",
+  enhancedNotes:
+    "## Overview\nThe team aligned on shipping Folio with bundled local transcription (`whisper.cpp`) and ONNX multi-speaker diarization (`sherpa-onnx`) on day one, keeping OpenAI-compatible APIs optional.\n\n## Key Decisions\n- **Audio Capture:** Record 16 kHz stereo WAV with Left = Mic (`You`) and Right = System Loopback (`Remote`).\n- **Privacy:** Enforce Strict Local-Only Mode in Rust so external endpoints are hard-blocked.\n\n## Action Items\n- **Alex:** Verify WASAPI loopback silence padding.\n- **Elena:** Finalize template prompts for 1:1s and Design Reviews.",
+  sourceType: "live",
+  tags: ["engineering"],
+  speakers: [
+    { id: "sp1", meetingId: "preview-1", speakerKey: "you", displayName: "You", color: "#1F5E4B" },
+    { id: "sp2", meetingId: "preview-1", speakerKey: "remote_0", displayName: "Elena", color: "#3B6E8C" },
+    { id: "sp3", meetingId: "preview-1", speakerKey: "remote_1", displayName: "Marcus", color: "#8C5E3B" },
+  ],
+  segments: [
+    {
+      id: "seg1",
+      meetingId: "preview-1",
+      channel: "system",
+      speakerKey: "remote_0",
+      startMs: 12000,
+      endMs: 18500,
+      text: "Let's walk through the dual-stream WASAPI capture and how speaker labels map onto remote audio.",
+      isFinal: true,
+      pass: "final",
+    },
+    {
+      id: "seg2",
+      meetingId: "preview-1",
+      channel: "mic",
+      speakerKey: "you",
+      startMs: 19000,
+      endMs: 25400,
+      text: "Mic goes directly to the You channel, and system loopback runs through local sherpa-onnx diarization.",
+      isFinal: true,
+      pass: "final",
+    },
+    {
+      id: "seg3",
+      meetingId: "preview-1",
+      channel: "system",
+      speakerKey: "remote_1",
+      startMs: 26200,
+      endMs: 32000,
+      text: "Great—and in Strict Local-Only Mode we should block any non-localhost URL before sending audio or text.",
+      isFinal: true,
+      pass: "final",
+    },
+  ],
+  qaMessages: [],
+};
+
+export const api = {
+  getSettings: (): Promise<AppSettings> =>
+    isTauriEnv() ? invoke("get_settings") : Promise.resolve({ ...mockSettings }),
+
+  updateSettings: (patch: Record<string, string>): Promise<AppSettings> =>
+    isTauriEnv()
+      ? invoke("update_settings", { patch })
+      : Promise.resolve({ ...mockSettings }),
+
+  listMeetings: (query?: string): Promise<MeetingSummary[]> =>
+    isTauriEnv()
+      ? invoke("list_meetings", { query: query || null })
+      : Promise.resolve([
+          {
+            id: mockMeeting.id,
+            title: mockMeeting.title,
+            createdAt: mockMeeting.createdAt,
+            updatedAt: mockMeeting.updatedAt,
+            durationSecs: mockMeeting.durationSecs,
+            status: mockMeeting.status,
+            localOnly: mockMeeting.localOnly,
+            sourceType: mockMeeting.sourceType,
+            preview: "The team aligned on shipping Folio with bundled local transcription...",
+            speakerCount: 3,
+          },
+        ]),
+
+  getMeeting: (id: string): Promise<MeetingDetail> =>
+    isTauriEnv() ? invoke("get_meeting", { id }) : Promise.resolve(mockMeeting),
+
+  createMeeting: (params?: {
+    title?: string;
+    localOnly?: boolean;
+    language?: string;
+    summaryLanguage?: string;
+    templateId?: string;
+  }): Promise<MeetingDetail> =>
+    isTauriEnv()
+      ? invoke("create_meeting", params ?? {})
+      : Promise.resolve({ ...mockMeeting, id: `preview-${Date.now()}`, title: params?.title || "New Meeting" }),
+
+  updateMeeting: (params: {
+    id: string;
+    title?: string;
+    manualNotes?: string;
+    enhancedNotes?: string;
+    localOnly?: boolean;
+    language?: string;
+    summaryLanguage?: string;
+    templateId?: string;
+    tags?: string[];
+  }): Promise<MeetingDetail> =>
+    isTauriEnv() ? invoke("update_meeting", params) : Promise.resolve(mockMeeting),
+
+  deleteMeeting: (id: string): Promise<void> =>
+    isTauriEnv() ? invoke("delete_meeting", { id }) : Promise.resolve(),
+
+  renameSpeaker: (
+    meetingId: string,
+    speakerKey: string,
+    newName: string
+  ): Promise<Speaker[]> =>
+    isTauriEnv()
+      ? invoke("rename_speaker", { meetingId, speakerKey, newName })
+      : Promise.resolve(mockMeeting.speakers),
+
+  listTemplates: (): Promise<Template[]> =>
+    isTauriEnv()
+      ? invoke("list_templates")
+      : Promise.resolve([
+          {
+            id: "tpl-general",
+            name: "General Meeting",
+            description: "Balanced summary, decisions, and action items.",
+            systemPrompt: "",
+            isBuiltin: true,
+            createdAt: new Date().toISOString(),
+          },
+        ]),
+
+  upsertTemplate: (params: {
+    id?: string;
+    name: string;
+    description: string;
+    systemPrompt: string;
+  }): Promise<Template> => invoke("upsert_template", params),
+
+  deleteTemplate: (id: string): Promise<void> => invoke("delete_template", { id }),
+
+  getAudioDevices: (): Promise<AudioDeviceInfo[]> =>
+    isTauriEnv() ? invoke("get_audio_devices") : Promise.resolve([]),
+
+  getRecordingStatus: (): Promise<RecordingStatus> =>
+    isTauriEnv()
+      ? invoke("get_recording_status")
+      : Promise.resolve({ isRecording: false, meetingId: null }),
+
+  startRecording: (meetingId?: string): Promise<MeetingDetail> =>
+    invoke("start_recording", { meetingId: meetingId ?? null }),
+
+  stopRecording: (runFinalPass = true): Promise<MeetingDetail> =>
+    invoke("stop_recording", { runFinalPass }),
+
+  importAudioFile: (filePath: string, title?: string): Promise<MeetingDetail> =>
+    invoke("import_audio_file", { filePath, title: title ?? null }),
+
+  retranscribeMeeting: (meetingId: string): Promise<void> =>
+    invoke("retranscribe_meeting", { meetingId }),
+
+  discoverLlmModels: (baseUrl: string, apiKeyOverride?: string): Promise<string[]> =>
+    invoke("discover_llm_models", {
+      baseUrl,
+      apiKeyOverride: apiKeyOverride ?? null,
+    }),
+
+  enhanceMeetingNotes: (
+    meetingId: string,
+    templateId: string,
+    streamId: string
+  ): Promise<MeetingDetail> =>
+    invoke("enhance_meeting_notes", { meetingId, templateId, streamId }),
+
+  askMeetingAi: (
+    meetingId: string,
+    question: string,
+    streamId: string
+  ): Promise<QaMessage> =>
+    invoke("ask_meeting_ai", { meetingId, question, streamId }),
+
+  clearMeetingQa: (meetingId: string): Promise<void> =>
+    invoke("clear_meeting_qa", { meetingId }),
+
+  exportMeetingMarkdown: (meetingId: string, targetPath?: string): Promise<string> =>
+    invoke("export_meeting_markdown", {
+      meetingId,
+      targetPath: targetPath ?? null,
+    }),
+
+  getHardwareInfo: (): Promise<HardwareInfo> =>
+    isTauriEnv()
+      ? invoke("get_hardware_info")
+      : Promise.resolve({
+          os: "windows",
+          arch: "x86_64",
+          gpuName: "NVIDIA GeForce RTX 4050 Laptop GPU",
+          vramMb: 6141,
+          recommendedBackend: "NVIDIA CUDA / Vulkan GPU acceleration",
+          recommendedWhisperModel: "whisper-large-v3-turbo-q5_0",
+        }),
+
+  listModels: (): Promise<ModelStatus[]> =>
+    isTauriEnv() ? invoke("list_models") : Promise.resolve([]),
+
+  downloadModel: (artifactId: string): Promise<ModelStatus> =>
+    invoke("download_model", { artifactId }),
+
+  deleteModel: (artifactId: string): Promise<void> =>
+    invoke("delete_model", { artifactId }),
+};

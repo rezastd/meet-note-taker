@@ -1,0 +1,643 @@
+pub mod audio;
+pub mod db;
+pub mod error;
+pub mod export;
+pub mod llm;
+pub mod models;
+pub mod security;
+pub mod stt;
+
+use crate::audio::capture::{list_audio_devices, start_dual_capture, AudioDeviceInfo, RecordingHandle};
+use crate::audio::import::decode_audio_to_16k_mono_wav;
+use crate::audio::meeting_detect::spawn_meeting_detector;
+use crate::db::{
+    AppSettings, Database, MeetingDetail, MeetingSummary, QaMessage, Speaker, Template,
+};
+use crate::error::{AppError, AppResult};
+use crate::export::{render_meeting_markdown, sync_to_obsidian};
+use crate::llm::client::{discover_models, stream_chat_completion};
+use crate::llm::prompts::{build_enhance_messages, build_qa_messages};
+use crate::models::catalog::{detect_hardware, HardwareInfo, ModelStatus};
+use crate::models::manager::{delete_artifact, download_artifact, list_model_statuses};
+use crate::stt::pipeline::{run_post_meeting_transcription, spawn_live_stt_worker};
+use serde::Serialize;
+use std::collections::HashMap;
+use std::path::PathBuf;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Mutex};
+use tauri::menu::{Menu, MenuItem};
+use tauri::tray::{MouseButton, MouseButtonState, TrayIconBuilder, TrayIconEvent};
+use tauri::{AppHandle, Emitter, Manager, State};
+use tokio::sync::mpsc;
+use uuid::Uuid;
+
+pub struct AppState {
+    pub db: Arc<Database>,
+    pub app_data_dir: PathBuf,
+    pub recording: Mutex<Option<RecordingHandle>>,
+    pub is_recording: Arc<AtomicBool>,
+}
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct RecordingStatus {
+    pub is_recording: bool,
+    pub meeting_id: Option<String>,
+}
+
+#[tauri::command]
+fn get_settings(state: State<'_, AppState>) -> AppResult<AppSettings> {
+    state.db.get_settings()
+}
+
+#[tauri::command]
+fn update_settings(
+    state: State<'_, AppState>,
+    patch: HashMap<String, String>,
+) -> AppResult<AppSettings> {
+    state.db.update_settings(patch)
+}
+
+#[tauri::command]
+fn list_meetings(
+    state: State<'_, AppState>,
+    query: Option<String>,
+) -> AppResult<Vec<MeetingSummary>> {
+    state.db.list_meetings(query.as_deref())
+}
+
+#[tauri::command]
+fn get_meeting(state: State<'_, AppState>, id: String) -> AppResult<MeetingDetail> {
+    state.db.get_meeting(&id)
+}
+
+#[tauri::command]
+fn create_meeting(
+    state: State<'_, AppState>,
+    title: Option<String>,
+    local_only: Option<bool>,
+    language: Option<String>,
+    summary_language: Option<String>,
+    template_id: Option<String>,
+) -> AppResult<MeetingDetail> {
+    state.db.create_meeting(
+        title,
+        "live",
+        local_only.unwrap_or(false),
+        language,
+        summary_language,
+        template_id,
+    )
+}
+
+#[tauri::command]
+#[allow(clippy::too_many_arguments)]
+fn update_meeting(
+    state: State<'_, AppState>,
+    id: String,
+    title: Option<String>,
+    manual_notes: Option<String>,
+    enhanced_notes: Option<String>,
+    local_only: Option<bool>,
+    language: Option<String>,
+    summary_language: Option<String>,
+    template_id: Option<String>,
+    tags: Option<Vec<String>>,
+) -> AppResult<MeetingDetail> {
+    let detail = state.db.update_meeting_fields(
+        &id,
+        title,
+        manual_notes,
+        enhanced_notes,
+        local_only,
+        language,
+        summary_language,
+        template_id,
+        tags,
+    )?;
+
+    if let Ok(settings) = state.db.get_settings() {
+        if !settings.obsidian_vault_path.trim().is_empty() {
+            let _ = sync_to_obsidian(&detail, &settings.obsidian_vault_path);
+        }
+    }
+
+    Ok(detail)
+}
+
+#[tauri::command]
+fn delete_meeting(state: State<'_, AppState>, id: String) -> AppResult<()> {
+    if let Some(audio_path) = state.db.delete_meeting(&id)? {
+        let p = PathBuf::from(audio_path);
+        if p.is_file() {
+            let _ = std::fs::remove_file(p);
+        }
+    }
+    Ok(())
+}
+
+#[tauri::command]
+fn rename_speaker(
+    state: State<'_, AppState>,
+    meeting_id: String,
+    speaker_key: String,
+    new_name: String,
+) -> AppResult<Vec<Speaker>> {
+    state.db.rename_speaker(&meeting_id, &speaker_key, &new_name)
+}
+
+#[tauri::command]
+fn list_templates(state: State<'_, AppState>) -> AppResult<Vec<Template>> {
+    state.db.list_templates()
+}
+
+#[tauri::command]
+fn upsert_template(
+    state: State<'_, AppState>,
+    id: Option<String>,
+    name: String,
+    description: String,
+    system_prompt: String,
+) -> AppResult<Template> {
+    state.db.upsert_template(id, name, description, system_prompt)
+}
+
+#[tauri::command]
+fn delete_template(state: State<'_, AppState>, id: String) -> AppResult<()> {
+    state.db.delete_template(&id)
+}
+
+#[tauri::command]
+fn get_audio_devices() -> Vec<AudioDeviceInfo> {
+    list_audio_devices()
+}
+
+#[tauri::command]
+fn get_recording_status(state: State<'_, AppState>) -> RecordingStatus {
+    let guard = state.recording.lock().unwrap();
+    RecordingStatus {
+        is_recording: guard.is_some(),
+        meeting_id: guard.as_ref().map(|h| h.meeting_id.clone()),
+    }
+}
+
+#[tauri::command]
+async fn start_recording(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    meeting_id: Option<String>,
+) -> AppResult<MeetingDetail> {
+    {
+        let guard = state.recording.lock().unwrap();
+        if guard.is_some() {
+            return Err(AppError::InvalidState(
+                "A recording is already in progress".into(),
+            ));
+        }
+    }
+
+    let settings = state.db.get_settings()?;
+    let meeting = match meeting_id {
+        Some(id) => state.db.get_meeting(&id)?,
+        None => state
+            .db
+            .create_meeting(None, "live", settings.strict_local_only, None, None, None)?,
+    };
+
+    let recordings_dir = state.app_data_dir.join("recordings");
+    std::fs::create_dir_all(&recordings_dir)?;
+    let wav_path = recordings_dir.join(format!("{}.wav", meeting.id));
+
+    state.db.set_meeting_audio_and_status(
+        &meeting.id,
+        Some(&wav_path.to_string_lossy()),
+        None,
+        "recording",
+    )?;
+
+    let (vad_tx, vad_rx) = mpsc::unbounded_channel();
+    spawn_live_stt_worker(
+        app.clone(),
+        state.db.clone(),
+        state.app_data_dir.clone(),
+        meeting.id.clone(),
+        vad_rx,
+    );
+
+    let handle = start_dual_capture(
+        app.clone(),
+        meeting.id.clone(),
+        wav_path,
+        settings.mic_device_id,
+        settings.loopback_device_id,
+        vad_tx,
+    )?;
+
+    {
+        let mut guard = state.recording.lock().unwrap();
+        *guard = Some(handle);
+    }
+    state.is_recording.store(true, Ordering::SeqCst);
+    let _ = app.emit("recording-state-changed", true);
+
+    if let Some(tray) = app.tray_by_id("main-tray") {
+        let _ = tray.set_tooltip(Some("Folio — Recording in progress"));
+    }
+
+    state.db.get_meeting(&meeting.id)
+}
+
+#[tauri::command]
+async fn stop_recording(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    run_final_pass: Option<bool>,
+) -> AppResult<MeetingDetail> {
+    let handle = {
+        let mut guard = state.recording.lock().unwrap();
+        guard
+            .take()
+            .ok_or_else(|| AppError::InvalidState("No recording in progress".into()))?
+    };
+    state.is_recording.store(false, Ordering::SeqCst);
+    let _ = app.emit("recording-state-changed", false);
+
+    if let Some(tray) = app.tray_by_id("main-tray") {
+        let _ = tray.set_tooltip(Some("Folio — Local Meeting Notes"));
+    }
+
+    let meeting_id = handle.meeting_id.clone();
+    let (wav_path, duration_secs) = tokio::task::spawn_blocking(move || handle.stop())
+        .await
+        .map_err(|e| AppError::Audio(e.to_string()))?;
+
+    state.db.set_meeting_audio_and_status(
+        &meeting_id,
+        Some(&wav_path.to_string_lossy()),
+        Some(duration_secs),
+        "ready",
+    )?;
+
+    if run_final_pass.unwrap_or(true) {
+        let app_clone = app.clone();
+        let db_clone = state.db.clone();
+        let data_dir = state.app_data_dir.clone();
+        let mid = meeting_id.clone();
+        tauri::async_runtime::spawn(async move {
+            if let Err(e) = run_post_meeting_transcription(&app_clone, &db_clone, &data_dir, &mid).await {
+                let _ = db_clone.set_meeting_audio_and_status(&mid, None, None, "ready");
+                let _ = app_clone.emit(
+                    "transcription-progress",
+                    serde_json::json!({
+                        "meetingId": mid,
+                        "stage": "error",
+                        "message": e.to_string()
+                    }),
+                );
+            }
+        });
+    }
+
+    state.db.get_meeting(&meeting_id)
+}
+
+#[tauri::command]
+async fn import_audio_file(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    file_path: String,
+    title: Option<String>,
+) -> AppResult<MeetingDetail> {
+    let src = PathBuf::from(&file_path);
+    if !src.is_file() {
+        return Err(AppError::NotFound(format!("File not found: {file_path}")));
+    }
+
+    let inferred_title = title.unwrap_or_else(|| {
+        src.file_stem()
+            .and_then(|s| s.to_str())
+            .unwrap_or("Imported Meeting")
+            .to_string()
+    });
+
+    let settings = state.db.get_settings()?;
+    let meeting = state.db.create_meeting(
+        Some(inferred_title),
+        "import",
+        settings.strict_local_only,
+        None,
+        None,
+        None,
+    )?;
+
+    let recordings_dir = state.app_data_dir.join("recordings");
+    std::fs::create_dir_all(&recordings_dir)?;
+    let wav_path = recordings_dir.join(format!("{}.wav", meeting.id));
+
+    let wav_clone = wav_path.clone();
+    let duration_secs =
+        tokio::task::spawn_blocking(move || decode_audio_to_16k_mono_wav(&src, &wav_clone))
+            .await
+            .map_err(|e| AppError::Audio(e.to_string()))??;
+
+    state.db.set_meeting_audio_and_status(
+        &meeting.id,
+        Some(&wav_path.to_string_lossy()),
+        Some(duration_secs),
+        "transcribing",
+    )?;
+
+    let app_clone = app.clone();
+    let db_clone = state.db.clone();
+    let data_dir = state.app_data_dir.clone();
+    let mid = meeting.id.clone();
+    tauri::async_runtime::spawn(async move {
+        if let Err(e) = run_post_meeting_transcription(&app_clone, &db_clone, &data_dir, &mid).await {
+            let _ = db_clone.set_meeting_audio_and_status(&mid, None, None, "ready");
+            let _ = app_clone.emit(
+                "transcription-progress",
+                serde_json::json!({
+                    "meetingId": mid,
+                    "stage": "error",
+                    "message": e.to_string()
+                }),
+            );
+        }
+    });
+
+    state.db.get_meeting(&meeting.id)
+}
+
+#[tauri::command]
+async fn retranscribe_meeting(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    meeting_id: String,
+) -> AppResult<()> {
+    run_post_meeting_transcription(&app, &state.db, &state.app_data_dir, &meeting_id).await
+}
+
+#[tauri::command]
+async fn discover_llm_models(
+    state: State<'_, AppState>,
+    base_url: String,
+    api_key_override: Option<String>,
+) -> AppResult<Vec<String>> {
+    let settings = state.db.get_settings()?;
+    discover_models(
+        &base_url,
+        api_key_override.as_deref(),
+        settings.strict_local_only,
+    )
+    .await
+}
+
+#[tauri::command]
+async fn enhance_meeting_notes(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    meeting_id: String,
+    template_id: Option<String>,
+    stream_id: String,
+) -> AppResult<MeetingDetail> {
+    let meeting = state.db.get_meeting(&meeting_id)?;
+    let settings = state.db.get_settings()?;
+    let strict_local = settings.strict_local_only || meeting.local_only;
+    let tpl_id = template_id.unwrap_or_else(|| meeting.template_id.clone());
+    let template = state.db.get_template(&tpl_id)?;
+
+    let messages = build_enhance_messages(&meeting, &template);
+    let generated = stream_chat_completion(
+        &app,
+        &stream_id,
+        &meeting_id,
+        &settings.llm_base_url,
+        &settings.llm_model,
+        messages,
+        strict_local,
+    )
+    .await?;
+
+    let updated = state.db.update_meeting_fields(
+        &meeting_id,
+        None,
+        None,
+        Some(generated),
+        None,
+        None,
+        None,
+        Some(tpl_id),
+        None,
+    )?;
+
+    if !settings.obsidian_vault_path.trim().is_empty() {
+        let _ = sync_to_obsidian(&updated, &settings.obsidian_vault_path);
+    }
+
+    Ok(updated)
+}
+
+#[tauri::command]
+async fn ask_meeting_ai(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    meeting_id: String,
+    question: String,
+    stream_id: String,
+) -> AppResult<QaMessage> {
+    let meeting = state.db.get_meeting(&meeting_id)?;
+    let settings = state.db.get_settings()?;
+    let strict_local = settings.strict_local_only || meeting.local_only;
+
+    state.db.add_qa_message(&meeting_id, "user", &question)?;
+    let messages = build_qa_messages(&meeting, &meeting.qa_messages, &question);
+
+    let reply = stream_chat_completion(
+        &app,
+        &stream_id,
+        &meeting_id,
+        &settings.llm_base_url,
+        &settings.llm_model,
+        messages,
+        strict_local,
+    )
+    .await?;
+
+    state.db.add_qa_message(&meeting_id, "assistant", &reply)
+}
+
+#[tauri::command]
+fn clear_meeting_qa(state: State<'_, AppState>, meeting_id: String) -> AppResult<()> {
+    state.db.clear_qa_messages(&meeting_id)
+}
+
+#[tauri::command]
+fn export_meeting_markdown(
+    state: State<'_, AppState>,
+    meeting_id: String,
+    target_path: Option<String>,
+) -> AppResult<String> {
+    let meeting = state.db.get_meeting(&meeting_id)?;
+    let md = render_meeting_markdown(&meeting);
+    if let Some(path) = target_path {
+        std::fs::write(&path, &md)?;
+    }
+    Ok(md)
+}
+
+#[tauri::command]
+fn get_hardware_info() -> HardwareInfo {
+    detect_hardware()
+}
+
+#[tauri::command]
+fn list_models(state: State<'_, AppState>) -> Vec<ModelStatus> {
+    list_model_statuses(&state.app_data_dir)
+}
+
+#[tauri::command]
+async fn download_model(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    artifact_id: String,
+) -> AppResult<ModelStatus> {
+    let settings = state.db.get_settings()?;
+    download_artifact(
+        app,
+        &state.app_data_dir,
+        &artifact_id,
+        settings.strict_local_only,
+    )
+    .await
+}
+
+#[tauri::command]
+fn delete_model(state: State<'_, AppState>, artifact_id: String) -> AppResult<()> {
+    delete_artifact(&state.app_data_dir, &artifact_id)
+}
+
+fn setup_tray(app: &AppHandle) -> tauri::Result<()> {
+    let show_item = MenuItem::with_id(app, "show", "Open Folio", true, None::<&str>)?;
+    let toggle_rec_item = MenuItem::with_id(
+        app,
+        "toggle-recording",
+        "Start / Stop Recording",
+        true,
+        None::<&str>,
+    )?;
+    let quit_item = MenuItem::with_id(app, "quit", "Quit Folio", true, None::<&str>)?;
+    let menu = Menu::with_items(app, &[&show_item, &toggle_rec_item, &quit_item])?;
+
+    let mut builder = TrayIconBuilder::with_id("main-tray")
+        .menu(&menu)
+        .tooltip("Folio — Local Meeting Notes")
+        .show_menu_on_left_click(false)
+        .on_menu_event(|app, event| match event.id.as_ref() {
+            "show" => {
+                if let Some(win) = app.get_webview_window("main") {
+                    let _ = win.show();
+                    let _ = win.set_focus();
+                }
+            }
+            "toggle-recording" => {
+                if let Some(win) = app.get_webview_window("main") {
+                    let _ = win.show();
+                    let _ = win.set_focus();
+                }
+                let _ = app.emit("tray-toggle-recording", Uuid::new_v4().to_string());
+            }
+            "quit" => {
+                app.exit(0);
+            }
+            _ => {}
+        })
+        .on_tray_icon_event(|tray, event| {
+            if let TrayIconEvent::Click {
+                button: MouseButton::Left,
+                button_state: MouseButtonState::Up,
+                ..
+            } = event
+            {
+                let app = tray.app_handle();
+                if let Some(win) = app.get_webview_window("main") {
+                    let _ = win.show();
+                    let _ = win.set_focus();
+                }
+            }
+        });
+
+    if let Some(icon) = app.default_window_icon() {
+        builder = builder.icon(icon.clone());
+    }
+
+    builder.build(app)?;
+    Ok(())
+}
+
+#[cfg_attr(mobile, tauri::mobile_entry_point)]
+pub fn run() {
+    tauri::Builder::default()
+        .plugin(tauri_plugin_dialog::init())
+        .plugin(tauri_plugin_notification::init())
+        .setup(|app| {
+            let app_data_dir = app
+                .path()
+                .app_data_dir()
+                .unwrap_or_else(|_| {
+                    dirs::data_dir()
+                        .unwrap_or_else(|| PathBuf::from("."))
+                        .join("Folio")
+                });
+            std::fs::create_dir_all(&app_data_dir)?;
+
+            let db_path = app_data_dir.join("folio.db");
+            let db = Arc::new(
+                Database::open(&db_path)
+                    .map_err(|e| std::io::Error::other(e.to_string()))?,
+            );
+            let _ = db.apply_audio_retention();
+
+            let is_recording = Arc::new(AtomicBool::new(false));
+            spawn_meeting_detector(app.handle().clone(), db.clone(), is_recording.clone());
+
+            app.manage(AppState {
+                db,
+                app_data_dir,
+                recording: Mutex::new(None),
+                is_recording,
+            });
+
+            let _ = setup_tray(app.handle());
+            Ok(())
+        })
+        .invoke_handler(tauri::generate_handler![
+            get_settings,
+            update_settings,
+            list_meetings,
+            get_meeting,
+            create_meeting,
+            update_meeting,
+            delete_meeting,
+            rename_speaker,
+            list_templates,
+            upsert_template,
+            delete_template,
+            get_audio_devices,
+            get_recording_status,
+            start_recording,
+            stop_recording,
+            import_audio_file,
+            retranscribe_meeting,
+            discover_llm_models,
+            enhance_meeting_notes,
+            ask_meeting_ai,
+            clear_meeting_qa,
+            export_meeting_markdown,
+            get_hardware_info,
+            list_models,
+            download_model,
+            delete_model,
+        ])
+        .run(tauri::generate_context!())
+        .expect("error while running Folio");
+}

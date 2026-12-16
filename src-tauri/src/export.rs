@@ -1,0 +1,184 @@
+use crate::db::MeetingDetail;
+use crate::error::AppResult;
+use chrono::DateTime;
+use std::collections::HashMap;
+use std::path::{Path, PathBuf};
+
+pub fn format_timestamp_ms(ms: i64) -> String {
+    let total_secs = (ms.max(0)) / 1000;
+    let hours = total_secs / 3600;
+    let mins = (total_secs % 3600) / 60;
+    let secs = total_secs % 60;
+    if hours > 0 {
+        format!("{hours:02}:{mins:02}:{secs:02}")
+    } else {
+        format!("{mins:02}:{secs:02}")
+    }
+}
+
+pub fn format_duration(secs: i64) -> String {
+    let mins = secs / 60;
+    let rem = secs % 60;
+    if mins >= 60 {
+        format!("{}h {}m", mins / 60, mins % 60)
+    } else if mins > 0 {
+        format!("{mins}m {rem}s")
+    } else {
+        format!("{rem}s")
+    }
+}
+
+pub fn render_meeting_markdown(meeting: &MeetingDetail) -> String {
+    let speaker_names: HashMap<&str, &str> = meeting
+        .speakers
+        .iter()
+        .map(|s| (s.speaker_key.as_str(), s.display_name.as_str()))
+        .collect();
+
+    let speakers_yaml: Vec<String> = meeting
+        .speakers
+        .iter()
+        .map(|s| format!("\"{}\"", s.display_name.replace('"', "\\\"")))
+        .collect();
+
+    let tags_yaml: Vec<String> = meeting
+        .tags
+        .iter()
+        .map(|t| format!("\"{}\"", t.replace('"', "\\\"")))
+        .collect();
+
+    let mut md = String::new();
+    md.push_str("---\n");
+    md.push_str(&format!(
+        "title: \"{}\"\n",
+        meeting.title.replace('"', "\\\"")
+    ));
+    md.push_str(&format!("date: {}\n", meeting.created_at));
+    md.push_str(&format!(
+        "duration: \"{}\"\n",
+        format_duration(meeting.duration_secs)
+    ));
+    md.push_str(&format!("local_only: {}\n", meeting.local_only));
+    md.push_str(&format!("speakers: [{}]\n", speakers_yaml.join(", ")));
+    md.push_str(&format!("tags: [{}]\n", tags_yaml.join(", ")));
+    md.push_str("---\n\n");
+
+    md.push_str(&format!("# {}\n\n", meeting.title));
+
+    if !meeting.enhanced_notes.trim().is_empty() {
+        md.push_str(meeting.enhanced_notes.trim());
+        md.push_str("\n\n");
+    }
+
+    if !meeting.manual_notes.trim().is_empty() {
+        md.push_str("## My Rough Notes\n\n");
+        md.push_str(meeting.manual_notes.trim());
+        md.push_str("\n\n");
+    }
+
+    if !meeting.segments.is_empty() {
+        md.push_str("## Transcript\n\n");
+        for seg in &meeting.segments {
+            let speaker = speaker_names
+                .get(seg.speaker_key.as_str())
+                .copied()
+                .unwrap_or(seg.speaker_key.as_str());
+            md.push_str(&format!(
+                "- **[{}]** **{}:** {}\n",
+                format_timestamp_ms(seg.start_ms),
+                speaker,
+                seg.text.trim()
+            ));
+        }
+        md.push('\n');
+    }
+
+    md
+}
+
+pub fn sanitize_filename(name: &str) -> String {
+    let cleaned: String = name
+        .chars()
+        .map(|c| match c {
+            '<' | '>' | ':' | '"' | '/' | '\\' | '|' | '?' | '*' => '-',
+            _ if c.is_control() => ' ',
+            _ => c,
+        })
+        .collect();
+    let trimmed = cleaned.trim();
+    if trimmed.is_empty() {
+        "Untitled Meeting".into()
+    } else {
+        trimmed.chars().take(80).collect()
+    }
+}
+
+pub fn sync_to_obsidian(meeting: &MeetingDetail, vault_dir: &str) -> AppResult<Option<PathBuf>> {
+    let trimmed = vault_dir.trim();
+    if trimmed.is_empty() {
+        return Ok(None);
+    }
+    let dir = Path::new(trimmed);
+    std::fs::create_dir_all(dir)?;
+
+    let date_prefix = DateTime::parse_from_rfc3339(&meeting.created_at)
+        .map(|dt| dt.format("%Y-%m-%d").to_string())
+        .unwrap_or_else(|_| chrono::Local::now().format("%Y-%m-%d").to_string());
+
+    let filename = format!("{date_prefix} {}.md", sanitize_filename(&meeting.title));
+    let target = dir.join(filename);
+    let content = render_meeting_markdown(meeting);
+    std::fs::write(&target, content)?;
+    Ok(Some(target))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::db::{Speaker, TranscriptSegment};
+
+    #[test]
+    fn renders_markdown_with_frontmatter_and_speakers() {
+        let detail = MeetingDetail {
+            id: "m1".into(),
+            title: "Architecture Sync".into(),
+            created_at: "2026-12-16T10:00:00Z".into(),
+            updated_at: "2026-12-16T10:30:00Z".into(),
+            duration_secs: 185,
+            status: "ready".into(),
+            audio_path: None,
+            local_only: true,
+            language: "auto".into(),
+            summary_language: "same".into(),
+            template_id: "tpl-general".into(),
+            manual_notes: "- Check latency".into(),
+            enhanced_notes: "## Overview\nWe reviewed latency.".into(),
+            source_type: "live".into(),
+            tags: vec!["eng".into()],
+            speakers: vec![Speaker {
+                id: "s1".into(),
+                meeting_id: "m1".into(),
+                speaker_key: "you".into(),
+                display_name: "Alex".into(),
+                color: "#1F5E4B".into(),
+            }],
+            segments: vec![TranscriptSegment {
+                id: "seg1".into(),
+                meeting_id: "m1".into(),
+                channel: "mic".into(),
+                speaker_key: "you".into(),
+                start_ms: 65_000,
+                end_ms: 68_000,
+                text: "Latency looks good.".into(),
+                is_final: true,
+                pass: "final".into(),
+            }],
+            qa_messages: vec![],
+        };
+
+        let md = render_meeting_markdown(&detail);
+        assert!(md.contains("local_only: true"));
+        assert!(md.contains("# Architecture Sync"));
+        assert!(md.contains("**[01:05]** **Alex:** Latency looks good."));
+    }
+}

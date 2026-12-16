@@ -1,0 +1,1164 @@
+use crate::error::{AppError, AppResult};
+use chrono::{DateTime, Duration, Utc};
+use rusqlite::{params, Connection, OptionalExtension};
+use serde::{Deserialize, Serialize};
+use std::collections::HashMap;
+use std::path::Path;
+use std::sync::Mutex;
+use uuid::Uuid;
+
+pub struct Database {
+    conn: Mutex<Connection>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct MeetingSummary {
+    pub id: String,
+    pub title: String,
+    pub created_at: String,
+    pub updated_at: String,
+    pub duration_secs: i64,
+    pub status: String,
+    pub local_only: bool,
+    pub source_type: String,
+    pub preview: String,
+    pub speaker_count: i64,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Speaker {
+    pub id: String,
+    pub meeting_id: String,
+    pub speaker_key: String,
+    pub display_name: String,
+    pub color: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct TranscriptSegment {
+    pub id: String,
+    pub meeting_id: String,
+    pub channel: String,
+    pub speaker_key: String,
+    pub start_ms: i64,
+    pub end_ms: i64,
+    pub text: String,
+    pub is_final: bool,
+    pub pass: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct QaMessage {
+    pub id: String,
+    pub meeting_id: String,
+    pub role: String,
+    pub content: String,
+    pub created_at: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct MeetingDetail {
+    pub id: String,
+    pub title: String,
+    pub created_at: String,
+    pub updated_at: String,
+    pub duration_secs: i64,
+    pub status: String,
+    pub audio_path: Option<String>,
+    pub local_only: bool,
+    pub language: String,
+    pub summary_language: String,
+    pub template_id: String,
+    pub manual_notes: String,
+    pub enhanced_notes: String,
+    pub source_type: String,
+    pub tags: Vec<String>,
+    pub speakers: Vec<Speaker>,
+    pub segments: Vec<TranscriptSegment>,
+    pub qa_messages: Vec<QaMessage>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Template {
+    pub id: String,
+    pub name: String,
+    pub description: String,
+    pub system_prompt: String,
+    pub is_builtin: bool,
+    pub created_at: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct AppSettings {
+    pub stt_provider: String,
+    pub stt_base_url: String,
+    pub stt_model: String,
+    pub stt_live_model: String,
+    pub stt_has_api_key: bool,
+    pub llm_provider: String,
+    pub llm_base_url: String,
+    pub llm_model: String,
+    pub llm_has_api_key: bool,
+    pub strict_local_only: bool,
+    pub theme: String,
+    pub audio_retention: String,
+    pub obsidian_vault_path: String,
+    pub meeting_detection_enabled: bool,
+    pub default_language: String,
+    pub default_summary_language: String,
+    pub onboarding_completed: bool,
+    pub mic_device_id: String,
+    pub loopback_device_id: String,
+    pub diarization_enabled: bool,
+}
+
+const SPEAKER_COLORS: &[&str] = &[
+    "#1F5E4B", "#3B6E8C", "#8C5E3B", "#6D4C7D", "#4E7A51", "#915362", "#4B6478",
+];
+
+pub fn speaker_color_for_key(key: &str) -> String {
+    if key == "you" {
+        return SPEAKER_COLORS[0].to_string();
+    }
+    let hash: usize = key.bytes().fold(0usize, |acc, b| acc.wrapping_add(b as usize));
+    SPEAKER_COLORS[1 + (hash % (SPEAKER_COLORS.len() - 1))].to_string()
+}
+
+impl Database {
+    pub fn open(path: &Path) -> AppResult<Self> {
+        if let Some(parent) = path.parent() {
+            std::fs::create_dir_all(parent)?;
+        }
+        let conn = Connection::open(path)?;
+        let db = Self {
+            conn: Mutex::new(conn),
+        };
+        db.init_schema()?;
+        Ok(db)
+    }
+
+    pub fn open_in_memory() -> AppResult<Self> {
+        let conn = Connection::open_in_memory()?;
+        let db = Self {
+            conn: Mutex::new(conn),
+        };
+        db.init_schema()?;
+        Ok(db)
+    }
+
+    fn init_schema(&self) -> AppResult<()> {
+        let conn = self.conn.lock().unwrap();
+        conn.execute_batch(
+            r#"
+            PRAGMA journal_mode = WAL;
+            PRAGMA foreign_keys = ON;
+
+            CREATE TABLE IF NOT EXISTS meetings (
+                id TEXT PRIMARY KEY,
+                title TEXT NOT NULL,
+                created_at TEXT NOT NULL,
+                updated_at TEXT NOT NULL,
+                duration_secs INTEGER NOT NULL DEFAULT 0,
+                status TEXT NOT NULL DEFAULT 'draft',
+                audio_path TEXT,
+                local_only INTEGER NOT NULL DEFAULT 0,
+                language TEXT NOT NULL DEFAULT 'auto',
+                summary_language TEXT NOT NULL DEFAULT 'same',
+                template_id TEXT NOT NULL DEFAULT 'tpl-general',
+                manual_notes TEXT NOT NULL DEFAULT '',
+                enhanced_notes TEXT NOT NULL DEFAULT '',
+                source_type TEXT NOT NULL DEFAULT 'live',
+                tags TEXT NOT NULL DEFAULT '[]'
+            );
+
+            CREATE TABLE IF NOT EXISTS speakers (
+                id TEXT PRIMARY KEY,
+                meeting_id TEXT NOT NULL,
+                speaker_key TEXT NOT NULL,
+                display_name TEXT NOT NULL,
+                color TEXT NOT NULL,
+                UNIQUE(meeting_id, speaker_key),
+                FOREIGN KEY (meeting_id) REFERENCES meetings(id) ON DELETE CASCADE
+            );
+
+            CREATE TABLE IF NOT EXISTS transcript_segments (
+                id TEXT PRIMARY KEY,
+                meeting_id TEXT NOT NULL,
+                channel TEXT NOT NULL,
+                speaker_key TEXT NOT NULL,
+                start_ms INTEGER NOT NULL,
+                end_ms INTEGER NOT NULL,
+                text TEXT NOT NULL,
+                is_final INTEGER NOT NULL DEFAULT 1,
+                pass TEXT NOT NULL DEFAULT 'final',
+                FOREIGN KEY (meeting_id) REFERENCES meetings(id) ON DELETE CASCADE
+            );
+
+            CREATE INDEX IF NOT EXISTS idx_segments_meeting_time
+                ON transcript_segments(meeting_id, start_ms);
+
+            CREATE TABLE IF NOT EXISTS templates (
+                id TEXT PRIMARY KEY,
+                name TEXT NOT NULL,
+                description TEXT NOT NULL,
+                system_prompt TEXT NOT NULL,
+                is_builtin INTEGER NOT NULL DEFAULT 0,
+                created_at TEXT NOT NULL
+            );
+
+            CREATE TABLE IF NOT EXISTS qa_messages (
+                id TEXT PRIMARY KEY,
+                meeting_id TEXT NOT NULL,
+                role TEXT NOT NULL,
+                content TEXT NOT NULL,
+                created_at TEXT NOT NULL,
+                FOREIGN KEY (meeting_id) REFERENCES meetings(id) ON DELETE CASCADE
+            );
+
+            CREATE TABLE IF NOT EXISTS settings (
+                key TEXT PRIMARY KEY,
+                value TEXT NOT NULL
+            );
+
+            CREATE VIRTUAL TABLE IF NOT EXISTS meetings_fts USING fts5(
+                meeting_id UNINDEXED,
+                title,
+                manual_notes,
+                enhanced_notes,
+                transcript_text
+            );
+            "#,
+        )?;
+
+        Self::seed_builtin_templates(&conn)?;
+        Self::seed_default_settings(&conn)?;
+        Ok(())
+    }
+
+    fn seed_builtin_templates(conn: &Connection) -> AppResult<()> {
+        let now = Utc::now().to_rfc3339();
+        let builtins = [
+            (
+                "tpl-general",
+                "General Meeting",
+                "Balanced executive summary, key topics, decisions, and action items.",
+                "Structure the notes into:\n1. **Overview** (2-3 crisp sentences)\n2. **Key Discussion Points** (grouped by topic)\n3. **Decisions Made**\n4. **Action Items** (with owner and deadline if mentioned)",
+            ),
+            (
+                "tpl-standup",
+                "Daily Standup",
+                "Per-person updates: completed, in-progress, and blockers.",
+                "Organize by participant:\n- **Yesterday / Completed**\n- **Today / Next**\n- **Blockers & Help Needed**\nClose with a short **Team Coordination** callout if dependencies came up.",
+            ),
+            (
+                "tpl-one-on-one",
+                "1:1 Check-in",
+                "Coaching, priorities, feedback, and mutual commitments.",
+                "Structure into:\n1. **Pulse & Wins**\n2. **Priorities & Challenges**\n3. **Feedback & Growth**\n4. **Next Steps** (split clearly by person)",
+            ),
+            (
+                "tpl-discovery",
+                "Client / Discovery Call",
+                "Customer context, pain points, requirements, objections, and follow-ups.",
+                "Structure into:\n1. **Account / Context**\n2. **Pain Points & Goals**\n3. **Requirements & Constraints** (timeline, budget, stakeholders)\n4. **Objections / Open Questions**\n5. **Agreed Next Steps**",
+            ),
+            (
+                "tpl-design-review",
+                "Technical Design Review",
+                "Architecture context, trade-offs evaluated, decisions, and risks.",
+                "Structure into:\n1. **Problem & Goals**\n2. **Proposed Architecture & Alternatives Discussed**\n3. **Trade-offs & Open Risks**\n4. **Final Decisions & Follow-up Tasks**",
+            ),
+        ];
+
+        for (id, name, desc, prompt) in builtins {
+            conn.execute(
+                "INSERT OR IGNORE INTO templates (id, name, description, system_prompt, is_builtin, created_at)
+                 VALUES (?1, ?2, ?3, ?4, 1, ?5)",
+                params![id, name, desc, prompt, now],
+            )?;
+        }
+        Ok(())
+    }
+
+    fn seed_default_settings(conn: &Connection) -> AppResult<()> {
+        let defaults = [
+            ("stt_provider", "local"),
+            ("stt_base_url", "https://api.openai.com/v1"),
+            ("stt_model", "whisper-large-v3-turbo-q5_0"),
+            ("stt_live_model", "whisper-small"),
+            ("llm_provider", "local_ollama"),
+            ("llm_base_url", "http://localhost:11434/v1"),
+            ("llm_model", "llama3.2"),
+            ("strict_local_only", "false"),
+            ("theme", "system"),
+            ("audio_retention", "keep_forever"),
+            ("obsidian_vault_path", ""),
+            ("meeting_detection_enabled", "true"),
+            ("default_language", "auto"),
+            ("default_summary_language", "same"),
+            ("onboarding_completed", "false"),
+            ("mic_device_id", ""),
+            ("loopback_device_id", ""),
+            ("diarization_enabled", "true"),
+        ];
+
+        for (k, v) in defaults {
+            conn.execute(
+                "INSERT OR IGNORE INTO settings (key, value) VALUES (?1, ?2)",
+                params![k, v],
+            )?;
+        }
+        Ok(())
+    }
+
+    pub fn get_settings(&self) -> AppResult<AppSettings> {
+        let conn = self.conn.lock().unwrap();
+        let mut stmt = conn.prepare("SELECT key, value FROM settings")?;
+        let rows = stmt.query_map([], |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?)))?;
+        let mut map = HashMap::new();
+        for row in rows {
+            let (k, v) = row?;
+            map.insert(k, v);
+        }
+        let get = |k: &str, default: &str| map.get(k).cloned().unwrap_or_else(|| default.into());
+        let get_bool = |k: &str, default: bool| match map.get(k).map(|s| s.as_str()) {
+            Some("true") => true,
+            Some("false") => false,
+            _ => default,
+        };
+
+        Ok(AppSettings {
+            stt_provider: get("stt_provider", "local"),
+            stt_base_url: get("stt_base_url", "https://api.openai.com/v1"),
+            stt_model: get("stt_model", "whisper-large-v3-turbo-q5_0"),
+            stt_live_model: get("stt_live_model", "whisper-small"),
+            stt_has_api_key: crate::security::has_api_key("stt_api_key"),
+            llm_provider: get("llm_provider", "local_ollama"),
+            llm_base_url: get("llm_base_url", "http://localhost:11434/v1"),
+            llm_model: get("llm_model", "llama3.2"),
+            llm_has_api_key: crate::security::has_api_key("llm_api_key"),
+            strict_local_only: get_bool("strict_local_only", false),
+            theme: get("theme", "system"),
+            audio_retention: get("audio_retention", "keep_forever"),
+            obsidian_vault_path: get("obsidian_vault_path", ""),
+            meeting_detection_enabled: get_bool("meeting_detection_enabled", true),
+            default_language: get("default_language", "auto"),
+            default_summary_language: get("default_summary_language", "same"),
+            onboarding_completed: get_bool("onboarding_completed", false),
+            mic_device_id: get("mic_device_id", ""),
+            loopback_device_id: get("loopback_device_id", ""),
+            diarization_enabled: get_bool("diarization_enabled", true),
+        })
+    }
+
+    pub fn update_settings(&self, patch: HashMap<String, String>) -> AppResult<AppSettings> {
+        {
+            let conn = self.conn.lock().unwrap();
+            for (k, v) in patch {
+                if k == "stt_api_key" || k == "llm_api_key" {
+                    crate::security::set_api_key(&k, &v)?;
+                    continue;
+                }
+                conn.execute(
+                    "INSERT INTO settings (key, value) VALUES (?1, ?2)
+                     ON CONFLICT(key) DO UPDATE SET value = excluded.value",
+                    params![k, v],
+                )?;
+            }
+        }
+        self.get_settings()
+    }
+
+    pub fn create_meeting(
+        &self,
+        title: Option<String>,
+        source_type: &str,
+        local_only: bool,
+        language: Option<String>,
+        summary_language: Option<String>,
+        template_id: Option<String>,
+    ) -> AppResult<MeetingDetail> {
+        let settings = self.get_settings()?;
+        let id = Uuid::new_v4().to_string();
+        let now = Utc::now().to_rfc3339();
+        let final_title = title.unwrap_or_else(|| {
+            format!("Meeting {}", chrono::Local::now().format("%b %d, %H:%M"))
+        });
+        let lang = language.unwrap_or(settings.default_language);
+        let sum_lang = summary_language.unwrap_or(settings.default_summary_language);
+        let tpl = template_id.unwrap_or_else(|| "tpl-general".to_string());
+        let is_local = local_only || settings.strict_local_only;
+
+        {
+            let conn = self.conn.lock().unwrap();
+            conn.execute(
+                "INSERT INTO meetings (id, title, created_at, updated_at, duration_secs, status, local_only, language, summary_language, template_id, source_type)
+                 VALUES (?1, ?2, ?3, ?3, 0, 'draft', ?4, ?5, ?6, ?7, ?8)",
+                params![
+                    id,
+                    final_title,
+                    now,
+                    if is_local { 1 } else { 0 },
+                    lang,
+                    sum_lang,
+                    tpl,
+                    source_type
+                ],
+            )?;
+            Self::rebuild_fts_conn(&conn, &id)?;
+        }
+
+        self.get_meeting(&id)
+    }
+
+    pub fn list_meetings(&self, search_query: Option<&str>) -> AppResult<Vec<MeetingSummary>> {
+        let conn = self.conn.lock().unwrap();
+        let q = search_query.unwrap_or("").trim();
+
+        let sql_all = r#"
+            SELECT m.id, m.title, m.created_at, m.updated_at, m.duration_secs, m.status, m.local_only,
+                   m.source_type, m.enhanced_notes, m.manual_notes,
+                   (SELECT COUNT(*) FROM speakers s WHERE s.meeting_id = m.id) as speaker_count
+            FROM meetings m
+            ORDER BY m.created_at DESC
+        "#;
+
+        let mut results = Vec::new();
+        if q.is_empty() {
+            let mut stmt = conn.prepare(sql_all)?;
+            let rows = stmt.query_map([], Self::map_meeting_summary)?;
+            for r in rows {
+                results.push(r?);
+            }
+        } else {
+            // Build safe FTS prefix query tokens
+            let tokens: Vec<String> = q
+                .split_whitespace()
+                .map(|t| {
+                    let clean: String = t.chars().filter(|c| c.is_alphanumeric() || *c == '_').collect();
+                    if clean.is_empty() {
+                        String::new()
+                    } else {
+                        format!("\"{clean}\"*")
+                    }
+                })
+                .filter(|t| !t.is_empty())
+                .collect();
+
+            if tokens.is_empty() {
+                let mut stmt = conn.prepare(sql_all)?;
+                let rows = stmt.query_map([], Self::map_meeting_summary)?;
+                for r in rows {
+                    results.push(r?);
+                }
+            } else {
+                let fts_expr = tokens.join(" AND ");
+                let sql_fts = r#"
+                    SELECT m.id, m.title, m.created_at, m.updated_at, m.duration_secs, m.status, m.local_only,
+                           m.source_type, m.enhanced_notes, m.manual_notes,
+                           (SELECT COUNT(*) FROM speakers s WHERE s.meeting_id = m.id) as speaker_count
+                    FROM meetings m
+                    JOIN meetings_fts f ON f.meeting_id = m.id
+                    WHERE meetings_fts MATCH ?1
+                    ORDER BY rank, m.created_at DESC
+                "#;
+                let mut stmt = conn.prepare(sql_fts)?;
+                let rows = stmt.query_map(params![fts_expr], Self::map_meeting_summary)?;
+                for r in rows {
+                    results.push(r?);
+                }
+            }
+        }
+
+        Ok(results)
+    }
+
+    fn map_meeting_summary(r: &rusqlite::Row<'_>) -> rusqlite::Result<MeetingSummary> {
+        let enhanced: String = r.get(8)?;
+        let manual: String = r.get(9)?;
+        let source = if !enhanced.trim().is_empty() {
+            enhanced
+        } else {
+            manual
+        };
+        let preview: String = source
+            .lines()
+            .map(|l| l.trim().trim_start_matches('#').trim())
+            .filter(|l| !l.is_empty())
+            .collect::<Vec<_>>()
+            .join(" ")
+            .chars()
+            .take(140)
+            .collect();
+
+        Ok(MeetingSummary {
+            id: r.get(0)?,
+            title: r.get(1)?,
+            created_at: r.get(2)?,
+            updated_at: r.get(3)?,
+            duration_secs: r.get(4)?,
+            status: r.get(5)?,
+            local_only: r.get::<_, i64>(6)? != 0,
+            source_type: r.get(7)?,
+            preview,
+            speaker_count: r.get(10)?,
+        })
+    }
+
+    pub fn get_meeting(&self, id: &str) -> AppResult<MeetingDetail> {
+        let conn = self.conn.lock().unwrap();
+        let row = conn
+            .query_row(
+                "SELECT id, title, created_at, updated_at, duration_secs, status, audio_path, local_only,
+                        language, summary_language, template_id, manual_notes, enhanced_notes, source_type, tags
+                 FROM meetings WHERE id = ?1",
+                params![id],
+                |r| {
+                    let tags_json: String = r.get(14)?;
+                    let tags: Vec<String> = serde_json::from_str(&tags_json).unwrap_or_default();
+                    Ok(MeetingDetail {
+                        id: r.get(0)?,
+                        title: r.get(1)?,
+                        created_at: r.get(2)?,
+                        updated_at: r.get(3)?,
+                        duration_secs: r.get(4)?,
+                        status: r.get(5)?,
+                        audio_path: r.get(6)?,
+                        local_only: r.get::<_, i64>(7)? != 0,
+                        language: r.get(8)?,
+                        summary_language: r.get(9)?,
+                        template_id: r.get(10)?,
+                        manual_notes: r.get(11)?,
+                        enhanced_notes: r.get(12)?,
+                        source_type: r.get(13)?,
+                        tags,
+                        speakers: Vec::new(),
+                        segments: Vec::new(),
+                        qa_messages: Vec::new(),
+                    })
+                },
+            )
+            .optional()?
+            .ok_or_else(|| AppError::NotFound(format!("Meeting {id} not found")))?;
+
+        let mut detail = row;
+
+        let mut sp_stmt = conn.prepare(
+            "SELECT id, meeting_id, speaker_key, display_name, color FROM speakers WHERE meeting_id = ?1 ORDER BY speaker_key ASC",
+        )?;
+        let sp_rows = sp_stmt.query_map(params![id], |r| {
+            Ok(Speaker {
+                id: r.get(0)?,
+                meeting_id: r.get(1)?,
+                speaker_key: r.get(2)?,
+                display_name: r.get(3)?,
+                color: r.get(4)?,
+            })
+        })?;
+        for s in sp_rows {
+            detail.speakers.push(s?);
+        }
+
+        let mut seg_stmt = conn.prepare(
+            "SELECT id, meeting_id, channel, speaker_key, start_ms, end_ms, text, is_final, pass
+             FROM transcript_segments WHERE meeting_id = ?1 ORDER BY start_ms ASC, id ASC",
+        )?;
+        let seg_rows = seg_stmt.query_map(params![id], |r| {
+            Ok(TranscriptSegment {
+                id: r.get(0)?,
+                meeting_id: r.get(1)?,
+                channel: r.get(2)?,
+                speaker_key: r.get(3)?,
+                start_ms: r.get(4)?,
+                end_ms: r.get(5)?,
+                text: r.get(6)?,
+                is_final: r.get::<_, i64>(7)? != 0,
+                pass: r.get(8)?,
+            })
+        })?;
+        for seg in seg_rows {
+            detail.segments.push(seg?);
+        }
+
+        let mut qa_stmt = conn.prepare(
+            "SELECT id, meeting_id, role, content, created_at FROM qa_messages WHERE meeting_id = ?1 ORDER BY created_at ASC",
+        )?;
+        let qa_rows = qa_stmt.query_map(params![id], |r| {
+            Ok(QaMessage {
+                id: r.get(0)?,
+                meeting_id: r.get(1)?,
+                role: r.get(2)?,
+                content: r.get(3)?,
+                created_at: r.get(4)?,
+            })
+        })?;
+        for m in qa_rows {
+            detail.qa_messages.push(m?);
+        }
+
+        Ok(detail)
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub fn update_meeting_fields(
+        &self,
+        id: &str,
+        title: Option<String>,
+        manual_notes: Option<String>,
+        enhanced_notes: Option<String>,
+        local_only: Option<bool>,
+        language: Option<String>,
+        summary_language: Option<String>,
+        template_id: Option<String>,
+        tags: Option<Vec<String>>,
+    ) -> AppResult<MeetingDetail> {
+        let now = Utc::now().to_rfc3339();
+        {
+            let conn = self.conn.lock().unwrap();
+            if let Some(v) = title {
+                conn.execute(
+                    "UPDATE meetings SET title = ?1, updated_at = ?2 WHERE id = ?3",
+                    params![v, now, id],
+                )?;
+            }
+            if let Some(v) = manual_notes {
+                conn.execute(
+                    "UPDATE meetings SET manual_notes = ?1, updated_at = ?2 WHERE id = ?3",
+                    params![v, now, id],
+                )?;
+            }
+            if let Some(v) = enhanced_notes {
+                conn.execute(
+                    "UPDATE meetings SET enhanced_notes = ?1, updated_at = ?2 WHERE id = ?3",
+                    params![v, now, id],
+                )?;
+            }
+            if let Some(v) = local_only {
+                conn.execute(
+                    "UPDATE meetings SET local_only = ?1, updated_at = ?2 WHERE id = ?3",
+                    params![if v { 1 } else { 0 }, now, id],
+                )?;
+            }
+            if let Some(v) = language {
+                conn.execute(
+                    "UPDATE meetings SET language = ?1, updated_at = ?2 WHERE id = ?3",
+                    params![v, now, id],
+                )?;
+            }
+            if let Some(v) = summary_language {
+                conn.execute(
+                    "UPDATE meetings SET summary_language = ?1, updated_at = ?2 WHERE id = ?3",
+                    params![v, now, id],
+                )?;
+            }
+            if let Some(v) = template_id {
+                conn.execute(
+                    "UPDATE meetings SET template_id = ?1, updated_at = ?2 WHERE id = ?3",
+                    params![v, now, id],
+                )?;
+            }
+            if let Some(v) = tags {
+                let json = serde_json::to_string(&v)?;
+                conn.execute(
+                    "UPDATE meetings SET tags = ?1, updated_at = ?2 WHERE id = ?3",
+                    params![json, now, id],
+                )?;
+            }
+            Self::rebuild_fts_conn(&conn, id)?;
+        }
+        self.get_meeting(id)
+    }
+
+    pub fn set_meeting_audio_and_status(
+        &self,
+        id: &str,
+        audio_path: Option<&str>,
+        duration_secs: Option<i64>,
+        status: &str,
+    ) -> AppResult<()> {
+        let now = Utc::now().to_rfc3339();
+        let conn = self.conn.lock().unwrap();
+        if let Some(path) = audio_path {
+            conn.execute(
+                "UPDATE meetings SET audio_path = ?1, updated_at = ?2 WHERE id = ?3",
+                params![path, now, id],
+            )?;
+        }
+        if let Some(dur) = duration_secs {
+            conn.execute(
+                "UPDATE meetings SET duration_secs = ?1, updated_at = ?2 WHERE id = ?3",
+                params![dur, now, id],
+            )?;
+        }
+        conn.execute(
+            "UPDATE meetings SET status = ?1, updated_at = ?2 WHERE id = ?3",
+            params![status, now, id],
+        )?;
+        Ok(())
+    }
+
+    pub fn clear_meeting_audio(&self, id: &str) -> AppResult<()> {
+        let now = Utc::now().to_rfc3339();
+        let conn = self.conn.lock().unwrap();
+        conn.execute(
+            "UPDATE meetings SET audio_path = NULL, updated_at = ?1 WHERE id = ?2",
+            params![now, id],
+        )?;
+        Ok(())
+    }
+
+    pub fn delete_meeting(&self, id: &str) -> AppResult<Option<String>> {
+        let conn = self.conn.lock().unwrap();
+        let audio_path: Option<String> = conn
+            .query_row(
+                "SELECT audio_path FROM meetings WHERE id = ?1",
+                params![id],
+                |r| r.get(0),
+            )
+            .optional()?
+            .flatten();
+
+        conn.execute("DELETE FROM meetings_fts WHERE meeting_id = ?1", params![id])?;
+        conn.execute("DELETE FROM meetings WHERE id = ?1", params![id])?;
+        Ok(audio_path)
+    }
+
+    pub fn ensure_speaker(
+        &self,
+        meeting_id: &str,
+        speaker_key: &str,
+        default_display_name: &str,
+    ) -> AppResult<Speaker> {
+        let conn = self.conn.lock().unwrap();
+        if let Some(existing) = conn
+            .query_row(
+                "SELECT id, meeting_id, speaker_key, display_name, color FROM speakers WHERE meeting_id = ?1 AND speaker_key = ?2",
+                params![meeting_id, speaker_key],
+                |r| {
+                    Ok(Speaker {
+                        id: r.get(0)?,
+                        meeting_id: r.get(1)?,
+                        speaker_key: r.get(2)?,
+                        display_name: r.get(3)?,
+                        color: r.get(4)?,
+                    })
+                },
+            )
+            .optional()?
+        {
+            return Ok(existing);
+        }
+
+        let sp = Speaker {
+            id: Uuid::new_v4().to_string(),
+            meeting_id: meeting_id.to_string(),
+            speaker_key: speaker_key.to_string(),
+            display_name: default_display_name.to_string(),
+            color: speaker_color_for_key(speaker_key),
+        };
+        conn.execute(
+            "INSERT INTO speakers (id, meeting_id, speaker_key, display_name, color) VALUES (?1, ?2, ?3, ?4, ?5)",
+            params![sp.id, sp.meeting_id, sp.speaker_key, sp.display_name, sp.color],
+        )?;
+        Ok(sp)
+    }
+
+    pub fn rename_speaker(
+        &self,
+        meeting_id: &str,
+        speaker_key: &str,
+        new_name: &str,
+    ) -> AppResult<Vec<Speaker>> {
+        let trimmed = new_name.trim();
+        if trimmed.is_empty() {
+            return Err(AppError::InvalidState("Speaker name cannot be empty".into()));
+        }
+        let conn = self.conn.lock().unwrap();
+        conn.execute(
+            "UPDATE speakers SET display_name = ?1 WHERE meeting_id = ?2 AND speaker_key = ?3",
+            params![trimmed, meeting_id, speaker_key],
+        )?;
+        let mut stmt = conn.prepare(
+            "SELECT id, meeting_id, speaker_key, display_name, color FROM speakers WHERE meeting_id = ?1 ORDER BY speaker_key ASC",
+        )?;
+        let rows = stmt.query_map(params![meeting_id], |r| {
+            Ok(Speaker {
+                id: r.get(0)?,
+                meeting_id: r.get(1)?,
+                speaker_key: r.get(2)?,
+                display_name: r.get(3)?,
+                color: r.get(4)?,
+            })
+        })?;
+        let mut out = Vec::new();
+        for r in rows {
+            out.push(r?);
+        }
+        Ok(out)
+    }
+
+    pub fn append_segment(&self, seg: &TranscriptSegment) -> AppResult<()> {
+        let conn = self.conn.lock().unwrap();
+        conn.execute(
+            "INSERT INTO transcript_segments (id, meeting_id, channel, speaker_key, start_ms, end_ms, text, is_final, pass)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9)",
+            params![
+                seg.id,
+                seg.meeting_id,
+                seg.channel,
+                seg.speaker_key,
+                seg.start_ms,
+                seg.end_ms,
+                seg.text,
+                if seg.is_final { 1 } else { 0 },
+                seg.pass
+            ],
+        )?;
+        Self::rebuild_fts_conn(&conn, &seg.meeting_id)?;
+        Ok(())
+    }
+
+    pub fn replace_final_segments(
+        &self,
+        meeting_id: &str,
+        speakers: &[(String, String)],
+        segments: &[TranscriptSegment],
+    ) -> AppResult<()> {
+        let mut conn = self.conn.lock().unwrap();
+        let tx = conn.transaction()?;
+
+        // Preserve user-renamed speaker display names if speaker_key already exists
+        let mut existing_names: HashMap<String, String> = HashMap::new();
+        {
+            let mut stmt = tx.prepare(
+                "SELECT speaker_key, display_name FROM speakers WHERE meeting_id = ?1",
+            )?;
+            let rows = stmt.query_map(params![meeting_id], |r| {
+                Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?))
+            })?;
+            for r in rows {
+                let (k, name) = r?;
+                existing_names.insert(k, name);
+            }
+        }
+
+        tx.execute(
+            "DELETE FROM transcript_segments WHERE meeting_id = ?1",
+            params![meeting_id],
+        )?;
+        tx.execute(
+            "DELETE FROM speakers WHERE meeting_id = ?1",
+            params![meeting_id],
+        )?;
+
+        for (key, default_name) in speakers {
+            let name = existing_names
+                .get(key)
+                .cloned()
+                .unwrap_or_else(|| default_name.clone());
+            tx.execute(
+                "INSERT INTO speakers (id, meeting_id, speaker_key, display_name, color) VALUES (?1, ?2, ?3, ?4, ?5)",
+                params![
+                    Uuid::new_v4().to_string(),
+                    meeting_id,
+                    key,
+                    name,
+                    speaker_color_for_key(key)
+                ],
+            )?;
+        }
+
+        for seg in segments {
+            tx.execute(
+                "INSERT INTO transcript_segments (id, meeting_id, channel, speaker_key, start_ms, end_ms, text, is_final, pass)
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9)",
+                params![
+                    seg.id,
+                    meeting_id,
+                    seg.channel,
+                    seg.speaker_key,
+                    seg.start_ms,
+                    seg.end_ms,
+                    seg.text,
+                    if seg.is_final { 1 } else { 0 },
+                    seg.pass
+                ],
+            )?;
+        }
+
+        tx.commit()?;
+
+        // Rebuild FTS after commit
+        Self::rebuild_fts_conn(&conn, meeting_id)?;
+        Ok(())
+    }
+
+    pub fn add_qa_message(&self, meeting_id: &str, role: &str, content: &str) -> AppResult<QaMessage> {
+        let msg = QaMessage {
+            id: Uuid::new_v4().to_string(),
+            meeting_id: meeting_id.to_string(),
+            role: role.to_string(),
+            content: content.to_string(),
+            created_at: Utc::now().to_rfc3339(),
+        };
+        let conn = self.conn.lock().unwrap();
+        conn.execute(
+            "INSERT INTO qa_messages (id, meeting_id, role, content, created_at) VALUES (?1, ?2, ?3, ?4, ?5)",
+            params![msg.id, msg.meeting_id, msg.role, msg.content, msg.created_at],
+        )?;
+        Ok(msg)
+    }
+
+    pub fn clear_qa_messages(&self, meeting_id: &str) -> AppResult<()> {
+        let conn = self.conn.lock().unwrap();
+        conn.execute(
+            "DELETE FROM qa_messages WHERE meeting_id = ?1",
+            params![meeting_id],
+        )?;
+        Ok(())
+    }
+
+    pub fn list_templates(&self) -> AppResult<Vec<Template>> {
+        let conn = self.conn.lock().unwrap();
+        let mut stmt = conn.prepare(
+            "SELECT id, name, description, system_prompt, is_builtin, created_at FROM templates ORDER BY is_builtin DESC, name ASC",
+        )?;
+        let rows = stmt.query_map([], |r| {
+            Ok(Template {
+                id: r.get(0)?,
+                name: r.get(1)?,
+                description: r.get(2)?,
+                system_prompt: r.get(3)?,
+                is_builtin: r.get::<_, i64>(4)? != 0,
+                created_at: r.get(5)?,
+            })
+        })?;
+        let mut out = Vec::new();
+        for r in rows {
+            out.push(r?);
+        }
+        Ok(out)
+    }
+
+    pub fn get_template(&self, id: &str) -> AppResult<Template> {
+        let conn = self.conn.lock().unwrap();
+        conn.query_row(
+            "SELECT id, name, description, system_prompt, is_builtin, created_at FROM templates WHERE id = ?1",
+            params![id],
+            |r| {
+                Ok(Template {
+                    id: r.get(0)?,
+                    name: r.get(1)?,
+                    description: r.get(2)?,
+                    system_prompt: r.get(3)?,
+                    is_builtin: r.get::<_, i64>(4)? != 0,
+                    created_at: r.get(5)?,
+                })
+            },
+        )
+        .optional()?
+        .ok_or_else(|| AppError::NotFound(format!("Template {id} not found")))
+    }
+
+    pub fn upsert_template(
+        &self,
+        id: Option<String>,
+        name: String,
+        description: String,
+        system_prompt: String,
+    ) -> AppResult<Template> {
+        let tid = id.unwrap_or_else(|| format!("tpl-{}", Uuid::new_v4()));
+        let now = Utc::now().to_rfc3339();
+        let conn = self.conn.lock().unwrap();
+        conn.execute(
+            "INSERT INTO templates (id, name, description, system_prompt, is_builtin, created_at)
+             VALUES (?1, ?2, ?3, ?4, 0, ?5)
+             ON CONFLICT(id) DO UPDATE SET name = excluded.name, description = excluded.description, system_prompt = excluded.system_prompt",
+            params![tid, name, description, system_prompt, now],
+        )?;
+        drop(conn);
+        self.get_template(&tid)
+    }
+
+    pub fn delete_template(&self, id: &str) -> AppResult<()> {
+        let conn = self.conn.lock().unwrap();
+        let is_builtin: Option<i64> = conn
+            .query_row(
+                "SELECT is_builtin FROM templates WHERE id = ?1",
+                params![id],
+                |r| r.get(0),
+            )
+            .optional()?;
+        if is_builtin == Some(1) {
+            return Err(AppError::InvalidState(
+                "Built-in templates cannot be deleted".into(),
+            ));
+        }
+        conn.execute("DELETE FROM templates WHERE id = ?1", params![id])?;
+        Ok(())
+    }
+
+    fn rebuild_fts_conn(conn: &Connection, meeting_id: &str) -> AppResult<()> {
+        conn.execute(
+            "DELETE FROM meetings_fts WHERE meeting_id = ?1",
+            params![meeting_id],
+        )?;
+        let row: Option<(String, String, String)> = conn
+            .query_row(
+                "SELECT title, manual_notes, enhanced_notes FROM meetings WHERE id = ?1",
+                params![meeting_id],
+                |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
+            )
+            .optional()?;
+        if let Some((title, manual, enhanced)) = row {
+            let mut stmt = conn.prepare(
+                "SELECT text FROM transcript_segments WHERE meeting_id = ?1 ORDER BY start_ms ASC",
+            )?;
+            let texts: Vec<String> = stmt
+                .query_map(params![meeting_id], |r| r.get(0))?
+                .filter_map(|x| x.ok())
+                .collect();
+            let transcript_text = texts.join(" ");
+            conn.execute(
+                "INSERT INTO meetings_fts (meeting_id, title, manual_notes, enhanced_notes, transcript_text)
+                 VALUES (?1, ?2, ?3, ?4, ?5)",
+                params![meeting_id, title, manual, enhanced, transcript_text],
+            )?;
+        }
+        Ok(())
+    }
+
+    pub fn apply_audio_retention(&self) -> AppResult<usize> {
+        let settings = self.get_settings()?;
+        let max_age_days = match settings.audio_retention.as_str() {
+            "7_days" => Some(7),
+            "30_days" => Some(30),
+            _ => None,
+        };
+        let Some(days) = max_age_days else {
+            return Ok(0);
+        };
+
+        let cutoff = Utc::now() - Duration::days(days);
+        let candidates: Vec<(String, String, String)> = {
+            let conn = self.conn.lock().unwrap();
+            let mut stmt = conn.prepare(
+                "SELECT id, audio_path, created_at FROM meetings WHERE audio_path IS NOT NULL AND status = 'ready'",
+            )?;
+            let rows = stmt.query_map([], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))?;
+            rows.filter_map(|r| r.ok()).collect()
+        };
+
+        let mut deleted = 0usize;
+        for (id, path_str, created_at) in candidates {
+            if let Ok(dt) = DateTime::parse_from_rfc3339(&created_at) {
+                if dt.with_timezone(&Utc) < cutoff {
+                    let p = Path::new(&path_str);
+                    if p.exists() {
+                        let _ = std::fs::remove_file(p);
+                    }
+                    self.clear_meeting_audio(&id)?;
+                    deleted += 1;
+                }
+            }
+        }
+        Ok(deleted)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn creates_searches_and_renames_speakers() {
+        let db = Database::open_in_memory().unwrap();
+        let m = db
+            .create_meeting(
+                Some("Q4 Roadmap Sync".into()),
+                "live",
+                true,
+                None,
+                None,
+                None,
+            )
+            .unwrap();
+        assert!(m.local_only);
+
+        db.update_meeting_fields(
+            &m.id,
+            None,
+            Some("Check GPU latency budget for whisper".into()),
+            Some("## Decisions\nShip local diarization first.".into()),
+            None,
+            None,
+            None,
+            None,
+            None,
+        )
+        .unwrap();
+
+        db.replace_final_segments(
+            &m.id,
+            &[
+                ("you".into(), "You".into()),
+                ("remote_0".into(), "Speaker 1".into()),
+            ],
+            &[TranscriptSegment {
+                id: "seg1".into(),
+                meeting_id: m.id.clone(),
+                channel: "system".into(),
+                speaker_key: "remote_0".into(),
+                start_ms: 1000,
+                end_ms: 4200,
+                text: "Let's finalize the WASAPI loopback buffer.".into(),
+                is_final: true,
+                pass: "final".into(),
+            }],
+        )
+        .unwrap();
+
+        // FTS5 search matches title, notes, and transcript
+        assert_eq!(db.list_meetings(Some("Roadmap")).unwrap().len(), 1);
+        assert_eq!(db.list_meetings(Some("latency")).unwrap().len(), 1);
+        assert_eq!(db.list_meetings(Some("WASAPI")).unwrap().len(), 1);
+        assert_eq!(db.list_meetings(Some("nonexistentxyz")).unwrap().len(), 0);
+
+        // Speaker rename persists
+        let speakers = db.rename_speaker(&m.id, "remote_0", "Elena").unwrap();
+        assert_eq!(
+            speakers
+                .iter()
+                .find(|s| s.speaker_key == "remote_0")
+                .unwrap()
+                .display_name,
+            "Elena"
+        );
+    }
+
+    #[test]
+    fn seeds_builtin_templates_and_protects_from_delete() {
+        let db = Database::open_in_memory().unwrap();
+        let tpls = db.list_templates().unwrap();
+        assert!(tpls.len() >= 5);
+        assert!(db.delete_template("tpl-general").is_err());
+
+        let custom = db
+            .upsert_template(
+                None,
+                "Board Update".into(),
+                "Concise board summary".into(),
+                "List metrics and risks.".into(),
+            )
+            .unwrap();
+        assert!(!custom.is_builtin);
+        db.delete_template(&custom.id).unwrap();
+    }
+}
