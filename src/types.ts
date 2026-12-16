@@ -115,6 +115,12 @@ export interface AudioLevelPayload {
   elapsedSecs: number;
 }
 
+export interface AudioCaptureWarningPayload {
+  meetingId: string;
+  kind: "system" | "mic" | string;
+  message: string;
+}
+
 export interface TranscriptionProgressPayload {
   meetingId: string;
   stage: string;

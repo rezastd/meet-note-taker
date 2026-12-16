@@ -4,6 +4,7 @@ import { FileAudio, Mic, Plus, X } from "lucide-react";
 import { api, isTauriEnv, listenEvent } from "./lib/tauri";
 import type {
   AppSettings,
+  AudioCaptureWarningPayload,
   AudioLevelPayload,
   LiveNotesStatusPayload,
   LiveNotesUpdatedPayload,
@@ -165,6 +166,10 @@ export function App() {
       setMicLevel(p.micLevel);
       setSystemLevel(p.systemLevel);
       setElapsedSecs(p.elapsedSecs);
+    }).then((u) => unlisteners.push(u));
+
+    listenEvent<AudioCaptureWarningPayload>("audio-capture-warning", (p) => {
+      setToastError(p.message);
     }).then((u) => unlisteners.push(u));
 
     listenEvent<TranscriptSegment>("transcript-segment", (seg) => {

@@ -3,7 +3,7 @@ fn main() {
         println!("cargo:rerun-if-changed=macos/sck_audio.swift");
         let out_dir = std::path::PathBuf::from(std::env::var("OUT_DIR").unwrap());
         let out_bin = out_dir.join("folio-sck-audio");
-        let status = std::process::Command::new("swiftc")
+        let output = std::process::Command::new("swiftc")
             .args([
                 "-O",
                 "-framework",
@@ -16,25 +16,19 @@ fn main() {
                 "-o",
             ])
             .arg(&out_bin)
-            .status();
+            .output()
+            .expect("Failed to execute swiftc to compile macos/sck_audio.swift");
 
-        match status {
-            Ok(s) if s.success() => {
-                println!("cargo:rustc-env=FOLIO_SCK_HELPER={}", out_bin.display());
-            }
-            Ok(s) => {
-                println!(
-                    "cargo:warning=swiftc failed ({s}); ScreenCaptureKit helper disabled"
-                );
-                println!("cargo:rustc-env=FOLIO_SCK_HELPER=");
-            }
-            Err(e) => {
-                println!(
-                    "cargo:warning=swiftc not available ({e}); ScreenCaptureKit helper disabled"
-                );
-                println!("cargo:rustc-env=FOLIO_SCK_HELPER=");
-            }
+        if !output.status.success() {
+            let stdout = String::from_utf8_lossy(&output.stdout);
+            let stderr = String::from_utf8_lossy(&output.stderr);
+            panic!(
+                "swiftc failed compiling macos/sck_audio.swift ({}):\nstdout:\n{stdout}\nstderr:\n{stderr}",
+                output.status
+            );
         }
+
+        println!("cargo:rustc-env=FOLIO_SCK_HELPER={}", out_bin.display());
     }
 
     tauri_build::build();
