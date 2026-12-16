@@ -10,6 +10,7 @@ import {
 } from "lucide-react";
 import type { AppSettings, AudioDeviceInfo, Template } from "../types";
 import { api, isTauriEnv } from "../lib/tauri";
+import { AUDIO_LANGUAGES, SUMMARY_LANGUAGES } from "../lib/languages";
 
 interface SettingsModalProps {
   isOpen: boolean;
@@ -769,6 +770,50 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                     Browse
                   </button>
                 </div>
+              </div>
+
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                <label className="block space-y-1 text-[13px]">
+                  <span style={{ color: "var(--ink-secondary)" }}>Default Audio Language</span>
+                  <select
+                    value={form.defaultLanguage}
+                    onChange={(e) =>
+                      setForm((f) => ({ ...f, defaultLanguage: e.target.value }))
+                    }
+                    className="w-full px-3 py-2 rounded-lg border outline-none"
+                    style={{
+                      backgroundColor: "var(--bg-surface)",
+                      borderColor: "var(--border-hairline)",
+                    }}
+                  >
+                    {AUDIO_LANGUAGES.map((l) => (
+                      <option key={l.code} value={l.code}>
+                        {l.label}
+                      </option>
+                    ))}
+                  </select>
+                </label>
+
+                <label className="block space-y-1 text-[13px]">
+                  <span style={{ color: "var(--ink-secondary)" }}>Default Notes Language</span>
+                  <select
+                    value={form.defaultSummaryLanguage}
+                    onChange={(e) =>
+                      setForm((f) => ({ ...f, defaultSummaryLanguage: e.target.value }))
+                    }
+                    className="w-full px-3 py-2 rounded-lg border outline-none"
+                    style={{
+                      backgroundColor: "var(--bg-surface)",
+                      borderColor: "var(--border-hairline)",
+                    }}
+                  >
+                    {SUMMARY_LANGUAGES.map((l) => (
+                      <option key={l.code} value={l.code}>
+                        {l.label}
+                      </option>
+                    ))}
+                  </select>
+                </label>
               </div>
 
               <label className="block space-y-1 text-[13px]">

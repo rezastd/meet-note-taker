@@ -14,6 +14,7 @@ import {
 } from "lucide-react";
 import type { MeetingDetail, Template } from "../types";
 import { api } from "../lib/tauri";
+import { AUDIO_LANGUAGES, SUMMARY_LANGUAGES } from "../lib/languages";
 
 interface MeetingWorkspaceProps {
   meeting: MeetingDetail;
@@ -41,30 +42,6 @@ interface MeetingWorkspaceProps {
   onExportMarkdown: () => Promise<void>;
   audioRef: React.RefObject<HTMLAudioElement | null>;
 }
-
-const LANGUAGES = [
-  { code: "auto", label: "Auto-detect" },
-  { code: "en", label: "English" },
-  { code: "vi", label: "Vietnamese" },
-  { code: "es", label: "Spanish" },
-  { code: "fr", label: "French" },
-  { code: "de", label: "German" },
-  { code: "ja", label: "Japanese" },
-  { code: "ko", label: "Korean" },
-  { code: "zh", label: "Chinese" },
-];
-
-const SUMMARY_LANGUAGES = [
-  { code: "same", label: "Match transcript" },
-  { code: "English", label: "English" },
-  { code: "Vietnamese", label: "Vietnamese" },
-  { code: "Spanish", label: "Spanish" },
-  { code: "French", label: "French" },
-  { code: "German", label: "German" },
-  { code: "Japanese", label: "Japanese" },
-  { code: "Korean", label: "Korean" },
-  { code: "Chinese", label: "Chinese" },
-];
 
 function formatDurationHuman(secs: number): string {
   if (!secs) return "0m";
@@ -373,7 +350,7 @@ export const MeetingWorkspace: React.FC<MeetingWorkspaceProps> = ({
                 style={{ color: "var(--ink-secondary)" }}
                 title="Spoken language"
               >
-                {LANGUAGES.map((l) => (
+                {AUDIO_LANGUAGES.map((l) => (
                   <option key={l.code} value={l.code}>
                     Audio: {l.label}
                   </option>
