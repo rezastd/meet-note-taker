@@ -1,16 +1,29 @@
 # Folio — Local-First Meeting Note Taker
 
-Folio is a local-first desktop meeting note taker built with **Tauri v2 (Rust)** and **React + TypeScript**. It captures your microphone and system audio simultaneously without bots, runs local or 3rd-party transcription with multi-speaker diarization, and merges your rough meeting notes with the transcript using local or cloud LLMs.
+Folio is a local-first, cross-platform desktop meeting note taker for **Windows** and **macOS**, built with **Tauri v2 (Rust)** and **React + TypeScript**. It captures your microphone and system audio simultaneously without bots, runs local or cloud transcription with multi-speaker diarization, and merges your rough meeting notes with the transcript using local or cloud LLMs.
 
 ---
 
 ## Features
-- **Dual-Stream Audio Capture:** Records synchronized 16 kHz stereo WAV (`Left = Mic / "You"`, `Right = System / "Remote"`) on both **Windows (WASAPI)** and **macOS (CoreAudio + ScreenCaptureKit)**.
-- **Audio/Video File Import:** Pure-Rust decoding via Symphonia (WAV, MP3, FLAC, OGG, M4A, MP4) — no `ffmpeg` installation required.
-- **Hybrid Transcription & Day-1 Diarization:** Live VAD-chunked streaming pass plus post-meeting high-accuracy transcription (`whisper.cpp` or OpenAI-compatible Audio API) and local `sherpa-onnx` speaker diarization (`pyannote-segmentation-3-0` + `3dspeaker`).
-- **Granola-Style Hybrid Notes & Templates:** Jot rough bullets during calls, then merge rough notes + diarized transcript into structured Markdown using built-in or custom templates.
-- **Local & Cloud LLMs + Ask AI:** Connects to **Ollama**, **LM Studio**, **`llama-server`**, **OpenAI**, **OpenRouter**, **Groq**, **DeepSeek**, or any OpenAI-compatible endpoint.
-- **Search, Export & Privacy:** SQLite FTS5 instant search, OS Keychain (`keyring`) API key storage, global and per-meeting **Strict Local-Only Mode** (hard-blocks non-localhost network calls), Markdown export, and optional Obsidian vault auto-sync.
+
+- **Dual-Stream Audio Capture (Windows & macOS):** Records synchronized 16 kHz 16-bit stereo WAV (`Left = Mic / "You"`, `Right = System / "Remote"`).
+  - **Windows:** Uses **WASAPI** capture and render loopback with silence padding to keep both channels strictly aligned.
+  - **macOS:** Uses **CoreAudio (`cpal`)** for microphone capture and an embedded Swift **ScreenCaptureKit** helper (`folio-sck-audio`, compiled via `swiftc` in `src-tauri/build.rs`) for zero-driver system audio capture — or optional virtual loopback drivers (BlackHole, Loopback, Soundflower).
+  - **Signal Quality & Resilience:** Stateful Blackman-windowed sinc resampling, an 80 Hz high-pass filter on microphone input, automatic mid-stream sample-rate adaptation and reconnect resilience for Bluetooth headset profile switches (HFP ↔ A2DP), and an automatic OS wake lock (`SetThreadExecutionState` on Windows, `caffeinate` on macOS) to prevent sleep during recordings.
+- **Audio/Video File Import:** Pure-Rust decoding via **Symphonia** (WAV, MP3, FLAC, OGG, M4A, MP4) normalized to 16 kHz mono WAV — no `ffmpeg` installation required.
+- **Local & Cloud Transcription + Multi-Speaker Diarization:**
+  - **Local (`whisper.cpp` + `sherpa-onnx`):** Uses a persistent local `whisper-server` (with `whisper-cli` fallback) for fast live VAD captions and post-meeting VAD-segmented transcription (`<= 28 s` speech spans), hallucination filtering, optional custom vocabulary/context prompting, GPU acceleration (Apple Silicon Metal via Homebrew; NVIDIA CUDA/cuBLAS auto-detection on Windows with CPU fallback), 6 Whisper models (`whisper-small` up to full FP16 `whisper-large-v3`), and offline `sherpa-onnx` speaker diarization (`pyannote-segmentation-3-0` + `3dspeaker`).
+  - **Google Gemini Audio:** Multimodal transcription and built-in speaker diarization via Gemini `generateContent`, automatically switching from inline base64 (`<= 12 MB`) to the resumable Gemini Files API for longer recordings (with remote file cleanup after inference).
+  - **OpenAI-Compatible Audio APIs (OpenAI, Groq, custom):** Silence-aware chunking (~9–10 minute chunks safely under the 25 MB limit) with rolling prompt context and optional local `sherpa-onnx` diarization.
+  - **Hybrid Live Captions:** Optionally force local Whisper for real-time captions while using a cloud STT provider for the final post-meeting pass.
+- **Hybrid Notes, Live Auto-Notes & Templates:** Jot rough bullets during calls (`Enhanced`, `My notes`, and `Split` views), enable rolling **auto-updated live notes** during recording (default every 1 minute; configurable for 30s, 1m, 2m, or 3m), and synthesize notes with 5 built-in templates (`General Meeting`, `Daily Standup`, `1:1 Check-in`, `Client / Discovery Call`, `Technical Design Review`) or custom Markdown templates.
+- **Local & Cloud LLMs + Ask AI:** Unified OpenAI-compatible client with `/models` discovery and SSE streaming supporting **Ollama**, **LM Studio**, **`llama-server`**, **OpenAI**, **Google Gemini**, **OpenRouter**, **Groq**, **DeepSeek**, and custom endpoints, plus scoped single-meeting **Ask AI** chat.
+- **Multilingual Support:** Auto-detect / Match transcript plus **English**, **Bahasa Indonesia**, **Vietnamese**, **Spanish**, **French**, **German**, **Japanese**, **Korean**, and **Chinese**, with an optional vocabulary/context prompt for mixed-language or domain jargon (such as Bahasa Indonesia + English code-switching).
+- **Playback, Meeting Detection, Search, Export & Privacy:**
+  - Built-in loopback-only HTTP/1.1 Range server (`127.0.0.1`) for reliable `<audio>` playback and seeking in macOS WKWebView and Windows WebView2.
+  - Non-intrusive background meeting detection for Zoom, Microsoft Teams, Discord, Slack, Webex, FaceTime (macOS), and browser calls (Windows).
+  - SQLite **FTS5** instant search across titles, rough notes, enhanced notes, and transcripts.
+  - Configurable audio retention (`keep_forever`, `30_days`, `7_days`, `after_transcription`), Markdown export with YAML frontmatter, and optional Obsidian vault auto-sync.
 
 ---
 
@@ -28,14 +41,14 @@ npm install
 cmd /c 'call "C:\Program Files (x86)\Microsoft Visual Studio\2022\BuildTools\VC\Auxiliary\Build\vcvars64.bat" && cd /d "%CD%" && npm run tauri dev'
 ```
 
-In Folio's **Models** manager, click **Install** on the Whisper runtime, Whisper model(s), and `sherpa-onnx` diarization runtime/models.
+In Folio's **Models** manager, click **Install** on the Whisper runtime (automatically selects the NVIDIA CUDA/cuBLAS build when an NVIDIA GPU is detected, with CPU fallback and in-app CUDA upgrade support), Whisper model(s), and `sherpa-onnx` diarization runtime/models.
 
 ---
 
 ## Running on macOS (macOS 13+ / Apple Silicon & Intel)
 
 Prerequisites:
-- Xcode Command Line Tools (`xcode-select --install`)
+- Xcode Command Line Tools (`xcode-select --install`) — provides `swiftc`, which automatically compiles `src-tauri/macos/sck_audio.swift` during the Tauri/Cargo build
 - [Node.js](https://nodejs.org/) (v20+)
 - [Rust](https://rustup.rs/)
 - [Homebrew](https://brew.sh/) (recommended for `whisper-cpp` with Apple Silicon Metal acceleration)
@@ -49,10 +62,58 @@ npm run tauri dev
 ### macOS Permissions
 When starting your first live recording on macOS:
 1. Grant **Microphone** permission when prompted (`NSMicrophoneUsageDescription`).
-2. Grant **Screen & System Audio Recording** permission (`NSScreenCaptureUsageDescription`) so Folio's `ScreenCaptureKit` helper can capture system meeting audio without virtual audio drivers. *(Alternatively, select BlackHole / Loopback in **Settings → Audio & Detection**.)*
+2. Grant **Screen & System Audio Recording** permission (`NSScreenCaptureUsageDescription`) so Folio's `ScreenCaptureKit` helper (`folio-sck-audio`) can capture system meeting audio without virtual audio drivers. *(Alternatively, select BlackHole / Loopback / Soundflower in **Settings → Audio & Detection**.)*
+
+> **Note for macOS dev builds:** Rebuilding the binary during development can invalidate macOS TCC permission signatures. If system audio capture reports a permission denial after a rebuild, toggle **Folio** off and back on in **System Settings → Privacy & Security → Screen & System Audio Recording** and restart the app.
 
 ---
 
-## Privacy & Strict Local-Only Mode
-- API keys are stored in the **OS Keychain** (Windows Credential Manager / macOS Keychain), never in SQLite.
-- Enabling **Strict Local-Only Mode** (globally in Settings or per meeting) enforces a Rust-level network guard blocking all outbound HTTP calls except `localhost`, `127.0.0.1`, and `::1`.
+## Build, Typecheck & Tests
+
+```bash
+# TypeScript typecheck
+npm run typecheck
+
+# Frontend production build
+npm run build
+
+# Full Tauri desktop bundle build
+npm run tauri build
+
+# Rust backend unit tests
+cargo test --manifest-path src-tauri/Cargo.toml
+```
+
+---
+
+## Data Storage & Privacy
+
+- **Local Data Directory:**
+  - **Windows:** `%APPDATA%\com.folio.meetnotetaker\`
+  - **macOS:** `~/Library/Application Support/com.folio.meetnotetaker/`
+  - Contains `folio.db` (SQLite + FTS5), `recordings/` (16 kHz WAV files), `models/` (downloaded Whisper & `sherpa-onnx` runtimes/weights), and `bin/folio-sck-audio` (extracted macOS helper when needed).
+- **OS Keychain:** API keys (`stt_api_key`, `llm_api_key`) are stored in the **OS Keychain** via `keyring` (Windows Credential Manager / macOS Keychain), never in SQLite.
+- **Strict Local-Only Mode:** Enabling **Strict Local-Only Mode** (globally in **Settings** or per meeting) enforces a Rust-level network guard (`enforce_network_policy`) that blocks all outbound HTTP/HTTPS requests except `localhost`, `127.0.0.1`, and `::1`.
+
+---
+
+## Project Layout
+
+```text
+.
+├── src/                      # React 19 + TypeScript + Tailwind CSS v4 frontend
+│   ├── components/           # Workspace, sidebar, drawer, recording bar, modals, onboarding
+│   ├── lib/                  # Tauri IPC wrappers and language catalogs
+│   └── styles/               # Editorial design tokens and app styles
+├── src-tauri/                # Tauri v2 Rust backend
+│   ├── macos/sck_audio.swift # ScreenCaptureKit system audio helper (compiled on macOS)
+│   └── src/
+│       ├── audio/            # Dual capture, DSP/VAD, Symphonia import, Range server, wakelock, meeting detection
+│       ├── llm/              # OpenAI-compatible SSE client, prompt builders, rolling live notes
+│       ├── models/           # Hardware detection, model/runtime catalog, downloader & resolver
+│       └── stt/              # Live/final pipeline, whisper-server, whisper-cli, Gemini, OpenAI-compat, sherpa-onnx, aligner
+├── DESIGN.md                 # Architecture and design specification
+└── README.md
+```
+
+For architectural and pipeline details, see [DESIGN.md](./DESIGN.md).
