@@ -197,6 +197,8 @@ export function App() {
       if (p.meetingId === activeMeetingIdRef.current) {
         if (p.status === "error" || p.status === "warning") {
           setTranscriptionProgress(p.message);
+        } else if (p.status === "active") {
+          setTranscriptionProgress(null);
         }
       }
     }).then((u) => unlisteners.push(u));

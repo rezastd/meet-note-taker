@@ -74,6 +74,7 @@ export interface AppSettings {
   sttBaseUrl: string;
   sttModel: string;
   sttLiveModel: string;
+  sttPrompt: string;
   sttHasApiKey: boolean;
   llmProvider: string;
   llmBaseUrl: string;
@@ -143,6 +144,7 @@ export interface ModelStatus {
   artifact: ModelArtifact;
   installed: boolean;
   localPath: string | null;
+  runtimeVariant?: string | null;
 }
 
 export interface ModelDownloadProgress {

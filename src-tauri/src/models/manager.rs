@@ -61,7 +61,22 @@ pub fn resolve_best_live_whisper_model(
     if resolve_whisper_model_path(app_data_dir, fallback_final).is_some() {
         return Some(fallback_final.to_string());
     }
-    for id in ["whisper-small", "whisper-large-v3-turbo-q5_0", "whisper-medium"] {
+    let candidates = if is_whisper_gpu_runtime_installed(app_data_dir) {
+        [
+            "whisper-large-v3-turbo-q5_0",
+            "whisper-large-v3-turbo-q8_0",
+            "whisper-small",
+            "whisper-medium",
+        ]
+    } else {
+        [
+            "whisper-small",
+            "whisper-large-v3-turbo-q5_0",
+            "whisper-large-v3-turbo-q8_0",
+            "whisper-medium",
+        ]
+    };
+    for id in candidates {
         if resolve_whisper_model_path(app_data_dir, id).is_some() {
             return Some(id.to_string());
         }
@@ -119,6 +134,54 @@ pub fn resolve_whisper_cli(app_data_dir: &Path) -> Option<PathBuf> {
     None
 }
 
+pub fn resolve_whisper_server(app_data_dir: &Path) -> Option<PathBuf> {
+    let root = models_root(app_data_dir).join("bin").join("whisper");
+    let names = if cfg!(target_os = "windows") {
+        &["whisper-server.exe"][..]
+    } else {
+        &["whisper-server"][..]
+    };
+    if let Some(p) = find_executable_in_dir(&root, names) {
+        return Some(p);
+    }
+    for n in names {
+        if let Ok(path) = which_in_path(n) {
+            return Some(path);
+        }
+    }
+    None
+}
+
+pub fn is_whisper_gpu_runtime_installed(app_data_dir: &Path) -> bool {
+    if cfg!(target_os = "macos") {
+        return resolve_whisper_cli(app_data_dir).is_some();
+    }
+    let root = models_root(app_data_dir).join("bin").join("whisper");
+    if !root.exists() {
+        return false;
+    }
+    let mut stack = vec![root];
+    while let Some(cur) = stack.pop() {
+        if let Ok(entries) = std::fs::read_dir(&cur) {
+            for entry in entries.flatten() {
+                let p = entry.path();
+                if p.is_dir() {
+                    stack.push(p);
+                } else if let Some(fname) = p.file_name().and_then(|s| s.to_str()) {
+                    let lower = fname.to_ascii_lowercase();
+                    if lower == "ggml-cuda.dll"
+                        || lower == "ggml-vulkan.dll"
+                        || lower.starts_with("cublas64_")
+                    {
+                        return true;
+                    }
+                }
+            }
+        }
+    }
+    false
+}
+
 pub fn resolve_sherpa_diarize_cli(app_data_dir: &Path) -> Option<PathBuf> {
     let root = models_root(app_data_dir).join("bin").join("sherpa");
     let names = if cfg!(target_os = "windows") {
@@ -173,14 +236,26 @@ pub fn list_model_statuses(app_data_dir: &Path) -> Vec<ModelStatus> {
     catalog_artifacts()
         .into_iter()
         .map(|artifact| {
-            let (installed, local_path) = match artifact.id.as_str() {
+            let (installed, local_path, runtime_variant) = match artifact.id.as_str() {
                 "runtime-whisper-cli" => {
                     let p = resolve_whisper_cli(app_data_dir);
-                    (p.is_some(), p.map(|x| x.to_string_lossy().to_string()))
+                    let ok = p.is_some();
+                    let variant = if ok {
+                        if cfg!(target_os = "macos") {
+                            Some("Metal GPU".to_string())
+                        } else if is_whisper_gpu_runtime_installed(app_data_dir) {
+                            Some("CUDA GPU".to_string())
+                        } else {
+                            Some("CPU".to_string())
+                        }
+                    } else {
+                        None
+                    };
+                    (ok, p.map(|x| x.to_string_lossy().to_string()), variant)
                 }
                 "runtime-sherpa-onnx" => {
                     let p = resolve_sherpa_diarize_cli(app_data_dir);
-                    (p.is_some(), p.map(|x| x.to_string_lossy().to_string()))
+                    (p.is_some(), p.map(|x| x.to_string_lossy().to_string()), None)
                 }
                 _ => {
                     let p = root.join(&artifact.relative_path);
@@ -192,6 +267,7 @@ pub fn list_model_statuses(app_data_dir: &Path) -> Vec<ModelStatus> {
                         } else {
                             None
                         },
+                        None,
                     )
                 }
             };
@@ -199,6 +275,7 @@ pub fn list_model_statuses(app_data_dir: &Path) -> Vec<ModelStatus> {
                 artifact,
                 installed,
                 local_path,
+                runtime_variant,
             }
         })
         .collect()
@@ -237,17 +314,56 @@ pub fn select_release_asset(
     artifact_id: &str,
     releases: &[GitHubRelease],
 ) -> Option<(String, String)> {
-    select_release_asset_for_os(artifact_id, releases, std::env::consts::OS)
+    let prefer_gpu = crate::models::catalog::detect_hardware().gpu_name.is_some();
+    select_release_asset_for_os_with_gpu(artifact_id, releases, std::env::consts::OS, prefer_gpu)
 }
 
-/// Selects the best archive `(download_url, archive_type)` from GitHub releases for `target_os`.
+/// Selects the best archive `(download_url, archive_type)` from GitHub releases for `target_os` (CPU default).
 pub fn select_release_asset_for_os(
     artifact_id: &str,
     releases: &[GitHubRelease],
     target_os: &str,
 ) -> Option<(String, String)> {
+    select_release_asset_for_os_with_gpu(artifact_id, releases, target_os, false)
+}
+
+/// Selects the best archive `(download_url, archive_type)` from GitHub releases for `target_os`.
+pub fn select_release_asset_for_os_with_gpu(
+    artifact_id: &str,
+    releases: &[GitHubRelease],
+    target_os: &str,
+    prefer_gpu: bool,
+) -> Option<(String, String)> {
     match artifact_id {
         "runtime-whisper-cli" => {
+            if prefer_gpu && target_os == "windows" {
+                for rel in releases.iter().filter(|r| !r.draft) {
+                    if let Some(cuda12) = rel.assets.iter().find(|a| {
+                        let n = a.name.to_ascii_lowercase();
+                        n.ends_with(".zip")
+                            && n.contains("whisper")
+                            && n.contains("cublas")
+                            && n.contains("12")
+                            && n.contains("x64")
+                            && !n.contains("arm")
+                            && !n.contains("win32")
+                    }) {
+                        return Some((cuda12.browser_download_url.clone(), "zip".to_string()));
+                    }
+                    if let Some(cuda_any) = rel.assets.iter().find(|a| {
+                        let n = a.name.to_ascii_lowercase();
+                        n.ends_with(".zip")
+                            && n.contains("whisper")
+                            && (n.contains("cublas") || n.contains("cuda"))
+                            && n.contains("x64")
+                            && !n.contains("arm")
+                            && !n.contains("win32")
+                    }) {
+                        return Some((cuda_any.browser_download_url.clone(), "zip".to_string()));
+                    }
+                }
+            }
+
             for rel in releases.iter().filter(|r| !r.draft) {
                 if let Some(exact) = rel
                     .assets
@@ -477,6 +593,9 @@ pub async fn download_artifact(
             "runtime-sherpa-onnx" => root.join("bin").join("sherpa"),
             _ => root.clone(),
         };
+        if artifact.id == "runtime-whisper-cli" && extract_dest.is_dir() {
+            let _ = std::fs::remove_dir_all(&extract_dest);
+        }
         std::fs::create_dir_all(&extract_dest)?;
 
         if resolved_archive_type == "zip" {
@@ -588,9 +707,47 @@ mod tests {
             },
         ];
 
-        let picked = select_release_asset("runtime-whisper-cli", &releases).unwrap();
+        let picked =
+            select_release_asset_for_os("runtime-whisper-cli", &releases, "windows").unwrap();
         assert_eq!(picked.0, "https://example.com/whisper-bin-x64.zip");
         assert_eq!(picked.1, "zip");
+    }
+
+    #[test]
+    fn selects_whisper_cuda_on_windows_when_gpu_preferred() {
+        let releases = vec![GitHubRelease {
+            tag_name: "v1.7.6".into(),
+            draft: false,
+            prerelease: false,
+            assets: vec![
+                GitHubAsset {
+                    name: "whisper-bin-x64.zip".into(),
+                    browser_download_url: "https://example.com/whisper-bin-x64.zip".into(),
+                },
+                GitHubAsset {
+                    name: "whisper-cublas-12.4.0-bin-x64.zip".into(),
+                    browser_download_url: "https://example.com/whisper-cublas-12.4.0-bin-x64.zip"
+                        .into(),
+                },
+            ],
+        }];
+
+        let picked_gpu =
+            select_release_asset_for_os_with_gpu("runtime-whisper-cli", &releases, "windows", true)
+                .unwrap();
+        assert_eq!(
+            picked_gpu.0,
+            "https://example.com/whisper-cublas-12.4.0-bin-x64.zip"
+        );
+
+        let picked_cpu = select_release_asset_for_os_with_gpu(
+            "runtime-whisper-cli",
+            &releases,
+            "windows",
+            false,
+        )
+        .unwrap();
+        assert_eq!(picked_cpu.0, "https://example.com/whisper-bin-x64.zip");
     }
 
     #[test]

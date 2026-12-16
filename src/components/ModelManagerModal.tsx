@@ -228,12 +228,29 @@ export const ModelManagerModal: React.FC<ModelManagerModalProps> = ({ isOpen, on
                         <div className="shrink-0 flex items-center gap-2">
                           {item.installed ? (
                             <>
+                              {item.artifact.id === "runtime-whisper-cli" &&
+                                hardware?.gpuName &&
+                                item.runtimeVariant === "CPU" && (
+                                  <button
+                                    type="button"
+                                    disabled={Boolean(isBusy)}
+                                    onClick={() => handleDownload(item.artifact.id)}
+                                    className="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg text-[12px] font-medium cursor-pointer disabled:opacity-50"
+                                    style={{
+                                      backgroundColor: "var(--accent)",
+                                      color: "var(--accent-ink)",
+                                    }}
+                                  >
+                                    <Download className="w-3.5 h-3.5" />
+                                    {isBusy ? "Working..." : "Upgrade to CUDA GPU"}
+                                  </button>
+                                )}
                               <span
                                 className="inline-flex items-center gap-1 text-[12.5px]"
                                 style={{ color: "var(--accent)" }}
                               >
                                 <CheckCircle2 className="w-4 h-4" />
-                                Ready
+                                {item.runtimeVariant ? `Ready · ${item.runtimeVariant}` : "Ready"}
                               </span>
                               <button
                                 type="button"

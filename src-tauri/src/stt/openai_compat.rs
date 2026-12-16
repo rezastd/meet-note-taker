@@ -336,6 +336,27 @@ pub async fn transcribe_wav_openai_compat_with_progress(
     strict_local_only: bool,
     on_progress: Option<&(dyn Fn(usize, usize) + Send + Sync)>,
 ) -> AppResult<Vec<RawTranscriptPiece>> {
+    transcribe_wav_openai_compat_with_prompt(
+        base_url,
+        model,
+        wav_path,
+        language,
+        "",
+        strict_local_only,
+        on_progress,
+    )
+    .await
+}
+
+pub async fn transcribe_wav_openai_compat_with_prompt(
+    base_url: &str,
+    model: &str,
+    wav_path: &Path,
+    language: &str,
+    initial_prompt: &str,
+    strict_local_only: bool,
+    on_progress: Option<&(dyn Fn(usize, usize) + Send + Sync)>,
+) -> AppResult<Vec<RawTranscriptPiece>> {
     let endpoint = format!("{}/audio/transcriptions", base_url.trim_end_matches('/'));
     enforce_network_policy(&endpoint, strict_local_only)?;
 
@@ -362,7 +383,7 @@ pub async fn transcribe_wav_openai_compat_with_progress(
 
     let total = chunks.len();
     let mut all_pieces = Vec::new();
-    let mut prev_prompt = String::new();
+    let mut prev_prompt = initial_prompt.trim().to_string();
 
     for (idx, chunk) in chunks.iter().enumerate() {
         if let Some(cb) = on_progress {
@@ -381,7 +402,12 @@ pub async fn transcribe_wav_openai_compat_with_progress(
         .await?;
         all_pieces.extend(pieces);
         if !chunk_text.is_empty() {
-            prev_prompt = trailing_prompt(&chunk_text, 200);
+            let tail = trailing_prompt(&chunk_text, 160);
+            if initial_prompt.trim().is_empty() {
+                prev_prompt = tail;
+            } else {
+                prev_prompt = trailing_prompt(&format!("{} {}", initial_prompt.trim(), tail), 220);
+            }
         }
     }
 

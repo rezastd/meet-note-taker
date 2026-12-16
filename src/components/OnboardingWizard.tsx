@@ -110,8 +110,11 @@ export const OnboardingWizard: React.FC<OnboardingWizardProps> = ({
                 : `${hardware.os} ${hardware.arch}`}
             </div>
             <p className="text-[13px] m-0" style={{ color: "var(--ink-secondary)" }}>
-              {hardware.recommendedBackend}. Suggested stack: Whisper Small (live) +{" "}
-              {hardware.recommendedWhisperModel} (final pass) + ONNX Diarization (~1.1 GB total).
+              {hardware.recommendedBackend}. Suggested stack:{" "}
+              {hardware.vramMb && hardware.vramMb >= 4000
+                ? `${hardware.recommendedWhisperModel} (live + final pass on GPU)`
+                : `Whisper Small (live) + ${hardware.recommendedWhisperModel} (final pass)`}{" "}
+              + ONNX Diarization (~1.1 GB total).
             </p>
           </div>
         )}

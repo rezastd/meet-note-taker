@@ -8,7 +8,7 @@ import {
   Trash2,
   X,
 } from "lucide-react";
-import type { AppSettings, AudioDeviceInfo, Template } from "../types";
+import type { AppSettings, AudioDeviceInfo, ModelStatus, Template } from "../types";
 import { api, isTauriEnv } from "../lib/tauri";
 import { AUDIO_LANGUAGES, SUMMARY_LANGUAGES } from "../lib/languages";
 
@@ -54,6 +54,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
   const [discoveredModels, setDiscoveredModels] = useState<string[]>([]);
   const [discoverStatus, setDiscoverStatus] = useState<string | null>(null);
   const [devices, setDevices] = useState<AudioDeviceInfo[]>([]);
+  const [localModels, setLocalModels] = useState<ModelStatus[]>([]);
   const [saving, setSaving] = useState(false);
 
   // Template editor state
@@ -68,6 +69,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
     setLlmApiKey("");
     setDiscoverStatus(null);
     api.getAudioDevices().then(setDevices).catch(() => {});
+    api.listModels().then(setLocalModels).catch(() => {});
   }, [isOpen, settings]);
 
   if (!isOpen) return null;
@@ -80,6 +82,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
         stt_base_url: form.sttBaseUrl,
         stt_model: form.sttModel,
         stt_live_model: form.sttLiveModel,
+        stt_prompt: form.sttPrompt,
         llm_provider: form.llmProvider,
         llm_base_url: form.llmBaseUrl,
         llm_model: form.llmModel,
@@ -156,6 +159,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
 
   const mics = devices.filter((d) => d.kind === "mic");
   const loopbacks = devices.filter((d) => d.kind === "loopback");
+  const whisperModels = localModels.filter((m) => m.artifact.kind === "whisper");
 
   return (
     <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/45 backdrop-blur-[2px]">
@@ -256,16 +260,38 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                     <span style={{ color: "var(--ink-secondary)" }}>
                       {form.sttProvider === "local" ? "Final Pass Model" : "API Model Name"}
                     </span>
-                    <input
-                      type="text"
-                      value={form.sttModel}
-                      onChange={(e) => setForm((f) => ({ ...f, sttModel: e.target.value }))}
-                      className="w-full px-3 py-2 rounded-lg border outline-none"
-                      style={{
-                        backgroundColor: "var(--bg-surface)",
-                        borderColor: "var(--border-hairline)",
-                      }}
-                    />
+                    {form.sttProvider === "local" && whisperModels.length > 0 ? (
+                      <select
+                        value={form.sttModel}
+                        onChange={(e) => setForm((f) => ({ ...f, sttModel: e.target.value }))}
+                        className="w-full px-3 py-2 rounded-lg border outline-none"
+                        style={{
+                          backgroundColor: "var(--bg-surface)",
+                          borderColor: "var(--border-hairline)",
+                        }}
+                      >
+                        {whisperModels.map((m) => (
+                          <option key={m.artifact.id} value={m.artifact.id}>
+                            {m.artifact.name}
+                            {m.installed ? " (Installed)" : " (Not installed)"}
+                          </option>
+                        ))}
+                        {!whisperModels.some((m) => m.artifact.id === form.sttModel) && (
+                          <option value={form.sttModel}>{form.sttModel}</option>
+                        )}
+                      </select>
+                    ) : (
+                      <input
+                        type="text"
+                        value={form.sttModel}
+                        onChange={(e) => setForm((f) => ({ ...f, sttModel: e.target.value }))}
+                        className="w-full px-3 py-2 rounded-lg border outline-none"
+                        style={{
+                          backgroundColor: "var(--bg-surface)",
+                          borderColor: "var(--border-hairline)",
+                        }}
+                      />
+                    )}
                   </label>
                 </div>
 
@@ -273,18 +299,42 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                   <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
                     <label className="block space-y-1 text-[13px]">
                       <span style={{ color: "var(--ink-secondary)" }}>Live Streaming Model</span>
-                      <input
-                        type="text"
-                        value={form.sttLiveModel}
-                        onChange={(e) =>
-                          setForm((f) => ({ ...f, sttLiveModel: e.target.value }))
-                        }
-                        className="w-full px-3 py-2 rounded-lg border outline-none"
-                        style={{
-                          backgroundColor: "var(--bg-surface)",
-                          borderColor: "var(--border-hairline)",
-                        }}
-                      />
+                      {whisperModels.length > 0 ? (
+                        <select
+                          value={form.sttLiveModel}
+                          onChange={(e) =>
+                            setForm((f) => ({ ...f, sttLiveModel: e.target.value }))
+                          }
+                          className="w-full px-3 py-2 rounded-lg border outline-none"
+                          style={{
+                            backgroundColor: "var(--bg-surface)",
+                            borderColor: "var(--border-hairline)",
+                          }}
+                        >
+                          {whisperModels.map((m) => (
+                            <option key={m.artifact.id} value={m.artifact.id}>
+                              {m.artifact.name}
+                              {m.installed ? " (Installed)" : " (Not installed)"}
+                            </option>
+                          ))}
+                          {!whisperModels.some((m) => m.artifact.id === form.sttLiveModel) && (
+                            <option value={form.sttLiveModel}>{form.sttLiveModel}</option>
+                          )}
+                        </select>
+                      ) : (
+                        <input
+                          type="text"
+                          value={form.sttLiveModel}
+                          onChange={(e) =>
+                            setForm((f) => ({ ...f, sttLiveModel: e.target.value }))
+                          }
+                          className="w-full px-3 py-2 rounded-lg border outline-none"
+                          style={{
+                            backgroundColor: "var(--bg-surface)",
+                            borderColor: "var(--border-hairline)",
+                          }}
+                        />
+                      )}
                     </label>
 
                     <label className="flex items-center gap-2 pt-6 text-[13px] cursor-pointer">
@@ -338,6 +388,26 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                     </label>
                   </div>
                 )}
+
+                <label className="block space-y-1 text-[13px]">
+                  <span style={{ color: "var(--ink-secondary)" }}>
+                    Vocabulary / Context Prompt (Optional)
+                  </span>
+                  <input
+                    type="text"
+                    value={form.sttPrompt}
+                    onChange={(e) => setForm((f) => ({ ...f, sttPrompt: e.target.value }))}
+                    placeholder="e.g. Bahasa Indonesia & English terms: sprint, staging, Folio, KPI..."
+                    className="w-full px-3 py-2 rounded-lg border outline-none"
+                    style={{
+                      backgroundColor: "var(--bg-surface)",
+                      borderColor: "var(--border-hairline)",
+                    }}
+                  />
+                  <span className="block text-[11.5px]" style={{ color: "var(--ink-muted)" }}>
+                    Guides Whisper spelling for mixed Bahasa Indonesia + English jargon, names, and acronyms.
+                  </span>
+                </label>
 
                 <label className="flex items-center gap-2 pt-1 text-[13px] cursor-pointer">
                   <input

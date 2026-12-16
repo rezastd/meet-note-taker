@@ -101,6 +101,7 @@ pub struct AppSettings {
     pub stt_base_url: String,
     pub stt_model: String,
     pub stt_live_model: String,
+    pub stt_prompt: String,
     pub stt_has_api_key: bool,
     pub llm_provider: String,
     pub llm_base_url: String,
@@ -291,11 +292,23 @@ impl Database {
     }
 
     fn seed_default_settings(conn: &Connection) -> AppResult<()> {
+        let default_live_model = if cfg!(not(test)) {
+            let hw = crate::models::catalog::detect_hardware();
+            if hw.vram_mb.unwrap_or(0) >= 4000 || (hw.os == "macos" && hw.arch == "aarch64") {
+                "whisper-large-v3-turbo-q5_0"
+            } else {
+                "whisper-small"
+            }
+        } else {
+            "whisper-small"
+        };
+
         let defaults = [
             ("stt_provider", "local"),
             ("stt_base_url", "https://api.openai.com/v1"),
             ("stt_model", "whisper-large-v3-turbo-q5_0"),
-            ("stt_live_model", "whisper-small"),
+            ("stt_live_model", default_live_model),
+            ("stt_prompt", ""),
             ("llm_provider", "local_ollama"),
             ("llm_base_url", "http://localhost:11434/v1"),
             ("llm_model", "llama3.2"),
@@ -345,6 +358,7 @@ impl Database {
             stt_base_url: get("stt_base_url", "https://api.openai.com/v1"),
             stt_model: get("stt_model", "whisper-large-v3-turbo-q5_0"),
             stt_live_model: get("stt_live_model", "whisper-small"),
+            stt_prompt: get("stt_prompt", ""),
             stt_has_api_key: crate::security::has_api_key("stt_api_key"),
             llm_provider: get("llm_provider", "local_ollama"),
             llm_base_url: get("llm_base_url", "http://localhost:11434/v1"),

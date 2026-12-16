@@ -1,4 +1,4 @@
-use crate::audio::resample::{downmix_to_mono, f32_to_i16, resample_mono_f32};
+use crate::audio::resample::{downmix_to_mono, f32_to_i16, AudioResampler};
 use crate::error::{AppError, AppResult};
 use hound::{SampleFormat, WavSpec, WavWriter};
 use std::fs::File;
@@ -58,6 +58,7 @@ pub fn decode_audio_to_16k_mono_wav(input_path: &Path, output_wav_path: &Path) -
         .map_err(|e| AppError::Audio(format!("Failed to create output WAV: {e}")))?;
 
     let mut total_16k_samples: u64 = 0;
+    let mut resampler: Option<(u32, AudioResampler)> = None;
 
     loop {
         let packet = match format.next_packet() {
@@ -86,17 +87,42 @@ pub fn decode_audio_to_16k_mono_wav(input_path: &Path, output_wav_path: &Path) -
                     SampleBuffer::<f32>::new(decoded.capacity() as u64, spec_buf);
                 sample_buf.copy_interleaved_ref(decoded);
                 let mono = downmix_to_mono(sample_buf.samples(), channels);
-                let resampled = resample_mono_f32(&mono, src_rate, 16_000);
-                for s in &resampled {
-                    writer
-                        .write_sample(f32_to_i16(*s))
-                        .map_err(|e| AppError::Audio(e.to_string()))?;
+
+                let needs_new = resampler.as_ref().is_none_or(|(r, _)| *r != src_rate);
+                if needs_new {
+                    if let Some((_, mut prev)) = resampler.take() {
+                        for s in prev.flush() {
+                            writer
+                                .write_sample(f32_to_i16(s))
+                                .map_err(|e| AppError::Audio(e.to_string()))?;
+                            total_16k_samples += 1;
+                        }
+                    }
+                    resampler = Some((src_rate, AudioResampler::new(src_rate, 16_000)));
                 }
-                total_16k_samples += resampled.len() as u64;
+
+                if let Some((_, ref mut rs)) = resampler {
+                    let resampled = rs.process(&mono);
+                    for s in &resampled {
+                        writer
+                            .write_sample(f32_to_i16(*s))
+                            .map_err(|e| AppError::Audio(e.to_string()))?;
+                    }
+                    total_16k_samples += resampled.len() as u64;
+                }
             }
             Err(SymphoniaError::DecodeError(_)) => continue,
             Err(SymphoniaError::IoError(_)) => break,
             Err(e) => return Err(AppError::Audio(format!("Audio decode error: {e}"))),
+        }
+    }
+
+    if let Some((_, mut rs)) = resampler {
+        for s in rs.flush() {
+            writer
+                .write_sample(f32_to_i16(s))
+                .map_err(|e| AppError::Audio(e.to_string()))?;
+            total_16k_samples += 1;
         }
     }
 

@@ -1,14 +1,20 @@
 use crate::audio::resample::{f32_to_i16, VadChunk};
 use crate::db::{Database, TranscriptSegment};
 use crate::error::{AppError, AppResult};
-use crate::models::manager::{resolve_best_live_whisper_model, resolve_whisper_cli};
+use crate::models::manager::{
+    resolve_best_live_whisper_model, resolve_whisper_cli, resolve_whisper_server,
+};
 use crate::stt::align::{merge_channel_transcripts, DiarizedTurn, RawTranscriptPiece};
 use crate::stt::diarization::diarize_wav_local;
 use crate::stt::gemini::transcribe_wav_gemini;
-use crate::stt::local_whisper::{split_stereo_wav_channels, transcribe_wav_local};
-use crate::stt::openai_compat::{
-    transcribe_wav_openai_compat, transcribe_wav_openai_compat_with_progress,
+use crate::stt::local_whisper::{
+    build_whisper_prompt, encode_f32_mono_wav_bytes, split_stereo_wav_channels,
+    transcribe_wav_local_vad, transcribe_wav_local_with_prompt,
 };
+use crate::stt::openai_compat::{
+    transcribe_wav_openai_compat, transcribe_wav_openai_compat_with_prompt,
+};
+use crate::stt::whisper_server::WhisperServerHandle;
 use hound::{SampleFormat, WavSpec, WavWriter};
 use serde::Serialize;
 use std::collections::HashMap;
@@ -54,8 +60,24 @@ fn write_mono_chunk_wav(path: &Path, samples: &[f32]) -> AppResult<()> {
     Ok(())
 }
 
-/// Consumes VAD chunks during live recording, transcribes them in near real-time using local Whisper
-/// (or the configured 3rd-party STT), persists `pass = 'live'` segments, and emits `transcript-segment`.
+fn append_tail(tail: &mut String, addition: &str) {
+    let t = addition.trim();
+    if t.is_empty() {
+        return;
+    }
+    if !tail.is_empty() {
+        tail.push(' ');
+    }
+    tail.push_str(t);
+    let count = tail.chars().count();
+    if count > 160 {
+        *tail = tail.chars().skip(count - 160).collect();
+    }
+}
+
+/// Consumes VAD chunks during live recording, transcribes them in near real-time using persistent
+/// `whisper-server` (with `whisper-cli` fallback) or the configured 3rd-party STT, persists
+/// `pass = 'live'` segments, and emits `transcript-segment`.
 pub fn spawn_live_stt_worker(
     app: AppHandle,
     db: Arc<Database>,
@@ -67,137 +89,223 @@ pub fn spawn_live_stt_worker(
         let tmp_dir = app_data_dir.join("tmp_live");
         let _ = std::fs::create_dir_all(&tmp_dir);
         let mut warned_missing_local = false;
+        let mut server: Option<WhisperServerHandle> = None;
+        let mut server_attempted_model: Option<String> = None;
+        let mut prev_mic_tail = String::new();
+        let mut prev_sys_tail = String::new();
 
-        while let Some(mut chunk) = rx.recv().await {
-            // If CPU falls behind on bursts, drop stale excess chunks so live transcript stays near real-time.
-            let mut skipped = 0;
-            while skipped < 2 {
-                match rx.try_recv() {
-                    Ok(newer) => {
-                        chunk = newer;
-                        skipped += 1;
-                    }
-                    Err(_) => break,
+        while let Some(first_chunk) = rx.recv().await {
+            let mut pending = vec![first_chunk];
+            while let Ok(newer) = rx.try_recv() {
+                pending.push(newer);
+            }
+
+            // If a persistent server is running, keep up unless backlog > 4; on CLI fallback keep newest.
+            if server.is_some() {
+                if pending.len() > 4 {
+                    let keep_from = pending.len() - 2;
+                    pending = pending.split_off(keep_from);
                 }
+            } else if pending.len() > 2 {
+                let last = pending.pop().unwrap();
+                pending = vec![last];
             }
 
-            let Ok(settings) = db.get_settings() else {
-                continue;
-            };
-            let Ok(meeting) = db.get_meeting(&meeting_id) else {
-                break;
-            };
-            let strict_local = settings.strict_local_only || meeting.local_only;
-            let use_local_live =
-                settings.live_stt_use_local || settings.stt_provider == "local" || strict_local;
+            for chunk in pending {
+                let Ok(settings) = db.get_settings() else {
+                    continue;
+                };
+                let Ok(meeting) = db.get_meeting(&meeting_id) else {
+                    return;
+                };
+                let strict_local = settings.strict_local_only || meeting.local_only;
+                let use_local_live =
+                    settings.live_stt_use_local || settings.stt_provider == "local" || strict_local;
 
-            let chunk_wav = tmp_dir.join(format!("{}.wav", Uuid::new_v4()));
-            if write_mono_chunk_wav(&chunk_wav, &chunk.samples).is_err() {
-                continue;
-            }
+                let channel_tail = if chunk.channel == "mic" {
+                    &prev_mic_tail
+                } else {
+                    &prev_sys_tail
+                };
+                let prompt = build_whisper_prompt(&settings.stt_prompt, channel_tail);
 
-            let pieces_res = if use_local_live {
-                let has_cli = resolve_whisper_cli(&app_data_dir).is_some();
-                let best_model = resolve_best_live_whisper_model(
-                    &app_data_dir,
-                    &settings.stt_live_model,
-                    &settings.stt_model,
-                );
-                match (has_cli, best_model) {
-                    (true, Some(model_id)) => {
-                        let data_dir_clone = app_data_dir.clone();
-                        let wav_clone = chunk_wav.clone();
-                        let lang = meeting.language.clone();
-                        tokio::task::spawn_blocking(move || {
-                            transcribe_wav_local(&data_dir_clone, &wav_clone, &model_id, &lang)
-                        })
-                        .await
-                        .unwrap_or_else(|e| Err(AppError::Stt(e.to_string())))
-                    }
-                    _ => {
-                        if !warned_missing_local {
-                            warned_missing_local = true;
-                            let _ = app.emit(
-                                "live-stt-status",
-                                LiveSttStatusPayload {
-                                    meeting_id: meeting_id.clone(),
-                                    status: "warning".into(),
-                                    message: "Live local Whisper runtime/model not installed. Open Models to install Whisper Small for real-time captions; full transcription will run when recording stops.".into(),
-                                },
-                            );
+                let pieces_res = if use_local_live {
+                    let has_cli = resolve_whisper_cli(&app_data_dir).is_some();
+                    let has_server_bin = resolve_whisper_server(&app_data_dir).is_some();
+                    let best_model = resolve_best_live_whisper_model(
+                        &app_data_dir,
+                        &settings.stt_live_model,
+                        &settings.stt_model,
+                    );
+
+                    match best_model {
+                        Some(model_id) if has_server_bin || has_cli => {
+                            let need_start = has_server_bin
+                                && server
+                                    .as_mut()
+                                    .map(|s| !s.is_alive() || s.model_id() != model_id)
+                                    .unwrap_or(true)
+                                && server_attempted_model.as_deref() != Some(model_id.as_str());
+
+                            if need_start {
+                                drop(server.take());
+                                server_attempted_model = Some(model_id.clone());
+                                match WhisperServerHandle::start(&app_data_dir, &model_id).await {
+                                    Ok(srv) => {
+                                        let backend = if srv.using_gpu() {
+                                            "GPU server"
+                                        } else {
+                                            "CPU server"
+                                        };
+                                        let _ = app.emit(
+                                            "live-stt-status",
+                                            LiveSttStatusPayload {
+                                                meeting_id: meeting_id.clone(),
+                                                status: "active".into(),
+                                                message: format!("Live captions: {model_id} ({backend})"),
+                                            },
+                                        );
+                                        server = Some(srv);
+                                    }
+                                    Err(_) => {
+                                        // Falls back to whisper-cli for this recording session
+                                    }
+                                }
+                            }
+
+                            if let Some(ref srv) = server {
+                                match encode_f32_mono_wav_bytes(&chunk.samples, 16_000) {
+                                    Ok(wav_bytes) => {
+                                        srv.transcribe_wav_bytes(
+                                            wav_bytes,
+                                            &meeting.language,
+                                            &prompt,
+                                        )
+                                        .await
+                                    }
+                                    Err(e) => Err(e),
+                                }
+                            } else if has_cli {
+                                let chunk_wav = tmp_dir.join(format!("{}.wav", Uuid::new_v4()));
+                                if write_mono_chunk_wav(&chunk_wav, &chunk.samples).is_err() {
+                                    continue;
+                                }
+                                let data_dir_clone = app_data_dir.clone();
+                                let wav_clone = chunk_wav.clone();
+                                let lang = meeting.language.clone();
+                                let prompt_c = prompt.clone();
+                                let res = tokio::task::spawn_blocking(move || {
+                                    transcribe_wav_local_with_prompt(
+                                        &data_dir_clone,
+                                        &wav_clone,
+                                        &model_id,
+                                        &lang,
+                                        Some(&prompt_c),
+                                    )
+                                })
+                                .await
+                                .unwrap_or_else(|e| Err(AppError::Stt(e.to_string())));
+                                let _ = std::fs::remove_file(&chunk_wav);
+                                res
+                            } else {
+                                Err(AppError::Stt("Failed to start whisper-server".into()))
+                            }
                         }
-                        let _ = std::fs::remove_file(&chunk_wav);
-                        continue;
-                    }
-                }
-            } else if settings.stt_provider == "gemini" {
-                transcribe_wav_gemini(
-                    &settings.stt_base_url,
-                    &settings.stt_model,
-                    &chunk_wav,
-                    &meeting.language,
-                    strict_local,
-                    None,
-                )
-                .await
-                .map(|r| r.pieces)
-            } else {
-                transcribe_wav_openai_compat(
-                    &settings.stt_base_url,
-                    &settings.stt_model,
-                    &chunk_wav,
-                    &meeting.language,
-                    strict_local,
-                )
-                .await
-            };
-
-            let _ = std::fs::remove_file(&chunk_wav);
-
-            match pieces_res {
-                Ok(pieces) => {
-                    let speaker_key = if chunk.channel == "mic" {
-                        "you"
-                    } else {
-                        "remote_0"
-                    };
-                    let default_name = if chunk.channel == "mic" {
-                        "You"
-                    } else {
-                        "Remote"
-                    };
-                    let _ = db.ensure_speaker(&meeting_id, speaker_key, default_name);
-
-                    for p in pieces {
-                        let txt = p.text.trim();
-                        if txt.is_empty() {
+                        _ => {
+                            if !warned_missing_local {
+                                warned_missing_local = true;
+                                let _ = app.emit(
+                                    "live-stt-status",
+                                    LiveSttStatusPayload {
+                                        meeting_id: meeting_id.clone(),
+                                        status: "warning".into(),
+                                        message: "Live local Whisper runtime/model not installed. Open Models to install the Whisper runtime and a model for real-time captions; full transcription will run when recording stops.".into(),
+                                    },
+                                );
+                            }
                             continue;
                         }
-                        let seg = TranscriptSegment {
-                            id: Uuid::new_v4().to_string(),
-                            meeting_id: meeting_id.clone(),
-                            channel: chunk.channel.clone(),
-                            speaker_key: speaker_key.to_string(),
-                            start_ms: chunk.start_ms + p.start_ms,
-                            end_ms: chunk.start_ms + p.end_ms.max(p.start_ms + 500),
-                            text: txt.to_string(),
-                            is_final: false,
-                            pass: "live".into(),
+                    }
+                } else {
+                    let chunk_wav = tmp_dir.join(format!("{}.wav", Uuid::new_v4()));
+                    if write_mono_chunk_wav(&chunk_wav, &chunk.samples).is_err() {
+                        continue;
+                    }
+                    let res = if settings.stt_provider == "gemini" {
+                        transcribe_wav_gemini(
+                            &settings.stt_base_url,
+                            &settings.stt_model,
+                            &chunk_wav,
+                            &meeting.language,
+                            strict_local,
+                            None,
+                        )
+                        .await
+                        .map(|r| r.pieces)
+                    } else {
+                        transcribe_wav_openai_compat(
+                            &settings.stt_base_url,
+                            &settings.stt_model,
+                            &chunk_wav,
+                            &meeting.language,
+                            strict_local,
+                        )
+                        .await
+                    };
+                    let _ = std::fs::remove_file(&chunk_wav);
+                    res
+                };
+
+                match pieces_res {
+                    Ok(pieces) => {
+                        let speaker_key = if chunk.channel == "mic" {
+                            "you"
+                        } else {
+                            "remote_0"
                         };
-                        if db.append_segment(&seg).is_ok() {
-                            let _ = app.emit("transcript-segment", &seg);
+                        let default_name = if chunk.channel == "mic" {
+                            "You"
+                        } else {
+                            "Remote"
+                        };
+                        let _ = db.ensure_speaker(&meeting_id, speaker_key, default_name);
+
+                        for p in pieces {
+                            let txt = p.text.trim();
+                            if txt.is_empty() {
+                                continue;
+                            }
+                            if chunk.channel == "mic" {
+                                append_tail(&mut prev_mic_tail, txt);
+                            } else {
+                                append_tail(&mut prev_sys_tail, txt);
+                            }
+                            let seg = TranscriptSegment {
+                                id: Uuid::new_v4().to_string(),
+                                meeting_id: meeting_id.clone(),
+                                channel: chunk.channel.clone(),
+                                speaker_key: speaker_key.to_string(),
+                                start_ms: chunk.start_ms + p.start_ms,
+                                end_ms: chunk.start_ms + p.end_ms.max(p.start_ms + 500),
+                                text: txt.to_string(),
+                                is_final: false,
+                                pass: "live".into(),
+                            };
+                            if db.append_segment(&seg).is_ok() {
+                                let _ = app.emit("transcript-segment", &seg);
+                            }
                         }
                     }
-                }
-                Err(e) => {
-                    let _ = app.emit(
-                        "live-stt-status",
-                        LiveSttStatusPayload {
-                            meeting_id: meeting_id.clone(),
-                            status: "error".into(),
-                            message: e.to_string(),
-                        },
-                    );
+                    Err(e) => {
+                        let _ = app.emit(
+                            "live-stt-status",
+                            LiveSttStatusPayload {
+                                meeting_id: meeting_id.clone(),
+                                status: "error".into(),
+                                message: e.to_string(),
+                            },
+                        );
+                    }
                 }
             }
         }
@@ -250,6 +358,13 @@ pub async fn run_post_meeting_transcription(
 
     let use_gemini = settings.stt_provider == "gemini" && !strict_local;
     let use_openai = settings.stt_provider == "openai_compat" && !strict_local;
+    let mut local_server = if !use_gemini && !use_openai && (mic_wav.is_some() || sys_wav.is_some()) {
+        WhisperServerHandle::start(app_data_dir, &settings.stt_model)
+            .await
+            .ok()
+    } else {
+        None
+    };
 
     let mut mic_pieces: Vec<RawTranscriptPiece> = Vec::new();
     if let Some(ref mw) = mic_wav {
@@ -292,25 +407,26 @@ pub async fn run_post_meeting_transcription(
                     );
                 }
             };
-            mic_pieces = transcribe_wav_openai_compat_with_progress(
+            mic_pieces = transcribe_wav_openai_compat_with_prompt(
                 &settings.stt_base_url,
                 &settings.stt_model,
                 mw,
                 &meeting.language,
+                &settings.stt_prompt,
                 strict_local,
                 Some(&cb),
             )
             .await?;
         } else {
-            let data_dir = app_data_dir.to_path_buf();
-            let wav_c = mw.clone();
-            let model_c = settings.stt_model.clone();
-            let lang_c = meeting.language.clone();
-            mic_pieces = tokio::task::spawn_blocking(move || {
-                transcribe_wav_local(&data_dir, &wav_c, &model_c, &lang_c)
-            })
-            .await
-            .map_err(|e| AppError::Stt(e.to_string()))??;
+            mic_pieces = transcribe_wav_local_vad(
+                app_data_dir,
+                mw,
+                &settings.stt_model,
+                &meeting.language,
+                &settings.stt_prompt,
+                local_server.as_ref(),
+            )
+            .await?;
         }
     }
 
@@ -365,26 +481,30 @@ pub async fn run_post_meeting_transcription(
                     );
                 }
             };
-            remote_pieces = transcribe_wav_openai_compat_with_progress(
+            remote_pieces = transcribe_wav_openai_compat_with_prompt(
                 &settings.stt_base_url,
                 &settings.stt_model,
                 sw,
                 &meeting.language,
+                &settings.stt_prompt,
                 strict_local,
                 Some(&cb),
             )
             .await?;
         } else {
-            let data_dir = app_data_dir.to_path_buf();
-            let wav_c = sw.clone();
-            let model_c = settings.stt_model.clone();
-            let lang_c = meeting.language.clone();
-            remote_pieces = tokio::task::spawn_blocking(move || {
-                transcribe_wav_local(&data_dir, &wav_c, &model_c, &lang_c)
-            })
-            .await
-            .map_err(|e| AppError::Stt(e.to_string()))??;
+            remote_pieces = transcribe_wav_local_vad(
+                app_data_dir,
+                sw,
+                &settings.stt_model,
+                &meeting.language,
+                &settings.stt_prompt,
+                local_server.as_ref(),
+            )
+            .await?;
         }
+
+        // Release local Whisper server VRAM/RAM before running diarization
+        drop(local_server.take());
 
         if !use_gemini && settings.diarization_enabled {
             emit_prog("diarizing", "Identifying speakers locally...");
@@ -396,6 +516,8 @@ pub async fn run_post_meeting_transcription(
                     .map_err(|e| AppError::Stt(e.to_string()))?
                     .unwrap_or_default();
         }
+    } else {
+        drop(local_server.take());
     }
 
     let remote_channel = if meeting.source_type == "import" {

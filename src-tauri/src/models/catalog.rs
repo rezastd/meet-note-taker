@@ -1,5 +1,6 @@
 use serde::{Deserialize, Serialize};
 use std::process::Command;
+use std::sync::OnceLock;
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -21,6 +22,7 @@ pub struct ModelStatus {
     pub artifact: ModelArtifact,
     pub installed: bool,
     pub local_path: Option<String>,
+    pub runtime_variant: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -34,55 +36,61 @@ pub struct HardwareInfo {
     pub recommended_whisper_model: String,
 }
 
+static HARDWARE_CACHE: OnceLock<HardwareInfo> = OnceLock::new();
+
 pub fn detect_hardware() -> HardwareInfo {
-    let os = std::env::consts::OS.to_string();
-    let arch = std::env::consts::ARCH.to_string();
+    HARDWARE_CACHE
+        .get_or_init(|| {
+            let os = std::env::consts::OS.to_string();
+            let arch = std::env::consts::ARCH.to_string();
 
-    let mut gpu_name: Option<String> = None;
-    let mut vram_mb: Option<u64> = None;
+            let mut gpu_name: Option<String> = None;
+            let mut vram_mb: Option<u64> = None;
 
-    if let Ok(output) = Command::new("nvidia-smi")
-        .args(["--query-gpu=name,memory.total", "--format=csv,noheader,nounits"])
-        .output()
-    {
-        if output.status.success() {
-            let text = String::from_utf8_lossy(&output.stdout);
-            if let Some(first_line) = text.lines().next() {
-                let parts: Vec<&str> = first_line.split(',').map(|s| s.trim()).collect();
-                if !parts.is_empty() && !parts[0].is_empty() {
-                    gpu_name = Some(parts[0].to_string());
-                }
-                if parts.len() >= 2 {
-                    vram_mb = parts[1].parse::<u64>().ok();
+            if let Ok(output) = Command::new("nvidia-smi")
+                .args(["--query-gpu=name,memory.total", "--format=csv,noheader,nounits"])
+                .output()
+            {
+                if output.status.success() {
+                    let text = String::from_utf8_lossy(&output.stdout);
+                    if let Some(first_line) = text.lines().next() {
+                        let parts: Vec<&str> = first_line.split(',').map(|s| s.trim()).collect();
+                        if !parts.is_empty() && !parts[0].is_empty() {
+                            gpu_name = Some(parts[0].to_string());
+                        }
+                        if parts.len() >= 2 {
+                            vram_mb = parts[1].parse::<u64>().ok();
+                        }
+                    }
                 }
             }
-        }
-    }
 
-    let (recommended_backend, recommended_whisper_model) = match vram_mb {
-        Some(v) if v >= 4000 => (
-            "NVIDIA CUDA / Vulkan GPU acceleration".to_string(),
-            "whisper-large-v3-turbo-q5_0".to_string(),
-        ),
-        Some(_) => (
-            "GPU-assisted (medium/small)".to_string(),
-            "whisper-small".to_string(),
-        ),
-        None if os == "macos" && arch == "aarch64" => (
-            "Apple Silicon Metal".to_string(),
-            "whisper-large-v3-turbo-q5_0".to_string(),
-        ),
-        None => ("CPU".to_string(), "whisper-small".to_string()),
-    };
+            let (recommended_backend, recommended_whisper_model) = match vram_mb {
+                Some(v) if v >= 4000 => (
+                    "NVIDIA CUDA / Vulkan GPU acceleration".to_string(),
+                    "whisper-large-v3-turbo-q5_0".to_string(),
+                ),
+                Some(_) => (
+                    "GPU-assisted (medium/small)".to_string(),
+                    "whisper-small".to_string(),
+                ),
+                None if os == "macos" && arch == "aarch64" => (
+                    "Apple Silicon Metal".to_string(),
+                    "whisper-large-v3-turbo-q5_0".to_string(),
+                ),
+                None => ("CPU".to_string(), "whisper-small".to_string()),
+            };
 
-    HardwareInfo {
-        os,
-        arch,
-        gpu_name,
-        vram_mb,
-        recommended_backend,
-        recommended_whisper_model,
-    }
+            HardwareInfo {
+                os,
+                arch,
+                gpu_name,
+                vram_mb,
+                recommended_backend,
+                recommended_whisper_model,
+            }
+        })
+        .clone()
 }
 
 pub fn catalog_artifacts() -> Vec<ModelArtifact> {
@@ -121,6 +129,39 @@ pub fn catalog_artifacts() -> Vec<ModelArtifact> {
             recommended: true,
         },
         ModelArtifact {
+            id: "whisper-large-v3-turbo-q8_0".into(),
+            name: "Whisper Large v3 Turbo (Q8_0)".into(),
+            kind: "whisper".into(),
+            description: "Highest-precision fast multilingual & Bahasa Indonesia/English code-switching model (~874 MB). Best for 6 GB+ GPUs.".into(),
+            size_mb: 874,
+            url: "https://huggingface.co/ggerganov/whisper.cpp/resolve/main/ggml-large-v3-turbo-q8_0.bin".into(),
+            archive_type: "none".into(),
+            relative_path: "whisper/ggml-large-v3-turbo-q8_0.bin".into(),
+            recommended: false,
+        },
+        ModelArtifact {
+            id: "whisper-large-v3-q5_0".into(),
+            name: "Whisper Large v3 (Q5_0)".into(),
+            kind: "whisper".into(),
+            description: "Full 32-layer decoder quantized to Q5_0 (~1.1 GB). Stronger post-meeting Bahasa Indonesia + English accuracy than Turbo.".into(),
+            size_mb: 1081,
+            url: "https://huggingface.co/ggerganov/whisper.cpp/resolve/main/ggml-large-v3-q5_0.bin".into(),
+            archive_type: "none".into(),
+            relative_path: "whisper/ggml-large-v3-q5_0.bin".into(),
+            recommended: false,
+        },
+        ModelArtifact {
+            id: "whisper-large-v3".into(),
+            name: "Whisper Large v3 (FP16 Full)".into(),
+            kind: "whisper".into(),
+            description: "Unquantized full 32-layer Whisper Large v3 (~3.1 GB). Maximum local accuracy for post-meeting transcripts on 16–24 GB Apple Silicon (M4 Pro) or high-VRAM GPUs.".into(),
+            size_mb: 3095,
+            url: "https://huggingface.co/ggerganov/whisper.cpp/resolve/main/ggml-large-v3.bin".into(),
+            archive_type: "none".into(),
+            relative_path: "whisper/ggml-large-v3.bin".into(),
+            recommended: false,
+        },
+        ModelArtifact {
             id: "diarization-seg".into(),
             name: "Pyannote Segmentation 3.0 (ONNX)".into(),
             kind: "diarization".into(),
@@ -151,9 +192,9 @@ pub fn catalog_artifacts() -> Vec<ModelArtifact> {
             },
             kind: "runtime".into(),
             description: if cfg!(target_os = "macos") {
-                "Installs whisper-cli with Apple Silicon Metal support via Homebrew (brew install whisper-cpp).".into()
+                "Installs whisper-cli and whisper-server with Apple Silicon Metal support via Homebrew (brew install whisper-cpp).".into()
             } else {
-                "Prebuilt native whisper-cli.exe engine for local transcription.".into()
+                "Prebuilt native whisper.cpp runtime (whisper-cli + whisper-server) with automatic NVIDIA CUDA GPU acceleration and CPU fallback.".into()
             },
             size_mb: 12,
             url: if cfg!(target_os = "macos") {

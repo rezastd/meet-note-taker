@@ -1,5 +1,5 @@
 use crate::audio::resample::{
-    downmix_to_mono, f32_to_i16, resample_mono_f32, rms_level, VadChunk, VadChunker,
+    downmix_to_mono, f32_to_i16, rms_level, AudioResampler, HighPassFilter, VadChunk, VadChunker,
 };
 use crate::audio::wakelock::WakeLockGuard;
 use crate::error::{AppError, AppResult};
@@ -87,24 +87,33 @@ fn spawn_stereo_mixer(
         while !stop_flag.load(Ordering::Relaxed) {
             std::thread::sleep(Duration::from_millis(20));
 
-            let mut mic_samples = Vec::new();
-            {
-                let mut q = mic_buf.lock().unwrap();
-                let take = q.len().min(3200);
-                mic_samples.extend(q.drain(..take));
-            }
-            let mut sys_samples = Vec::new();
-            {
-                let mut q = sys_buf.lock().unwrap();
-                let take = q.len().min(3200);
-                sys_samples.extend(q.drain(..take));
-            }
+            let (mic_samples, sys_samples) = {
+                let mut mic_q = mic_buf.lock().unwrap();
+                let mut sys_q = sys_buf.lock().unwrap();
+                let mic_len = mic_q.len();
+                let sys_len = sys_q.len();
+                let matched = mic_len.min(sys_len).min(3200);
+                if matched > 0 {
+                    let m: Vec<f32> = mic_q.drain(..matched).collect();
+                    let s: Vec<f32> = sys_q.drain(..matched).collect();
+                    (m, s)
+                } else if mic_len >= 2560 && sys_len == 0 {
+                    let take = mic_len.min(1600);
+                    let m: Vec<f32> = mic_q.drain(..take).collect();
+                    let s = vec![0.0f32; take];
+                    (m, s)
+                } else if sys_len >= 2560 && mic_len == 0 {
+                    let take = sys_len.min(1600);
+                    let s: Vec<f32> = sys_q.drain(..take).collect();
+                    let m = vec![0.0f32; take];
+                    (m, s)
+                } else {
+                    (Vec::new(), Vec::new())
+                }
+            };
 
-            let len = mic_samples.len().max(sys_samples.len());
+            let len = mic_samples.len();
             if len > 0 {
-                mic_samples.resize(len, 0.0);
-                sys_samples.resize(len, 0.0);
-
                 for i in 0..len {
                     let _ = writer.write_sample(f32_to_i16(mic_samples[i]));
                     let _ = writer.write_sample(f32_to_i16(sys_samples[i]));
@@ -129,6 +138,28 @@ fn spawn_stereo_mixer(
                         elapsed_secs: started_at.elapsed().as_secs() as i64,
                     },
                 );
+            }
+        }
+
+        // Drain any remaining tail samples cleanly once capture stops
+        let (mut rem_mic, mut rem_sys) = {
+            let mut mic_q = mic_buf.lock().unwrap();
+            let mut sys_q = sys_buf.lock().unwrap();
+            (mic_q.drain(..).collect::<Vec<f32>>(), sys_q.drain(..).collect::<Vec<f32>>())
+        };
+        let rem_len = rem_mic.len().max(rem_sys.len());
+        if rem_len > 0 {
+            rem_mic.resize(rem_len, 0.0);
+            rem_sys.resize(rem_len, 0.0);
+            for i in 0..rem_len {
+                let _ = writer.write_sample(f32_to_i16(rem_mic[i]));
+                let _ = writer.write_sample(f32_to_i16(rem_sys[i]));
+            }
+            for chunk in mic_vad.push("mic", &rem_mic) {
+                let _ = vad_tx.send(chunk);
+            }
+            for chunk in sys_vad.push("system", &rem_sys) {
+                let _ = vad_tx.send(chunk);
             }
         }
 
@@ -225,10 +256,9 @@ mod platform {
             .map_err(|e| AppError::Audio(format!("No audio device available: {e}")))
     }
 
-    fn decode_wasapi_bytes_to_mono_16k(
+    fn decode_wasapi_bytes_to_mono_f32(
         bytes: &[u8],
         channels: usize,
-        src_rate: u32,
         bits_per_sample: usize,
         sample_type: &SampleType,
     ) -> Vec<f32> {
@@ -260,8 +290,7 @@ mod platform {
                 }
             }
         }
-        let mono = downmix_to_mono(&floats, channels.max(1));
-        resample_mono_f32(&mono, src_rate, 16_000)
+        downmix_to_mono(&floats, channels.max(1))
     }
 
     fn spawn_wasapi_reader(
@@ -326,6 +355,9 @@ mod platform {
 
             let mut byte_queue: VecDeque<u8> = VecDeque::new();
             let is_loopback = matches!(direction, Direction::Render);
+            let mut resampler = AudioResampler::new(src_rate, 16_000);
+            let mut hpf = HighPassFilter::new(80.0, 16_000);
+            let mut last_loopback_tick = Instant::now();
 
             while !stop_flag.load(Ordering::Relaxed) {
                 let wait_res = h_event.wait_for_event(40);
@@ -335,39 +367,54 @@ mod platform {
 
                 let mut got_audio = false;
                 if wait_res.is_ok() {
-                    if let Ok(Some(frames)) = capture_client.get_next_packet_size() {
-                        if frames > 0 {
-                            let _ = capture_client.read_from_device_to_deque(&mut byte_queue);
-                            if !byte_queue.is_empty() {
-                                got_audio = true;
-                                let bytes: Vec<u8> = byte_queue.drain(..).collect();
-                                let samples_16k = decode_wasapi_bytes_to_mono_16k(
-                                    &bytes,
-                                    channels,
-                                    src_rate,
-                                    bits,
-                                    &sample_type,
-                                );
-                                if !samples_16k.is_empty() {
-                                    *latest_level.lock().unwrap() = rms_level(&samples_16k);
-                                    let mut q = target_buf.lock().unwrap();
-                                    q.extend(samples_16k);
-                                }
+                    while let Ok(Some(frames)) = capture_client.get_next_packet_size() {
+                        if frames == 0 {
+                            break;
+                        }
+                        let _ = capture_client.read_from_device_to_deque(&mut byte_queue);
+                        if !byte_queue.is_empty() {
+                            got_audio = true;
+                            let bytes: Vec<u8> = byte_queue.drain(..).collect();
+                            let mono =
+                                decode_wasapi_bytes_to_mono_f32(&bytes, channels, bits, &sample_type);
+                            let mut samples_16k = resampler.process(&mono);
+                            if !is_loopback && !samples_16k.is_empty() {
+                                hpf.process_in_place(&mut samples_16k);
+                            }
+                            if !samples_16k.is_empty() {
+                                *latest_level.lock().unwrap() = rms_level(&samples_16k);
+                                let mut q = target_buf.lock().unwrap();
+                                q.extend(samples_16k);
                             }
                         }
                     }
                 }
 
-                // Loopback streams stay silent when no app is playing audio; emit 20ms of zeros so L/R stay aligned
-                if !got_audio && is_loopback {
+                if got_audio && is_loopback {
+                    last_loopback_tick = Instant::now();
+                } else if !got_audio && is_loopback {
+                    // Loopback streams stay silent when no app is playing audio; emit elapsed zeros so L/R stay aligned
                     *latest_level.lock().unwrap() = 0.0;
-                    let mut q = target_buf.lock().unwrap();
-                    if q.len() < 16_000 {
-                        q.extend(std::iter::repeat_n(0.0f32, 320));
+                    let elapsed_ms = last_loopback_tick.elapsed().as_millis() as usize;
+                    if elapsed_ms >= 20 {
+                        let zeros = (elapsed_ms * 16).min(1600);
+                        let mut q = target_buf.lock().unwrap();
+                        if q.len() < 3200 {
+                            q.extend(std::iter::repeat_n(0.0f32, zeros));
+                        }
+                        last_loopback_tick = Instant::now();
                     }
                 }
                 let _ = block_align;
                 let _ = ptr::null::<u8>();
+            }
+
+            let mut tail = resampler.flush();
+            if !is_loopback && !tail.is_empty() {
+                hpf.process_in_place(&mut tail);
+            }
+            if !tail.is_empty() {
+                target_buf.lock().unwrap().extend(tail);
             }
 
             let _ = audio_client.stop_stream();
@@ -544,11 +591,16 @@ mod platform {
 
             let buf_clone = target_buf.clone();
             let lvl_clone = latest_level.clone();
+            let resampler = Arc::new(Mutex::new(AudioResampler::new(src_rate, 16_000)));
+            let hpf = Arc::new(Mutex::new(HighPassFilter::new(80.0, 16_000)));
+            let resampler_cb = resampler.clone();
+            let hpf_cb = hpf.clone();
 
             let push_f32 = move |interleaved: &[f32]| {
                 let mono = downmix_to_mono(interleaved, channels.max(1));
-                let samples_16k = resample_mono_f32(&mono, src_rate, 16_000);
+                let mut samples_16k = resampler_cb.lock().unwrap().process(&mono);
                 if !samples_16k.is_empty() {
+                    hpf_cb.lock().unwrap().process_in_place(&mut samples_16k);
                     *lvl_clone.lock().unwrap() = rms_level(&samples_16k);
                     buf_clone.lock().unwrap().extend(samples_16k);
                 }
@@ -605,6 +657,11 @@ mod platform {
                 std::thread::sleep(Duration::from_millis(20));
             }
             drop(stream);
+            let mut tail = resampler.lock().unwrap().flush();
+            if !tail.is_empty() {
+                hpf.lock().unwrap().process_in_place(&mut tail);
+                target_buf.lock().unwrap().extend(tail);
+            }
         })
     }
 

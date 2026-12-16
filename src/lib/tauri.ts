@@ -45,6 +45,7 @@ const mockSettings: AppSettings = {
   sttBaseUrl: "https://api.openai.com/v1",
   sttModel: "whisper-large-v3-turbo-q5_0",
   sttLiveModel: "whisper-small",
+  sttPrompt: "",
   sttHasApiKey: false,
   llmProvider: "local_ollama",
   llmBaseUrl: "http://localhost:11434/v1",
