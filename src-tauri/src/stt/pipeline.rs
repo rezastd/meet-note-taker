@@ -4,7 +4,9 @@ use crate::error::{AppError, AppResult};
 use crate::stt::align::{merge_channel_transcripts, RawTranscriptPiece};
 use crate::stt::diarization::diarize_wav_local;
 use crate::stt::local_whisper::{split_stereo_wav_channels, transcribe_wav_local};
-use crate::stt::openai_compat::transcribe_wav_openai_compat;
+use crate::stt::openai_compat::{
+    transcribe_wav_openai_compat, transcribe_wav_openai_compat_with_progress,
+};
 use hound::{SampleFormat, WavSpec, WavWriter};
 use serde::Serialize;
 use std::path::{Path, PathBuf};
@@ -174,15 +176,38 @@ pub async fn run_post_meeting_transcription(
 
     let use_openai = settings.stt_provider == "openai_compat" && !strict_local;
 
-    let transcribe_track = |wav: PathBuf| {
+    let transcribe_track = |wav: PathBuf, stage_key: &'static str, track_label: &'static str| {
         let data_dir = app_data_dir.to_path_buf();
         let stt_model = settings.stt_model.clone();
         let stt_base_url = settings.stt_base_url.clone();
         let lang = meeting.language.clone();
+        let app_for_prog = app.clone();
+        let mid_for_prog = meeting_id.to_string();
         async move {
             if use_openai {
-                transcribe_wav_openai_compat(&stt_base_url, &stt_model, &wav, &lang, strict_local)
-                    .await
+                let progress_cb = move |idx: usize, total: usize| {
+                    if total > 1 {
+                        let _ = app_for_prog.emit(
+                            "transcription-progress",
+                            TranscriptionProgressPayload {
+                                meeting_id: mid_for_prog.clone(),
+                                stage: stage_key.to_string(),
+                                message: format!(
+                                    "Transcribing {track_label} (chunk {idx} of {total})..."
+                                ),
+                            },
+                        );
+                    }
+                };
+                transcribe_wav_openai_compat_with_progress(
+                    &stt_base_url,
+                    &stt_model,
+                    &wav,
+                    &lang,
+                    strict_local,
+                    Some(&progress_cb),
+                )
+                .await
             } else {
                 tokio::task::spawn_blocking(move || {
                     transcribe_wav_local(&data_dir, &wav, &stt_model, &lang)
@@ -196,7 +221,7 @@ pub async fn run_post_meeting_transcription(
     let mut mic_pieces: Vec<RawTranscriptPiece> = Vec::new();
     if let Some(ref mw) = mic_wav {
         emit_prog("transcribing_mic", "Transcribing your microphone track...");
-        mic_pieces = transcribe_track(mw.clone()).await?;
+        mic_pieces = transcribe_track(mw.clone(), "transcribing_mic", "microphone").await?;
     }
 
     let mut remote_pieces: Vec<RawTranscriptPiece> = Vec::new();
@@ -206,7 +231,7 @@ pub async fn run_post_meeting_transcription(
             "transcribing_remote",
             "Transcribing remote audio track...",
         );
-        remote_pieces = transcribe_track(sw.clone()).await?;
+        remote_pieces = transcribe_track(sw.clone(), "transcribing_remote", "remote audio").await?;
 
         if settings.diarization_enabled {
             emit_prog("diarizing", "Identifying speakers locally...");
