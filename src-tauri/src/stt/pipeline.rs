@@ -10,8 +10,11 @@ use crate::models::manager::{
     resolve_best_live_whisper_model, resolve_whisper_cli, resolve_whisper_server,
 };
 use crate::security::enforce_network_policy;
-use crate::stt::align::{merge_channel_transcripts, DiarizedTurn, RawTranscriptPiece};
-use crate::stt::diarization::diarize_wav_local;
+use crate::stt::align::{
+    is_mic_echo_bleed, merge_channel_transcripts_with_mic_diarization, DiarizedTurn,
+    RawTranscriptPiece,
+};
+use crate::stt::diarization::{diarize_wav_local, is_local_diarization_ready};
 use crate::stt::gemini::transcribe_wav_gemini;
 use crate::stt::local_whisper::{
     build_whisper_prompt, encode_f32_mono_wav_bytes, split_stereo_wav_channels,
@@ -23,7 +26,7 @@ use crate::stt::openai_compat::{
 use crate::stt::whisper_server::WhisperServerHandle;
 use hound::{SampleFormat, WavSpec, WavWriter};
 use serde::Serialize;
-use std::collections::HashMap;
+use std::collections::{HashMap, VecDeque};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use tauri::{AppHandle, Emitter};
@@ -116,6 +119,7 @@ pub fn spawn_live_stt_worker(
         let mut server_attempted_model: Option<String> = None;
         let mut prev_mic_tail = String::new();
         let mut prev_sys_tail = String::new();
+        let mut recent_sys_pieces: VecDeque<RawTranscriptPiece> = VecDeque::with_capacity(24);
 
         while let Some(first_chunk) = rx.recv().await {
             let mut pending = vec![first_chunk];
@@ -133,6 +137,9 @@ pub fn spawn_live_stt_worker(
                 let last = pending.pop().unwrap();
                 pending = vec![last];
             }
+
+            // Process system chunks before mic chunks so recent_sys_pieces is populated for echo filtering.
+            pending.sort_by_key(|c| if c.channel == "system" { 0u8 } else { 1u8 });
 
             for chunk in pending {
                 let Ok(settings) = db.get_settings() else {
@@ -298,9 +305,26 @@ pub fn spawn_live_stt_worker(
                             if txt.is_empty() {
                                 continue;
                             }
+                            let abs_start = chunk.start_ms + p.start_ms;
+                            let abs_end = chunk.start_ms + p.end_ms.max(p.start_ms + 500);
+                            let abs_piece = RawTranscriptPiece {
+                                start_ms: abs_start,
+                                end_ms: abs_end,
+                                text: txt.to_string(),
+                            };
                             if chunk.channel == "mic" {
+                                if is_mic_echo_bleed(
+                                    &abs_piece,
+                                    recent_sys_pieces.make_contiguous(),
+                                ) {
+                                    continue;
+                                }
                                 append_tail(&mut prev_mic_tail, txt);
                             } else {
+                                if recent_sys_pieces.len() >= 24 {
+                                    recent_sys_pieces.pop_front();
+                                }
+                                recent_sys_pieces.push_back(abs_piece);
                                 append_tail(&mut prev_sys_tail, txt);
                             }
                             let seg = TranscriptSegment {
@@ -308,8 +332,8 @@ pub fn spawn_live_stt_worker(
                                 meeting_id: meeting_id.clone(),
                                 channel: chunk.channel.clone(),
                                 speaker_key: speaker_key.to_string(),
-                                start_ms: chunk.start_ms + p.start_ms,
-                                end_ms: chunk.start_ms + p.end_ms.max(p.start_ms + 500),
+                                start_ms: abs_start,
+                                end_ms: abs_end,
                                 text: txt.to_string(),
                                 is_final: false,
                                 pass: "live".into(),
@@ -392,6 +416,9 @@ pub async fn run_post_meeting_transcription(
     };
 
     let mut mic_pieces: Vec<RawTranscriptPiece> = Vec::new();
+    let mut mic_turns: Vec<DiarizedTurn> = Vec::new();
+    let mut gemini_speaker_names: HashMap<String, String> = HashMap::new();
+
     if let Some(ref mw) = mic_wav {
         emit_prog("transcribing_mic", "Transcribing your microphone track...");
         if use_gemini {
@@ -407,7 +434,7 @@ pub async fn run_post_meeting_transcription(
                     },
                 );
             };
-            mic_pieces = transcribe_wav_gemini(
+            let g_res = transcribe_wav_gemini(
                 &settings.stt_base_url,
                 &settings.stt_model,
                 mw,
@@ -415,8 +442,14 @@ pub async fn run_post_meeting_transcription(
                 strict_local,
                 Some(&cb),
             )
-            .await?
-            .pieces;
+            .await?;
+            mic_pieces = g_res.pieces;
+            if sys_wav.is_none() {
+                mic_turns = g_res.turns;
+                for (idx, name) in g_res.speaker_names {
+                    gemini_speaker_names.insert(format!("speaker_{idx}"), name);
+                }
+            }
         } else if use_openai {
             let app_c = app.clone();
             let mid_c = meeting_id.to_string();
@@ -457,7 +490,6 @@ pub async fn run_post_meeting_transcription(
 
     let mut remote_pieces: Vec<RawTranscriptPiece> = Vec::new();
     let mut remote_turns: Vec<DiarizedTurn> = Vec::new();
-    let mut gemini_speaker_names: HashMap<String, String> = HashMap::new();
 
     if let Some(ref sw) = sys_wav {
         emit_prog(
@@ -527,22 +559,47 @@ pub async fn run_post_meeting_transcription(
             )
             .await?;
         }
+    }
 
-        // Release local Whisper server VRAM/RAM before running diarization
-        drop(local_server.take());
+    // Release local Whisper server VRAM/RAM before running diarization
+    drop(local_server.take());
 
-        if !use_gemini && settings.diarization_enabled {
-            emit_prog("diarizing", "Identifying speakers locally...");
-            let data_dir = app_data_dir.to_path_buf();
-            let sw_clone = sw.clone();
-            remote_turns =
-                tokio::task::spawn_blocking(move || diarize_wav_local(&data_dir, &sw_clone))
+    if !use_gemini && settings.diarization_enabled {
+        let diarize_target = if let Some(ref sw) = sys_wav {
+            Some((sw, true))
+        } else if let Some(ref mw) = mic_wav {
+            Some((mw, false))
+        } else {
+            None
+        };
+
+        if let Some((target_wav, is_remote)) = diarize_target {
+            if !is_local_diarization_ready(app_data_dir) {
+                emit_prog(
+                    "warning",
+                    "Speaker diarization skipped: install sherpa-onnx runtime and diarization models in Models.",
+                );
+            } else {
+                emit_prog("diarizing", "Identifying speakers locally...");
+                let data_dir = app_data_dir.to_path_buf();
+                let wav_clone = target_wav.clone();
+                match tokio::task::spawn_blocking(move || diarize_wav_local(&data_dir, &wav_clone))
                     .await
                     .map_err(|e| AppError::Stt(e.to_string()))?
-                    .unwrap_or_default();
+                {
+                    Ok(turns) => {
+                        if is_remote {
+                            remote_turns = turns;
+                        } else {
+                            mic_turns = turns;
+                        }
+                    }
+                    Err(e) => {
+                        emit_prog("warning", &format!("Speaker diarization failed: {e}"));
+                    }
+                }
+            }
         }
-    } else {
-        drop(local_server.take());
     }
 
     let remote_channel = if meeting.source_type == "import" {
@@ -551,9 +608,10 @@ pub async fn run_post_meeting_transcription(
         "system"
     };
 
-    let (mut speakers, merged) = merge_channel_transcripts(
+    let (mut speakers, merged) = merge_channel_transcripts_with_mic_diarization(
         meeting_id,
         &mic_pieces,
+        &mic_turns,
         &remote_pieces,
         &remote_turns,
         remote_channel,

@@ -4,6 +4,13 @@ use crate::stt::align::DiarizedTurn;
 use std::path::Path;
 use std::process::Command;
 
+/// Returns `true` when both the `sherpa-onnx` diarization binary and its
+/// segmentation + speaker-embedding ONNX models are installed locally.
+pub fn is_local_diarization_ready(app_data_dir: &Path) -> bool {
+    resolve_sherpa_diarize_cli(app_data_dir).is_some()
+        && resolve_diarization_models(app_data_dir).is_some()
+}
+
 /// Runs offline multi-speaker diarization using managed `sherpa-onnx-offline-speaker-diarization`
 /// with downloaded pyannote-segmentation-3.0 and 3dspeaker ONNX models.
 /// If diarization binaries/models are not installed yet, returns `Ok(Vec::new())` cleanly so

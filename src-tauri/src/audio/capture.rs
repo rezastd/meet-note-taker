@@ -406,7 +406,6 @@ fn spawn_stereo_mixer(
 #[cfg(target_os = "windows")]
 mod platform {
     use super::*;
-    use std::ptr;
     use wasapi::{
         get_default_device, DeviceCollection, Direction, SampleType, StreamMode,
     };
@@ -524,6 +523,8 @@ mod platform {
     }
 
     fn spawn_wasapi_reader(
+        app: AppHandle,
+        meeting_id: String,
         direction: Direction,
         device_id: String,
         target_buf: Arc<Mutex<VecDeque<f32>>>,
@@ -533,17 +534,53 @@ mod platform {
     ) -> JoinHandle<()> {
         std::thread::spawn(move || {
             let _ = wasapi::initialize_mta();
+            let is_loopback = matches!(direction, Direction::Render);
+            let warn_kind = if is_loopback { "system" } else { "mic" };
+            let label = if is_loopback {
+                "System audio (loopback)"
+            } else {
+                "Microphone"
+            };
+
             let device = match open_device_by_id_or_default(&direction, &device_id) {
                 Ok(d) => d,
-                Err(_) => return,
+                Err(e) => {
+                    emit_capture_warning(
+                        &app,
+                        &meeting_id,
+                        warn_kind,
+                        format!("Failed to open {label} device: {e}. Check Settings → Audio & Detection."),
+                    );
+                    return;
+                }
             };
+            let device_name = device
+                .get_friendlyname()
+                .unwrap_or_else(|_| label.to_string());
+
             let mut audio_client = match device.get_iaudioclient() {
                 Ok(c) => c,
-                Err(_) => return,
+                Err(e) => {
+                    emit_capture_warning(
+                        &app,
+                        &meeting_id,
+                        warn_kind,
+                        format!("Failed to activate {label} ({device_name}): {e}"),
+                    );
+                    return;
+                }
             };
             let desired_format = match audio_client.get_mixformat() {
                 Ok(f) => f,
-                Err(_) => return,
+                Err(e) => {
+                    emit_capture_warning(
+                        &app,
+                        &meeting_id,
+                        warn_kind,
+                        format!("Failed to read audio format for {label} ({device_name}): {e}"),
+                    );
+                    return;
+                }
             };
 
             let src_rate = desired_format.get_samplespersec();
@@ -552,58 +589,110 @@ mod platform {
             let sample_type = desired_format
                 .get_subformat()
                 .unwrap_or(SampleType::Float);
-            let block_align = desired_format.get_blockalign() as usize;
+            let frame_bytes = (bits / 8).max(1) * channels.max(1);
+            let (def_period, _) = audio_client.get_device_period().unwrap_or((100_000, 100_000));
 
-            let mode = StreamMode::EventsShared {
-                autoconvert: true,
-                buffer_duration_hns: 200_000, // 20ms
+            let event_mode = StreamMode::EventsShared {
+                autoconvert: false,
+                buffer_duration_hns: def_period.max(200_000),
             };
 
-            // For Render device in Loopback mode, direction passed to initialize_client is Capture
-            let init_dir = match direction {
-                Direction::Render => Direction::Capture,
-                Direction::Capture => Direction::Capture,
-            };
+            let mut h_event = None;
+            let mut init_err: Option<String> = None;
 
-            // Note: in wasapi 0.17, loopback capture uses a Render device initialized with Direction::Capture
-            if audio_client
-                .initialize_client(&desired_format, &init_dir, &mode)
-                .is_err()
-            {
-                return;
+            match audio_client.initialize_client(&desired_format, &Direction::Capture, &event_mode) {
+                Ok(()) => match audio_client.set_get_eventhandle() {
+                    Ok(ev) => {
+                        h_event = Some(ev);
+                    }
+                    Err(e) => {
+                        init_err = Some(e.to_string());
+                    }
+                },
+                Err(e) => {
+                    init_err = Some(e.to_string());
+                }
             }
-            let h_event = match audio_client.set_get_eventhandle() {
-                Ok(h) => h,
-                Err(_) => return,
-            };
+
+            if h_event.is_none() {
+                audio_client = match device.get_iaudioclient() {
+                    Ok(c) => c,
+                    Err(e) => {
+                        emit_capture_warning(
+                            &app,
+                            &meeting_id,
+                            warn_kind,
+                            format!(
+                                "Failed to initialize {label} ({device_name}): {}. Check Settings → Audio & Detection.",
+                                init_err.unwrap_or_else(|| e.to_string())
+                            ),
+                        );
+                        return;
+                    }
+                };
+                let polling_mode = StreamMode::PollingShared {
+                    autoconvert: false,
+                    buffer_duration_hns: (def_period * 4).max(1_000_000),
+                };
+                if let Err(e) =
+                    audio_client.initialize_client(&desired_format, &Direction::Capture, &polling_mode)
+                {
+                    emit_capture_warning(
+                        &app,
+                        &meeting_id,
+                        warn_kind,
+                        format!(
+                            "Failed to initialize {label} ({device_name}): {e}. Check Settings → Audio & Detection."
+                        ),
+                    );
+                    return;
+                }
+            }
+
             let capture_client = match audio_client.get_audiocaptureclient() {
                 Ok(c) => c,
-                Err(_) => return,
+                Err(e) => {
+                    emit_capture_warning(
+                        &app,
+                        &meeting_id,
+                        warn_kind,
+                        format!("Failed to create capture client for {label} ({device_name}): {e}"),
+                    );
+                    return;
+                }
             };
-            if audio_client.start_stream().is_err() {
+            if let Err(e) = audio_client.start_stream() {
+                emit_capture_warning(
+                    &app,
+                    &meeting_id,
+                    warn_kind,
+                    format!("Failed to start {label} ({device_name}): {e}"),
+                );
                 return;
             }
 
             let mut byte_queue: VecDeque<u8> = VecDeque::new();
-            let is_loopback = matches!(direction, Direction::Render);
             let mut resampler = AudioResampler::new(src_rate, 16_000);
             let mut hpf = HighPassFilter::new(80.0, 16_000);
             let mut last_loopback_tick = Instant::now();
 
             while !stop_flag.load(Ordering::Relaxed) {
-                let wait_res = h_event.wait_for_event(40);
+                if let Some(ref ev) = h_event {
+                    let _ = ev.wait_for_event(25);
+                } else {
+                    std::thread::sleep(Duration::from_millis(10));
+                }
                 if stop_flag.load(Ordering::Relaxed) {
                     break;
                 }
 
                 let paused = pause_flag.load(Ordering::Relaxed);
                 let mut got_audio = false;
-                if wait_res.is_ok() {
-                    while let Ok(Some(frames)) = capture_client.get_next_packet_size() {
-                        if frames == 0 {
-                            break;
-                        }
-                        let _ = capture_client.read_from_device_to_deque(&mut byte_queue);
+                while let Ok(Some(frames)) = capture_client.get_next_packet_size() {
+                    if frames == 0 {
+                        break;
+                    }
+                    if let Ok(buf_flags) = capture_client.read_from_device_to_deque(&mut byte_queue) {
                         if !byte_queue.is_empty() {
                             if paused {
                                 byte_queue.clear();
@@ -612,18 +701,32 @@ mod platform {
                             }
                             got_audio = true;
                             let bytes: Vec<u8> = byte_queue.drain(..).collect();
-                            let mono =
-                                decode_wasapi_bytes_to_mono_f32(&bytes, channels, bits, &sample_type);
-                            let mut samples_16k = resampler.process(&mono);
-                            if !is_loopback && !samples_16k.is_empty() {
-                                hpf.process_in_place(&mut samples_16k);
-                            }
-                            if !samples_16k.is_empty() {
-                                *latest_level.lock().unwrap() = rms_level(&samples_16k);
-                                let mut q = target_buf.lock().unwrap();
-                                q.extend(samples_16k);
+                            if buf_flags.silent {
+                                let silent_mono = vec![0.0f32; bytes.len() / frame_bytes];
+                                let samples_16k = resampler.process(&silent_mono);
+                                *latest_level.lock().unwrap() = 0.0;
+                                if !samples_16k.is_empty() {
+                                    target_buf.lock().unwrap().extend(samples_16k);
+                                }
+                            } else {
+                                let mono = decode_wasapi_bytes_to_mono_f32(
+                                    &bytes,
+                                    channels,
+                                    bits,
+                                    &sample_type,
+                                );
+                                let mut samples_16k = resampler.process(&mono);
+                                if !is_loopback && !samples_16k.is_empty() {
+                                    hpf.process_in_place(&mut samples_16k);
+                                }
+                                if !samples_16k.is_empty() {
+                                    *latest_level.lock().unwrap() = rms_level(&samples_16k);
+                                    target_buf.lock().unwrap().extend(samples_16k);
+                                }
                             }
                         }
+                    } else {
+                        break;
                     }
                 }
 
@@ -645,8 +748,6 @@ mod platform {
                         last_loopback_tick = Instant::now();
                     }
                 }
-                let _ = block_align;
-                let _ = ptr::null::<u8>();
             }
 
             let mut tail = resampler.flush();
@@ -682,6 +783,8 @@ mod platform {
         let sys_lvl = Arc::new(Mutex::new(0.0f32));
 
         let t_mic = spawn_wasapi_reader(
+            app.clone(),
+            meeting_id.clone(),
             Direction::Capture,
             mic_device_id,
             mic_buf.clone(),
@@ -690,6 +793,8 @@ mod platform {
             pause_flag.clone(),
         );
         let t_sys = spawn_wasapi_reader(
+            app.clone(),
+            meeting_id.clone(),
             Direction::Render,
             loopback_device_id,
             sys_buf.clone(),

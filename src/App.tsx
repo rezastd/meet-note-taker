@@ -340,6 +340,8 @@ export function App() {
       } else if (p.stage === "error") {
         setTranscriptionProgress(null);
         pushToast("error", p.message);
+      } else if (p.stage === "warning") {
+        pushToast("info", p.message);
       } else {
         setTranscriptionProgress(p.message);
       }
