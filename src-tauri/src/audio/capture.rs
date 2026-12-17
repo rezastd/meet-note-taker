@@ -54,81 +54,6 @@ fn emit_capture_warning(app: &AppHandle, meeting_id: &str, kind: &str, message: 
     );
 }
 
-const FOLA_MAGIC: &[u8; 4] = b"FOLA";
-
-/// Streaming parser for framed PCM Float32 packets emitted by `folio-sck-audio`:
-/// `[b"FOLA", sample_rate: u32 LE, sample_count: u32 LE, samples: [f32 LE; sample_count]]`.
-#[allow(dead_code)]
-#[derive(Default)]
-struct FolaPacketParser {
-    buf: Vec<u8>,
-}
-
-#[allow(dead_code)]
-impl FolaPacketParser {
-    fn new() -> Self {
-        Self {
-            buf: Vec::with_capacity(16_384),
-        }
-    }
-
-    fn push(&mut self, bytes: &[u8]) {
-        self.buf.extend_from_slice(bytes);
-    }
-
-    fn next_packet(&mut self) -> Option<(u32, Vec<f32>)> {
-        loop {
-            let pos = self.buf.windows(4).position(|w| w == FOLA_MAGIC);
-            let Some(pos) = pos else {
-                // Retain up to 3 trailing bytes in case "FOLA" spans a read boundary.
-                let keep = self.buf.len().min(3);
-                let drop_len = self.buf.len().saturating_sub(keep);
-                if drop_len > 0 {
-                    self.buf.drain(..drop_len);
-                }
-                return None;
-            };
-            if pos > 0 {
-                self.buf.drain(..pos);
-            }
-            if self.buf.len() < 12 {
-                return None;
-            }
-
-            let sample_rate = u32::from_le_bytes([
-                self.buf[4],
-                self.buf[5],
-                self.buf[6],
-                self.buf[7],
-            ]);
-            let sample_count = u32::from_le_bytes([
-                self.buf[8],
-                self.buf[9],
-                self.buf[10],
-                self.buf[11],
-            ]);
-
-            if !(8_000..=192_000).contains(&sample_rate) || !(1..=192_000).contains(&sample_count) {
-                // False magic match or corrupted header; advance 1 byte and keep scanning.
-                self.buf.drain(..1);
-                continue;
-            }
-
-            let total_len = 12 + (sample_count as usize) * 4;
-            if self.buf.len() < total_len {
-                return None;
-            }
-
-            let mut samples = Vec::with_capacity(sample_count as usize);
-            for chunk in self.buf[12..total_len].chunks_exact(4) {
-                samples.push(f32::from_le_bytes([chunk[0], chunk[1], chunk[2], chunk[3]]));
-            }
-            self.buf.drain(..total_len);
-            return Some((sample_rate, samples));
-        }
-    }
-}
-
 /// Stateful resampler to 16 kHz that seamlessly re-initializes if the input sample rate changes
 /// mid-stream (e.g. Bluetooth HFP <-> A2DP profile transitions).
 #[allow(dead_code)]
@@ -833,14 +758,86 @@ mod platform {
 mod platform {
     use super::*;
     use cpal::traits::{DeviceTrait, HostTrait, StreamTrait};
-    use std::io::{BufRead, BufReader, Read};
-    use std::os::unix::fs::PermissionsExt;
-    use std::path::Path;
-    use std::process::{Command, Stdio};
+    use std::ffi::{c_char, c_void, CStr};
     use std::sync::atomic::AtomicU64;
-    use tauri::Manager;
 
-    const SCK_HELPER_BYTES: &[u8] = include_bytes!(env!("FOLIO_SCK_HELPER"));
+    type SckAudioCallback =
+        extern "C" fn(user_data: *mut c_void, sample_rate: u32, mono_samples: *const f32, sample_count: u32);
+    type SckErrorCallback =
+        extern "C" fn(user_data: *mut c_void, is_permission_denied: i32, message: *const c_char);
+
+    extern "C" {
+        fn folio_sck_start(
+            user_data: *mut c_void,
+            audio_cb: SckAudioCallback,
+            error_cb: SckErrorCallback,
+        ) -> *mut c_void;
+        fn folio_sck_stop(handle: *mut c_void);
+    }
+
+    struct SckCallbackState {
+        target_buf: Arc<Mutex<VecDeque<f32>>>,
+        latest_level: Arc<Mutex<f32>>,
+        pause_flag: Arc<AtomicBool>,
+        resampler: Mutex<DynamicResampler>,
+        error_state: Mutex<Option<(bool, String)>>,
+    }
+
+    extern "C" fn sck_audio_trampoline(
+        user_data: *mut c_void,
+        sample_rate: u32,
+        mono_samples: *const f32,
+        sample_count: u32,
+    ) {
+        if user_data.is_null() || mono_samples.is_null() || sample_count == 0 {
+            return;
+        }
+        let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            let state = unsafe { &*(user_data as *const SckCallbackState) };
+            if state.pause_flag.load(Ordering::Relaxed) {
+                if let Ok(mut lvl) = state.latest_level.lock() {
+                    *lvl = 0.0;
+                }
+                return;
+            }
+            let samples = unsafe { std::slice::from_raw_parts(mono_samples, sample_count as usize) };
+            let samples_16k = match state.resampler.lock() {
+                Ok(mut r) => r.process(sample_rate, samples),
+                Err(_) => return,
+            };
+            if !samples_16k.is_empty() {
+                if let Ok(mut lvl) = state.latest_level.lock() {
+                    *lvl = rms_level(&samples_16k);
+                }
+                if let Ok(mut buf) = state.target_buf.lock() {
+                    buf.extend(samples_16k);
+                }
+            }
+        }));
+    }
+
+    extern "C" fn sck_error_trampoline(
+        user_data: *mut c_void,
+        is_permission_denied: i32,
+        message: *const c_char,
+    ) {
+        if user_data.is_null() {
+            return;
+        }
+        let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            let state = unsafe { &*(user_data as *const SckCallbackState) };
+            let msg = if message.is_null() {
+                String::new()
+            } else {
+                unsafe { CStr::from_ptr(message) }.to_string_lossy().into_owned()
+            };
+            if let Ok(mut err) = state.error_state.lock() {
+                if err.is_none() {
+                    *err = Some((is_permission_denied != 0, msg));
+                }
+            }
+        }));
+    }
 
     fn is_virtual_loopback_name(name: &str) -> bool {
         let lower = name.to_ascii_lowercase();
@@ -888,63 +885,6 @@ mod platform {
             },
         );
         out
-    }
-
-    fn resolve_sck_helper_binary(app_data_dir: Option<&Path>) -> Option<PathBuf> {
-        if let Some(compiled) = option_env!("FOLIO_SCK_HELPER") {
-            if !compiled.is_empty() {
-                let p = PathBuf::from(compiled);
-                if std::fs::metadata(&p)
-                    .map(|m| m.is_file() && m.len() == SCK_HELPER_BYTES.len() as u64)
-                    .unwrap_or(false)
-                {
-                    return Some(p);
-                }
-            }
-        }
-        if let Ok(exe) = std::env::current_exe() {
-            if let Some(dir) = exe.parent() {
-                for cand in [
-                    dir.join("folio-sck-audio"),
-                    dir.join("../Resources/folio-sck-audio"),
-                ] {
-                    if std::fs::metadata(&cand)
-                        .map(|m| m.is_file() && m.len() == SCK_HELPER_BYTES.len() as u64)
-                        .unwrap_or(false)
-                    {
-                        return Some(cand);
-                    }
-                }
-            }
-        }
-
-        let base_dir = app_data_dir
-            .map(|p| p.to_path_buf())
-            .or_else(|| dirs::data_dir().map(|d| d.join("com.folio.meetnotetaker")))?;
-        let bin_dir = base_dir.join("bin");
-        if std::fs::create_dir_all(&bin_dir).is_err() {
-            return None;
-        }
-        let target = bin_dir.join("folio-sck-audio");
-        if std::fs::read(&target).ok().as_deref() == Some(SCK_HELPER_BYTES) {
-            let _ = std::fs::set_permissions(&target, std::fs::Permissions::from_mode(0o755));
-            return Some(target);
-        }
-
-        let tmp = bin_dir.join(format!("folio-sck-audio.tmp.{}", std::process::id()));
-        if std::fs::write(&tmp, SCK_HELPER_BYTES).is_err() {
-            let _ = std::fs::remove_file(&tmp);
-            return None;
-        }
-        if std::fs::set_permissions(&tmp, std::fs::Permissions::from_mode(0o755)).is_err() {
-            let _ = std::fs::remove_file(&tmp);
-            return None;
-        }
-        if std::fs::rename(&tmp, &target).is_err() {
-            let _ = std::fs::remove_file(&tmp);
-            return None;
-        }
-        Some(target)
     }
 
     fn sleep_interruptible(stop_flag: &AtomicBool, total: Duration) {
@@ -1198,173 +1138,100 @@ mod platform {
     fn spawn_sck_system_reader(
         app: AppHandle,
         meeting_id: String,
-        app_data_dir: Option<PathBuf>,
         target_buf: Arc<Mutex<VecDeque<f32>>>,
         latest_level: Arc<Mutex<f32>>,
         stop_flag: Arc<AtomicBool>,
         pause_flag: Arc<AtomicBool>,
     ) -> JoinHandle<()> {
         std::thread::spawn(move || {
-            let Some(helper) = resolve_sck_helper_binary(app_data_dir.as_deref()) else {
-                emit_capture_warning(
-                    &app,
-                    &meeting_id,
-                    "system",
-                    "macOS system audio helper could not be initialized. Reinstall or check app permissions.",
-                );
-                return;
-            };
-
             const MAX_RESTARTS: usize = 8;
             let mut restarts = 0usize;
 
             while !stop_flag.load(Ordering::Relaxed) {
-                let Ok(mut child) = Command::new(&helper)
-                    .stdout(Stdio::piped())
-                    .stderr(Stdio::piped())
-                    .spawn()
-                else {
-                    emit_capture_warning(
-                        &app,
-                        &meeting_id,
-                        "system",
-                        "Failed to launch macOS system audio capture helper.",
-                    );
-                    return;
+                let state_ptr = Box::into_raw(Box::new(SckCallbackState {
+                    target_buf: target_buf.clone(),
+                    latest_level: latest_level.clone(),
+                    pause_flag: pause_flag.clone(),
+                    resampler: Mutex::new(DynamicResampler::new()),
+                    error_state: Mutex::new(None),
+                }));
+
+                let handle = unsafe {
+                    folio_sck_start(
+                        state_ptr as *mut c_void,
+                        sck_audio_trampoline,
+                        sck_error_trampoline,
+                    )
                 };
 
-                let Some(mut stdout) = child.stdout.take() else {
-                    let _ = child.kill();
-                    let _ = child.wait();
-                    return;
-                };
-                let stderr_pipe = child.stderr.take();
-
-                let stderr_buf = Arc::new(Mutex::new(String::new()));
-                let stderr_buf_c = stderr_buf.clone();
-                let stderr_thread = std::thread::spawn(move || {
-                    if let Some(err) = stderr_pipe {
-                        let reader = BufReader::new(err);
-                        for line in reader.lines().map_while(Result::ok) {
-                            eprintln!("[sck] {line}");
-                            let mut guard = stderr_buf_c.lock().unwrap();
-                            if !guard.is_empty() {
-                                guard.push('\n');
-                            }
-                            guard.push_str(&line);
+                if !handle.is_null() {
+                    while !stop_flag.load(Ordering::Relaxed) {
+                        let has_error = unsafe { &*state_ptr }
+                            .error_state
+                            .lock()
+                            .map(|g| g.is_some())
+                            .unwrap_or(false);
+                        if has_error {
+                            break;
                         }
+                        std::thread::sleep(Duration::from_millis(30));
                     }
-                });
+                    unsafe {
+                        folio_sck_stop(handle);
+                    }
+                }
 
-                let buf_clone = target_buf.clone();
-                let lvl_clone = latest_level.clone();
-                let pause_reader = pause_flag.clone();
-                let stdout_thread = std::thread::spawn(move || {
-                    let mut raw = [0u8; 8192];
-                    let mut parser = FolaPacketParser::new();
-                    let mut resampler = DynamicResampler::new();
-                    loop {
-                        match stdout.read(&mut raw) {
-                            Ok(0) | Err(_) => break,
-                            Ok(n) => {
-                                parser.push(&raw[..n]);
-                                while let Some((rate, mono)) = parser.next_packet() {
-                                    if pause_reader.load(Ordering::Relaxed) {
-                                        *lvl_clone.lock().unwrap() = 0.0;
-                                        continue;
-                                    }
-                                    let samples_16k = resampler.process(rate, &mono);
-                                    if !samples_16k.is_empty() {
-                                        *lvl_clone.lock().unwrap() = rms_level(&samples_16k);
-                                        buf_clone.lock().unwrap().extend(samples_16k);
-                                    }
-                                }
-                            }
-                        }
-                    }
+                // Safe after `folio_sck_stop` returns because `stopped = YES` under lock
+                // guarantees no FFI callback is running or can start afterward.
+                let state = unsafe { Box::from_raw(state_ptr) };
+
+                if let Ok(mut resampler) = state.resampler.lock() {
                     let tail = resampler.flush();
-                    if !tail.is_empty() && !pause_reader.load(Ordering::Relaxed) {
-                        buf_clone.lock().unwrap().extend(tail);
-                    }
-                });
-
-                let mut exited_early = None;
-                while !stop_flag.load(Ordering::Relaxed) {
-                    match child.try_wait() {
-                        Ok(Some(status)) => {
-                            exited_early = Some(status);
-                            break;
+                    if !tail.is_empty() && !pause_flag.load(Ordering::Relaxed) {
+                        if let Ok(mut buf) = target_buf.lock() {
+                            buf.extend(tail);
                         }
-                        Ok(None) => std::thread::sleep(Duration::from_millis(30)),
-                        Err(_) => break,
                     }
                 }
-
-                if stop_flag.load(Ordering::Relaxed) && exited_early.is_none() {
-                    let pid_str = child.id().to_string();
-                    let _ = Command::new("kill").args(["-TERM", &pid_str]).status();
-                    let wait_start = Instant::now();
-                    let mut waited = false;
-                    while wait_start.elapsed() < Duration::from_millis(500) {
-                        if let Ok(Some(_)) = child.try_wait() {
-                            waited = true;
-                            break;
-                        }
-                        std::thread::sleep(Duration::from_millis(20));
-                    }
-                    if !waited {
-                        let _ = child.kill();
-                        let _ = child.wait();
-                    }
-                } else if exited_early.is_none() {
-                    let _ = child.wait();
-                }
-
-                let _ = stdout_thread.join();
-                let _ = stderr_thread.join();
 
                 if stop_flag.load(Ordering::Relaxed) {
                     break;
                 }
 
-                let status_code = exited_early.and_then(|s| s.code());
-                let stderr_text = stderr_buf.lock().unwrap().trim().to_string();
-                let stderr_lower = stderr_text.to_ascii_lowercase();
-                let is_perm_denied = status_code == Some(2)
-                    || stderr_lower.contains("sck_permission_denied")
-                    || stderr_lower.contains("-3801")
-                    || stderr_lower.contains("declined")
-                    || stderr_lower.contains("not permitted");
+                let err = state.error_state.lock().ok().and_then(|g| g.clone());
+                let (is_perm_denied, detail) = match err {
+                    Some((perm, msg)) => (perm, msg),
+                    None => (false, "unknown error".to_string()),
+                };
 
                 if is_perm_denied {
                     emit_capture_warning(
                         &app,
                         &meeting_id,
                         "system",
-                        "System audio capture needs macOS Screen & System Audio Recording permission. Open System Settings → Privacy & Security → Screen & System Audio Recording, enable Folio, and restart the app.",
+                        "System audio capture needs macOS Screen & System Audio Recording permission. Open System Settings → Privacy & Security → Screen & System Audio Recording, enable Folio (if already enabled, remove it with − and re-add it), then restart the app.",
                     );
                     break;
                 }
 
                 restarts += 1;
                 if restarts > MAX_RESTARTS {
-                    let detail = if stderr_text.is_empty() {
-                        format!("exit status {:?}", status_code)
+                    let summary = if detail.is_empty() {
+                        "unknown error".to_string()
                     } else {
-                        stderr_text
+                        detail
                     };
                     emit_capture_warning(
                         &app,
                         &meeting_id,
                         "system",
-                        format!("System audio capture stopped unexpectedly ({detail})."),
+                        format!("System audio capture stopped unexpectedly ({summary})."),
                     );
                     break;
                 }
 
                 eprintln!(
-                    "[sck] helper exited early (code={:?}, stderr={stderr_text}); restarting ({restarts}/{MAX_RESTARTS})...",
-                    status_code
+                    "[sck] ScreenCaptureKit stream stopped ({detail}); restarting ({restarts}/{MAX_RESTARTS})..."
                 );
                 sleep_interruptible(&stop_flag, Duration::from_millis(500));
             }
@@ -1383,7 +1250,6 @@ mod platform {
             std::fs::create_dir_all(parent)?;
         }
 
-        let app_data_dir = app.path().app_data_dir().ok();
         let stop_flag = Arc::new(AtomicBool::new(false));
         let pause_flag = Arc::new(AtomicBool::new(false));
         let recorded_frames = Arc::new(AtomicU64::new(0));
@@ -1420,7 +1286,6 @@ mod platform {
             spawn_sck_system_reader(
                 app.clone(),
                 meeting_id.clone(),
-                app_data_dir,
                 sys_buf.clone(),
                 sys_lvl.clone(),
                 stop_flag.clone(),
@@ -1514,49 +1379,6 @@ pub fn start_dual_capture(
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    fn build_fola_packet(sample_rate: u32, samples: &[f32]) -> Vec<u8> {
-        let mut out = Vec::with_capacity(12 + samples.len() * 4);
-        out.extend_from_slice(FOLA_MAGIC);
-        out.extend_from_slice(&sample_rate.to_le_bytes());
-        out.extend_from_slice(&(samples.len() as u32).to_le_bytes());
-        for &s in samples {
-            out.extend_from_slice(&s.to_le_bytes());
-        }
-        out
-    }
-
-    #[test]
-    fn fola_parser_handles_fragmentation_noise_and_invalid_headers() {
-        let mut parser = FolaPacketParser::new();
-
-        let p1 = build_fola_packet(48_000, &[0.25, -0.5, 0.75]);
-        let p2 = build_fola_packet(16_000, &[0.1, -0.2]);
-
-        // Leading stray noise + false FOLA header with invalid sample rate (0) + valid p1 + valid p2
-        let mut stream = Vec::new();
-        stream.extend_from_slice(b"junk framework log\n");
-        stream.extend_from_slice(b"FOLA");
-        stream.extend_from_slice(&0u32.to_le_bytes()); // invalid sample rate
-        stream.extend_from_slice(&4u32.to_le_bytes());
-        stream.extend_from_slice(&p1);
-        stream.extend_from_slice(&p2);
-
-        // Feed in small irregular slices (including 1-byte and 3-byte slices across boundaries)
-        let mut decoded = Vec::new();
-        for chunk in stream.chunks(5) {
-            parser.push(chunk);
-            while let Some(pkt) = parser.next_packet() {
-                decoded.push(pkt);
-            }
-        }
-
-        assert_eq!(decoded.len(), 2);
-        assert_eq!(decoded[0].0, 48_000);
-        assert_eq!(decoded[0].1, vec![0.25, -0.5, 0.75]);
-        assert_eq!(decoded[1].0, 16_000);
-        assert_eq!(decoded[1].1, vec![0.1, -0.2]);
-    }
 
     #[test]
     fn dynamic_resampler_handles_sample_rate_switch() {

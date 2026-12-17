@@ -8,7 +8,7 @@ Folio is a local-first, cross-platform desktop meeting note taker for **Windows*
 
 - **Dual-Stream Audio Capture (Windows & macOS):** Records synchronized 16 kHz 16-bit stereo WAV (`Left = Mic / "You"`, `Right = System / "Remote"`).
   - **Windows:** Uses **WASAPI** capture and render loopback with silence padding to keep both channels strictly aligned.
-  - **macOS:** Uses **CoreAudio (`cpal`)** for microphone capture and an embedded Swift **ScreenCaptureKit** helper (`folio-sck-audio`, compiled via `swiftc` in `src-tauri/build.rs`) for zero-driver system audio capture — or optional virtual loopback drivers (BlackHole, Loopback, Soundflower).
+  - **macOS:** Uses **CoreAudio (`cpal`)** for microphone capture and an in-process **ScreenCaptureKit** module (`src-tauri/macos/sck_audio.m`, compiled via `clang` in `src-tauri/build.rs`) for zero-driver system audio capture — or optional virtual loopback drivers (BlackHole, Loopback, Soundflower).
   - **Signal Quality & Resilience:** Stateful Blackman-windowed sinc resampling, an 80 Hz high-pass filter on microphone input, automatic mid-stream sample-rate adaptation and reconnect resilience for Bluetooth headset profile switches (HFP ↔ A2DP), and an automatic OS wake lock (`SetThreadExecutionState` on Windows, `caffeinate` on macOS) to prevent sleep during recordings.
 - **Audio/Video File Import:** Pure-Rust decoding via **Symphonia** (WAV, MP3, FLAC, OGG, M4A, MP4) normalized to 16 kHz mono WAV — no `ffmpeg` installation required.
 - **Local & Cloud Transcription + Multi-Speaker Diarization:**
@@ -48,7 +48,7 @@ In Folio's **Models** manager, click **Install** on the Whisper runtime (automat
 ## Running on macOS (macOS 13+ / Apple Silicon & Intel)
 
 Prerequisites:
-- Xcode Command Line Tools (`xcode-select --install`) — provides `swiftc`, which automatically compiles `src-tauri/macos/sck_audio.swift` during the Tauri/Cargo build
+- Xcode Command Line Tools (`xcode-select --install`) — provides `clang` and Apple SDK headers, which automatically compile `src-tauri/macos/sck_audio.m` during the Tauri/Cargo build
 - [Node.js](https://nodejs.org/) (v20+)
 - [Rust](https://rustup.rs/)
 - [Homebrew](https://brew.sh/) (recommended for `whisper-cpp` with Apple Silicon Metal acceleration)
@@ -62,9 +62,9 @@ npm run tauri dev
 ### macOS Permissions
 When starting your first live recording on macOS:
 1. Grant **Microphone** permission when prompted (`NSMicrophoneUsageDescription`).
-2. Grant **Screen & System Audio Recording** permission (`NSScreenCaptureUsageDescription`) so Folio's `ScreenCaptureKit` helper (`folio-sck-audio`) can capture system meeting audio without virtual audio drivers. *(Alternatively, select BlackHole / Loopback / Soundflower in **Settings → Audio & Detection**.)*
+2. Grant **Screen & System Audio Recording** permission (`NSScreenCaptureUsageDescription`) so Folio's in-process `ScreenCaptureKit` module can capture system meeting audio without virtual audio drivers. *(Alternatively, select BlackHole / Loopback / Soundflower in **Settings → Audio & Detection**.)*
 
-> **Note for macOS dev builds:** Rebuilding the binary during development can invalidate macOS TCC permission signatures. If system audio capture reports a permission denial after a rebuild, toggle **Folio** off and back on in **System Settings → Privacy & Security → Screen & System Audio Recording** and restart the app.
+> **Note for macOS local builds:** Unsigned `.app` bundles fail macOS TCC validation (`-3801`). Use `npm run build:mac` (or `npm run install:mac` to also install to `/Applications`), which signs the bundle with your Keychain certificate (preferring `Folio Local Dev`, `Apple Development`, or `Developer ID Application`, or ad-hoc `-` fallback). If an older broken permission entry is stuck in **System Settings → Privacy & Security → Screen & System Audio Recording**, remove **Folio** using the `−` button (or run `tccutil reset ScreenCapture com.folio.meetnotetaker`), then re-add/enable it and restart the app. For permissions to persist automatically across local rebuilds, create a self-signed Code Signing certificate named `Folio Local Dev` in Keychain Access.
 
 ---
 
@@ -99,12 +99,13 @@ Build native installers on the target OS:
 - **macOS (`.app` & `.dmg`):**
   ```bash
   npm install
-  npm run tauri build
+  npm run build:mac      # signs bundle (uses Keychain cert or ad-hoc "-")
+  npm run install:mac    # builds, signs, verifies, and installs to /Applications
   # Or for a universal Apple Silicon + Intel build:
   rustup target add aarch64-apple-darwin x86_64-apple-darwin
-  npm run tauri build -- --target universal-apple-darwin
+  npm run build:mac -- --target universal-apple-darwin
   ```
-  `src-tauri/build.rs` automatically compiles `macos/sck_audio.swift` and places it in `src-tauri/binaries/` for bundling via `src-tauri/tauri.macos.conf.json`.
+  `src-tauri/build.rs` automatically compiles `macos/sck_audio.m` and statically links it into the main `folio` binary using `src-tauri/tauri.macos.conf.json`.
 
 ### GitHub Actions Releases
 Pushing a `v*` tag (or manually triggering the **Release** workflow) builds Windows and Universal macOS installers via `.github/workflows/release.yml` and creates a draft GitHub release.
@@ -124,7 +125,7 @@ To enable macOS signing and notarization in CI, configure these repository secre
 - **Local Data Directory:**
   - **Windows:** `%APPDATA%\com.folio.meetnotetaker\`
   - **macOS:** `~/Library/Application Support/com.folio.meetnotetaker/`
-  - Contains `folio.db` (SQLite + FTS5), `recordings/` (16 kHz WAV files), `models/` (downloaded Whisper & `sherpa-onnx` runtimes/weights), and `bin/folio-sck-audio` (extracted macOS helper when needed).
+  - Contains `folio.db` (SQLite + FTS5), `recordings/` (16 kHz WAV files), and `models/` (downloaded Whisper & `sherpa-onnx` runtimes/weights).
 - **OS Keychain:** API keys (`stt_api_key`, `llm_api_key`) are stored in the **OS Keychain** via `keyring` (Windows Credential Manager / macOS Keychain), never in SQLite.
 - **Strict Local-Only Mode:** Enabling **Strict Local-Only Mode** (globally in **Settings** or per meeting) enforces a Rust-level network guard (`enforce_network_policy`) that blocks all outbound HTTP/HTTPS requests except `localhost`, `127.0.0.1`, and `::1`.
 
@@ -139,7 +140,7 @@ To enable macOS signing and notarization in CI, configure these repository secre
 │   ├── lib/                  # Tauri IPC wrappers and language catalogs
 │   └── styles/               # Editorial design tokens and app styles
 ├── src-tauri/                # Tauri v2 Rust backend
-│   ├── macos/sck_audio.swift # ScreenCaptureKit system audio helper (compiled on macOS)
+│   ├── macos/sck_audio.m     # In-process ScreenCaptureKit system audio capture (compiled on macOS)
 │   └── src/
 │       ├── audio/            # Dual capture, DSP/VAD, Symphonia import, Range server, wakelock, meeting detection
 │       ├── llm/              # OpenAI-compatible SSE client, prompt builders, rolling live notes
