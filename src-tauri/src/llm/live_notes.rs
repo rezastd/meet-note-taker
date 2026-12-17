@@ -1,5 +1,6 @@
 use crate::db::Database;
-use crate::llm::client::stream_chat_completion;
+use crate::error::AppError;
+use crate::llm::client::stream_chat_completion_cancelable;
 use crate::llm::prompts::build_live_update_messages;
 use chrono::Utc;
 use serde::Serialize;
@@ -7,12 +8,13 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 use tauri::{AppHandle, Emitter};
+use tokio::sync::oneshot;
 
 #[derive(Debug, Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct LiveNotesStatusPayload {
     pub meeting_id: String,
-    pub status: String, // "updating" | "updated" | "error"
+    pub status: String, // "updating" | "updated" | "paused" | "error"
     pub updated_at: Option<String>,
     pub message: Option<String>,
 }
@@ -26,21 +28,29 @@ pub struct LiveNotesUpdatedPayload {
 }
 
 /// Periodically synthesizes live transcript + rough notes into rolling enhanced notes
-/// while recording is active (default every 60 seconds).
+/// while recording is active (default every 60 seconds), pausing if recording is paused
+/// or if the user manually edits the Enhanced notes pane.
 pub fn spawn_live_notes_worker(
     app: AppHandle,
     db: Arc<Database>,
     meeting_id: String,
     stop_flag: Arc<AtomicBool>,
+    pause_flag: Arc<AtomicBool>,
 ) {
     tauri::async_runtime::spawn(async move {
         let mut last_run = Instant::now();
         let mut last_fingerprint: Option<(usize, usize)> = None;
+        let mut last_written_notes: Option<String> = None;
 
         while !stop_flag.load(Ordering::Relaxed) {
             tokio::time::sleep(Duration::from_secs(1)).await;
             if stop_flag.load(Ordering::Relaxed) {
                 break;
+            }
+
+            if pause_flag.load(Ordering::Relaxed) {
+                last_run = Instant::now();
+                continue;
             }
 
             let Ok(settings) = db.get_settings() else {
@@ -51,7 +61,8 @@ pub fn spawn_live_notes_worker(
                 continue;
             }
 
-            let interval = Duration::from_secs(settings.live_notes_interval_secs.clamp(15, 600) as u64);
+            let interval =
+                Duration::from_secs(settings.live_notes_interval_secs.clamp(15, 600) as u64);
             if last_run.elapsed() < interval {
                 continue;
             }
@@ -62,6 +73,22 @@ pub fn spawn_live_notes_worker(
             };
             if meeting.status != "recording" {
                 break;
+            }
+
+            // Do not overwrite user's manual edits to Enhanced notes during a live call
+            if !meeting.enhanced_notes.trim().is_empty()
+                && last_written_notes.as_deref() != Some(meeting.enhanced_notes.as_str())
+            {
+                let _ = app.emit(
+                    "live-notes-status",
+                    LiveNotesStatusPayload {
+                        meeting_id: meeting_id.clone(),
+                        status: "paused".into(),
+                        updated_at: None,
+                        message: Some("Paused (manual edits)".into()),
+                    },
+                );
+                continue;
             }
 
             let fingerprint = (meeting.segments.len(), meeting.manual_notes.trim().len());
@@ -88,8 +115,17 @@ pub fn spawn_live_notes_worker(
                 },
             );
 
+            let (cancel_tx, cancel_rx) = oneshot::channel::<()>();
+            let stop_watch = stop_flag.clone();
+            let watcher = tauri::async_runtime::spawn(async move {
+                while !stop_watch.load(Ordering::Relaxed) {
+                    tokio::time::sleep(Duration::from_millis(150)).await;
+                }
+                let _ = cancel_tx.send(());
+            });
+
             let messages = build_live_update_messages(&meeting, &template);
-            match stream_chat_completion(
+            let stream_res = stream_chat_completion_cancelable(
                 &app,
                 &stream_id,
                 &meeting_id,
@@ -97,10 +133,29 @@ pub fn spawn_live_notes_worker(
                 &settings.llm_model,
                 messages,
                 strict_local,
+                Some(cancel_rx),
             )
-            .await
-            {
+            .await;
+
+            watcher.abort();
+
+            match stream_res {
                 Ok(generated) if !generated.trim().is_empty() => {
+                    if stop_flag.load(Ordering::Relaxed) {
+                        break;
+                    }
+                    let Ok(fresh) = db.get_meeting(&meeting_id) else {
+                        break;
+                    };
+                    if fresh.status != "recording" {
+                        break;
+                    }
+                    if !fresh.enhanced_notes.trim().is_empty()
+                        && last_written_notes.as_deref() != Some(fresh.enhanced_notes.as_str())
+                    {
+                        continue;
+                    }
+
                     let _ = db.update_meeting_fields(
                         &meeting_id,
                         None,
@@ -112,6 +167,7 @@ pub fn spawn_live_notes_worker(
                         None,
                         None,
                     );
+                    last_written_notes = Some(generated.clone());
                     last_fingerprint = Some(fingerprint);
                     let now_iso = Utc::now().to_rfc3339();
                     let _ = app.emit(
@@ -133,6 +189,7 @@ pub fn spawn_live_notes_worker(
                     );
                 }
                 Ok(_) => {}
+                Err(AppError::Cancelled) => break,
                 Err(e) => {
                     let _ = app.emit(
                         "live-notes-status",

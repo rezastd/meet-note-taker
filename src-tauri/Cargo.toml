@@ -1,8 +1,8 @@
 [package]
 name = "folio"
 version = "0.1.0"
-description = "Folio — Local-first meeting note taker with transcription, diarization, and hybrid AI notes"
-authors = ["Folio"]
+description = "Folio by Za-Labs — Local-first meeting note taker with transcription, diarization, and hybrid AI notes"
+authors = ["Za-Labs"]
 edition = "2021"
 
 [lib]

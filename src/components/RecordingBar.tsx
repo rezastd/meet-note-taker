@@ -1,8 +1,9 @@
 import React from "react";
-import { Mic, Moon, Square, Volume2 } from "lucide-react";
+import { Mic, Moon, Pause, Play, Square, Volume2 } from "lucide-react";
 
 interface RecordingBarProps {
   isRecording: boolean;
+  isPaused: boolean;
   elapsedSecs: number;
   micLevel: number;
   systemLevel: number;
@@ -10,6 +11,8 @@ interface RecordingBarProps {
   liveNotesBadge: string | null;
   onStartRecording: () => void;
   onStopRecording: () => void;
+  onPauseRecording: () => void;
+  onResumeRecording: () => void;
 }
 
 function formatClock(secs: number): string {
@@ -44,6 +47,7 @@ const LevelBars: React.FC<{ level: number; active: boolean }> = ({ level, active
 
 export const RecordingBar: React.FC<RecordingBarProps> = ({
   isRecording,
+  isPaused,
   elapsedSecs,
   micLevel,
   systemLevel,
@@ -51,14 +55,20 @@ export const RecordingBar: React.FC<RecordingBarProps> = ({
   liveNotesBadge,
   onStartRecording,
   onStopRecording,
+  onPauseRecording,
+  onResumeRecording,
 }) => {
   return (
     <div className="pointer-events-none fixed bottom-5 left-1/2 -translate-x-1/2 z-30 flex justify-center">
       <div
-        className="pointer-events-auto flex items-center gap-4 px-4 py-2 rounded-full border backdrop-blur-md transition-all"
+        className="pointer-events-auto flex items-center gap-3.5 px-4 py-2 rounded-full border backdrop-blur-md transition-all"
         style={{
           backgroundColor: "var(--bg-elevated)",
-          borderColor: isRecording ? "var(--recording)" : "var(--border-hairline)",
+          borderColor: isRecording
+            ? isPaused
+              ? "var(--warning)"
+              : "var(--recording)"
+            : "var(--border-hairline)",
           boxShadow: "var(--shadow-bar)",
         }}
       >
@@ -74,17 +84,51 @@ export const RecordingBar: React.FC<RecordingBarProps> = ({
               }}
             >
               <Square className="w-3.5 h-3.5 fill-current" />
-              Stop recording
+              Stop
+            </button>
+
+            <button
+              type="button"
+              onClick={isPaused ? onResumeRecording : onPauseRecording}
+              className="flex items-center gap-1.5 px-3 py-1.5 rounded-full border text-[13px] font-medium cursor-pointer transition-colors"
+              style={{
+                backgroundColor: isPaused ? "var(--accent-subtle)" : "var(--bg-surface)",
+                borderColor: isPaused ? "var(--accent)" : "var(--border-strong)",
+                color: isPaused ? "var(--accent)" : "var(--ink-primary)",
+              }}
+            >
+              {isPaused ? (
+                <>
+                  <Play className="w-3.5 h-3.5 fill-current" />
+                  Resume
+                </>
+              ) : (
+                <>
+                  <Pause className="w-3.5 h-3.5" />
+                  Pause
+                </>
+              )}
             </button>
 
             <div className="flex items-center gap-2">
               <span
-                className="w-2 h-2 rounded-full animate-pulse"
-                style={{ backgroundColor: "var(--recording)" }}
+                className={`w-2 h-2 rounded-full ${isPaused ? "" : "animate-pulse"}`}
+                style={{ backgroundColor: isPaused ? "var(--warning)" : "var(--recording)" }}
               />
               <span className="font-mono-time text-[13px] font-medium">
                 {formatClock(elapsedSecs)}
               </span>
+              {isPaused && (
+                <span
+                  className="text-[11px] font-medium px-1.5 py-0.5 rounded-full"
+                  style={{
+                    backgroundColor: "var(--warning-subtle)",
+                    color: "var(--warning)",
+                  }}
+                >
+                  Paused
+                </span>
+              )}
             </div>
 
             <div
@@ -95,11 +139,11 @@ export const RecordingBar: React.FC<RecordingBarProps> = ({
             <div className="flex items-center gap-3 text-[12px]" style={{ color: "var(--ink-secondary)" }}>
               <div className="flex items-center gap-1.5" title="Microphone input">
                 <Mic className="w-3.5 h-3.5" />
-                <LevelBars level={micLevel} active={true} />
+                <LevelBars level={micLevel} active={!isPaused} />
               </div>
               <div className="flex items-center gap-1.5" title="System audio loopback">
                 <Volume2 className="w-3.5 h-3.5" />
-                <LevelBars level={systemLevel} active={true} />
+                <LevelBars level={systemLevel} active={!isPaused} />
               </div>
               <span
                 className="inline-flex items-center gap-1 pl-1 text-[11.5px]"

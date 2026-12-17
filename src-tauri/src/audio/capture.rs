@@ -8,7 +8,7 @@ use hound::{SampleFormat, WavSpec, WavWriter};
 use serde::Serialize;
 use std::collections::VecDeque;
 use std::path::PathBuf;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
@@ -31,6 +31,7 @@ pub struct AudioLevelPayload {
     pub mic_level: f32,
     pub system_level: f32,
     pub elapsed_secs: i64,
+    pub is_paused: bool,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -176,7 +177,8 @@ pub struct RecordingHandle {
     pub meeting_id: String,
     pub wav_path: PathBuf,
     stop_flag: Arc<AtomicBool>,
-    started_at: Instant,
+    pause_flag: Arc<AtomicBool>,
+    recorded_frames: Arc<AtomicU64>,
     threads: Vec<JoinHandle<()>>,
     _wake_lock: WakeLockGuard,
 }
@@ -186,17 +188,30 @@ impl RecordingHandle {
         self.stop_flag.clone()
     }
 
+    pub fn pause_flag(&self) -> Arc<AtomicBool> {
+        self.pause_flag.clone()
+    }
+
+    pub fn set_paused(&self, paused: bool) {
+        self.pause_flag.store(paused, Ordering::SeqCst);
+    }
+
+    pub fn is_paused(&self) -> bool {
+        self.pause_flag.load(Ordering::SeqCst)
+    }
+
     pub fn stop(self) -> (PathBuf, i64) {
         self.stop_flag.store(true, Ordering::SeqCst);
         for h in self.threads {
             let _ = h.join();
         }
-        let elapsed = self.started_at.elapsed().as_secs() as i64;
+        let elapsed = (self.recorded_frames.load(Ordering::Relaxed) / 16_000) as i64;
         (self.wav_path, elapsed)
     }
 }
 
 #[allow(dead_code)]
+#[allow(clippy::too_many_arguments)]
 fn spawn_stereo_mixer(
     app: AppHandle,
     meeting_id: String,
@@ -206,7 +221,8 @@ fn spawn_stereo_mixer(
     mic_lvl: Arc<Mutex<f32>>,
     sys_lvl: Arc<Mutex<f32>>,
     stop_flag: Arc<AtomicBool>,
-    started_at: Instant,
+    pause_flag: Arc<AtomicBool>,
+    recorded_frames: Arc<AtomicU64>,
     vad_tx: mpsc::UnboundedSender<VadChunk>,
 ) -> JoinHandle<()> {
     std::thread::spawn(move || {
@@ -225,9 +241,51 @@ fn spawn_stereo_mixer(
         let mut last_emit = Instant::now();
         let mut last_mic_activity = Instant::now();
         let mut last_sys_activity = Instant::now();
+        let mut was_paused = false;
 
         while !stop_flag.load(Ordering::Relaxed) {
             std::thread::sleep(Duration::from_millis(20));
+
+            let paused = pause_flag.load(Ordering::Relaxed);
+            if paused {
+                if !was_paused {
+                    if let Some(chunk) = mic_vad.flush("mic") {
+                        let _ = vad_tx.send(chunk);
+                    }
+                    if let Some(chunk) = sys_vad.flush("system") {
+                        let _ = vad_tx.send(chunk);
+                    }
+                    was_paused = true;
+                }
+                {
+                    let mut mic_q = mic_buf.lock().unwrap();
+                    mic_q.clear();
+                }
+                {
+                    let mut sys_q = sys_buf.lock().unwrap();
+                    sys_q.clear();
+                }
+                *mic_lvl.lock().unwrap() = 0.0;
+                *sys_lvl.lock().unwrap() = 0.0;
+                last_mic_activity = Instant::now();
+                last_sys_activity = Instant::now();
+
+                if last_emit.elapsed() >= Duration::from_millis(150) {
+                    last_emit = Instant::now();
+                    let _ = app.emit(
+                        "audio-level",
+                        AudioLevelPayload {
+                            meeting_id: meeting_id.clone(),
+                            mic_level: 0.0,
+                            system_level: 0.0,
+                            elapsed_secs: (recorded_frames.load(Ordering::Relaxed) / 16_000) as i64,
+                            is_paused: true,
+                        },
+                    );
+                }
+                continue;
+            }
+            was_paused = false;
 
             let (mic_samples, sys_samples, got_mic, got_sys) = {
                 let mut mic_q = mic_buf.lock().unwrap();
@@ -275,6 +333,7 @@ fn spawn_stereo_mixer(
                     let _ = writer.write_sample(f32_to_i16(mic_samples[i]));
                     let _ = writer.write_sample(f32_to_i16(sys_samples[i]));
                 }
+                recorded_frames.fetch_add(len as u64, Ordering::Relaxed);
 
                 for chunk in mic_vad.push("mic", &mic_samples) {
                     let _ = vad_tx.send(chunk);
@@ -302,31 +361,35 @@ fn spawn_stereo_mixer(
                         meeting_id: meeting_id.clone(),
                         mic_level,
                         system_level,
-                        elapsed_secs: started_at.elapsed().as_secs() as i64,
+                        elapsed_secs: (recorded_frames.load(Ordering::Relaxed) / 16_000) as i64,
+                        is_paused: false,
                     },
                 );
             }
         }
 
-        // Drain any remaining tail samples cleanly once capture stops
-        let (mut rem_mic, mut rem_sys) = {
-            let mut mic_q = mic_buf.lock().unwrap();
-            let mut sys_q = sys_buf.lock().unwrap();
-            (mic_q.drain(..).collect::<Vec<f32>>(), sys_q.drain(..).collect::<Vec<f32>>())
-        };
-        let rem_len = rem_mic.len().max(rem_sys.len());
-        if rem_len > 0 {
-            rem_mic.resize(rem_len, 0.0);
-            rem_sys.resize(rem_len, 0.0);
-            for i in 0..rem_len {
-                let _ = writer.write_sample(f32_to_i16(rem_mic[i]));
-                let _ = writer.write_sample(f32_to_i16(rem_sys[i]));
-            }
-            for chunk in mic_vad.push("mic", &rem_mic) {
-                let _ = vad_tx.send(chunk);
-            }
-            for chunk in sys_vad.push("system", &rem_sys) {
-                let _ = vad_tx.send(chunk);
+        if !pause_flag.load(Ordering::Relaxed) {
+            // Drain any remaining tail samples cleanly once capture stops
+            let (mut rem_mic, mut rem_sys) = {
+                let mut mic_q = mic_buf.lock().unwrap();
+                let mut sys_q = sys_buf.lock().unwrap();
+                (mic_q.drain(..).collect::<Vec<f32>>(), sys_q.drain(..).collect::<Vec<f32>>())
+            };
+            let rem_len = rem_mic.len().max(rem_sys.len());
+            if rem_len > 0 {
+                rem_mic.resize(rem_len, 0.0);
+                rem_sys.resize(rem_len, 0.0);
+                for i in 0..rem_len {
+                    let _ = writer.write_sample(f32_to_i16(rem_mic[i]));
+                    let _ = writer.write_sample(f32_to_i16(rem_sys[i]));
+                }
+                recorded_frames.fetch_add(rem_len as u64, Ordering::Relaxed);
+                for chunk in mic_vad.push("mic", &rem_mic) {
+                    let _ = vad_tx.send(chunk);
+                }
+                for chunk in sys_vad.push("system", &rem_sys) {
+                    let _ = vad_tx.send(chunk);
+                }
             }
         }
 
@@ -466,6 +529,7 @@ mod platform {
         target_buf: Arc<Mutex<VecDeque<f32>>>,
         latest_level: Arc<Mutex<f32>>,
         stop_flag: Arc<AtomicBool>,
+        pause_flag: Arc<AtomicBool>,
     ) -> JoinHandle<()> {
         std::thread::spawn(move || {
             let _ = wasapi::initialize_mta();
@@ -532,6 +596,7 @@ mod platform {
                     break;
                 }
 
+                let paused = pause_flag.load(Ordering::Relaxed);
                 let mut got_audio = false;
                 if wait_res.is_ok() {
                     while let Ok(Some(frames)) = capture_client.get_next_packet_size() {
@@ -540,6 +605,11 @@ mod platform {
                         }
                         let _ = capture_client.read_from_device_to_deque(&mut byte_queue);
                         if !byte_queue.is_empty() {
+                            if paused {
+                                byte_queue.clear();
+                                *latest_level.lock().unwrap() = 0.0;
+                                continue;
+                            }
                             got_audio = true;
                             let bytes: Vec<u8> = byte_queue.drain(..).collect();
                             let mono =
@@ -557,7 +627,10 @@ mod platform {
                     }
                 }
 
-                if got_audio && is_loopback {
+                if paused {
+                    *latest_level.lock().unwrap() = 0.0;
+                    last_loopback_tick = Instant::now();
+                } else if got_audio && is_loopback {
                     last_loopback_tick = Instant::now();
                 } else if !got_audio && is_loopback {
                     // Loopback streams stay silent when no app is playing audio; emit elapsed zeros so L/R stay aligned
@@ -601,6 +674,8 @@ mod platform {
         }
 
         let stop_flag = Arc::new(AtomicBool::new(false));
+        let pause_flag = Arc::new(AtomicBool::new(false));
+        let recorded_frames = Arc::new(AtomicU64::new(0));
         let mic_buf = Arc::new(Mutex::new(VecDeque::<f32>::new()));
         let sys_buf = Arc::new(Mutex::new(VecDeque::<f32>::new()));
         let mic_lvl = Arc::new(Mutex::new(0.0f32));
@@ -612,6 +687,7 @@ mod platform {
             mic_buf.clone(),
             mic_lvl.clone(),
             stop_flag.clone(),
+            pause_flag.clone(),
         );
         let t_sys = spawn_wasapi_reader(
             Direction::Render,
@@ -619,9 +695,9 @@ mod platform {
             sys_buf.clone(),
             sys_lvl.clone(),
             stop_flag.clone(),
+            pause_flag.clone(),
         );
 
-        let started_at = Instant::now();
         let t_mix = spawn_stereo_mixer(
             app,
             meeting_id.clone(),
@@ -631,7 +707,8 @@ mod platform {
             mic_lvl,
             sys_lvl,
             stop_flag.clone(),
-            started_at,
+            pause_flag.clone(),
+            recorded_frames.clone(),
             vad_tx,
         );
 
@@ -639,7 +716,8 @@ mod platform {
             meeting_id,
             wav_path,
             stop_flag,
-            started_at,
+            pause_flag,
+            recorded_frames,
             threads: vec![t_mic, t_sys, t_mix],
             _wake_lock: WakeLockGuard::acquire(),
         })
@@ -779,6 +857,7 @@ mod platform {
         target_buf: Arc<Mutex<VecDeque<f32>>>,
         latest_level: Arc<Mutex<f32>>,
         stop_flag: Arc<AtomicBool>,
+        pause_flag: Arc<AtomicBool>,
     ) -> JoinHandle<()> {
         std::thread::spawn(move || {
             let mut consecutive_failures = 0u32;
@@ -845,12 +924,17 @@ mod platform {
                 let last_cb_ms_cb = last_cb_ms.clone();
                 let stream_errored = Arc::new(AtomicBool::new(false));
                 let stream_errored_cb = stream_errored.clone();
+                let pause_cb = pause_flag.clone();
 
                 let push_f32 = move |interleaved: &[f32]| {
                     last_cb_ms_cb.store(
                         stream_started.elapsed().as_millis() as u64,
                         Ordering::Relaxed,
                     );
+                    if pause_cb.load(Ordering::Relaxed) {
+                        *lvl_clone.lock().unwrap() = 0.0;
+                        return;
+                    }
                     let mono = downmix_to_mono(interleaved, channels.max(1));
                     let mut samples_16k = resampler_cb.lock().unwrap().process(&mono);
                     if !samples_16k.is_empty() {
@@ -994,7 +1078,7 @@ mod platform {
 
                 drop(stream);
                 let mut tail = resampler.lock().unwrap().flush();
-                if !tail.is_empty() {
+                if !tail.is_empty() && !pause_flag.load(Ordering::Relaxed) {
                     hpf.lock().unwrap().process_in_place(&mut tail);
                     target_buf.lock().unwrap().extend(tail);
                 }
@@ -1013,6 +1097,7 @@ mod platform {
         target_buf: Arc<Mutex<VecDeque<f32>>>,
         latest_level: Arc<Mutex<f32>>,
         stop_flag: Arc<AtomicBool>,
+        pause_flag: Arc<AtomicBool>,
     ) -> JoinHandle<()> {
         std::thread::spawn(move || {
             let Some(helper) = resolve_sck_helper_binary(app_data_dir.as_deref()) else {
@@ -1068,6 +1153,7 @@ mod platform {
 
                 let buf_clone = target_buf.clone();
                 let lvl_clone = latest_level.clone();
+                let pause_reader = pause_flag.clone();
                 let stdout_thread = std::thread::spawn(move || {
                     let mut raw = [0u8; 8192];
                     let mut parser = FolaPacketParser::new();
@@ -1078,6 +1164,10 @@ mod platform {
                             Ok(n) => {
                                 parser.push(&raw[..n]);
                                 while let Some((rate, mono)) = parser.next_packet() {
+                                    if pause_reader.load(Ordering::Relaxed) {
+                                        *lvl_clone.lock().unwrap() = 0.0;
+                                        continue;
+                                    }
                                     let samples_16k = resampler.process(rate, &mono);
                                     if !samples_16k.is_empty() {
                                         *lvl_clone.lock().unwrap() = rms_level(&samples_16k);
@@ -1088,7 +1178,7 @@ mod platform {
                         }
                     }
                     let tail = resampler.flush();
-                    if !tail.is_empty() {
+                    if !tail.is_empty() && !pause_reader.load(Ordering::Relaxed) {
                         buf_clone.lock().unwrap().extend(tail);
                     }
                 });
@@ -1190,6 +1280,8 @@ mod platform {
 
         let app_data_dir = app.path().app_data_dir().ok();
         let stop_flag = Arc::new(AtomicBool::new(false));
+        let pause_flag = Arc::new(AtomicBool::new(false));
+        let recorded_frames = Arc::new(AtomicU64::new(0));
         let mic_buf = Arc::new(Mutex::new(VecDeque::<f32>::new()));
         let sys_buf = Arc::new(Mutex::new(VecDeque::<f32>::new()));
         let mic_lvl = Arc::new(Mutex::new(0.0f32));
@@ -1203,6 +1295,7 @@ mod platform {
             mic_buf.clone(),
             mic_lvl.clone(),
             stop_flag.clone(),
+            pause_flag.clone(),
         );
 
         let use_virtual_loopback =
@@ -1216,6 +1309,7 @@ mod platform {
                 sys_buf.clone(),
                 sys_lvl.clone(),
                 stop_flag.clone(),
+                pause_flag.clone(),
             )
         } else {
             spawn_sck_system_reader(
@@ -1225,10 +1319,10 @@ mod platform {
                 sys_buf.clone(),
                 sys_lvl.clone(),
                 stop_flag.clone(),
+                pause_flag.clone(),
             )
         };
 
-        let started_at = Instant::now();
         let t_mix = spawn_stereo_mixer(
             app,
             meeting_id.clone(),
@@ -1238,7 +1332,8 @@ mod platform {
             mic_lvl,
             sys_lvl,
             stop_flag.clone(),
-            started_at,
+            pause_flag.clone(),
+            recorded_frames.clone(),
             vad_tx,
         );
 
@@ -1246,7 +1341,8 @@ mod platform {
             meeting_id,
             wav_path,
             stop_flag,
-            started_at,
+            pause_flag,
+            recorded_frames,
             threads: vec![t_mic, t_sys, t_mix],
             _wake_lock: WakeLockGuard::acquire(),
         })

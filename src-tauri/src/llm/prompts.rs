@@ -86,6 +86,118 @@ pub fn build_enhance_messages(meeting: &MeetingDetail, template: &Template) -> V
     ]
 }
 
+/// Returns true if the meeting still carries an auto-generated placeholder title
+/// (empty, "Untitled Meeting", "New Meeting", or `Meeting <Mon> <DD>, <HH:MM>`).
+pub fn is_default_meeting_title(title: &str) -> bool {
+    let trimmed = title.trim();
+    if trimmed.is_empty()
+        || trimmed.eq_ignore_ascii_case("untitled meeting")
+        || trimmed.eq_ignore_ascii_case("new meeting")
+    {
+        return true;
+    }
+
+    if let Some(rest) = trimmed.strip_prefix("Meeting ") {
+        // Matches chrono `%b %d, %H:%M` e.g. "Dec 17, 09:16"
+        if let Some((date_part, time_part)) = rest.split_once(',') {
+            let date_tokens: Vec<&str> = date_part.split_whitespace().collect();
+            let time_trimmed = time_part.trim();
+            if date_tokens.len() == 2
+                && date_tokens[0].len() == 3
+                && date_tokens[0].chars().all(|c| c.is_ascii_alphabetic())
+                && !date_tokens[1].is_empty()
+                && date_tokens[1].chars().all(|c| c.is_ascii_digit())
+                && time_trimmed.len() == 5
+                && time_trimmed.as_bytes()[2] == b':'
+            {
+                return true;
+            }
+        }
+    }
+    false
+}
+
+pub fn sanitize_generated_title(raw: &str) -> Option<String> {
+    let first_line = raw
+        .lines()
+        .map(str::trim)
+        .find(|l| !l.is_empty())?
+        .trim_start_matches('#')
+        .trim_start_matches('*')
+        .trim();
+
+    let without_prefix = if first_line.len() >= 6 && first_line[..6].eq_ignore_ascii_case("title:")
+    {
+        first_line[6..].trim()
+    } else {
+        first_line
+    };
+
+    let unquoted = without_prefix
+        .trim_matches(|c| matches!(c, '"' | '\'' | '`'))
+        .trim_end_matches('.')
+        .trim();
+
+    let collapsed: String = unquoted.split_whitespace().collect::<Vec<_>>().join(" ");
+    let truncated: String = collapsed.chars().take(80).collect();
+    let final_title = truncated.trim().to_string();
+    if final_title.chars().count() < 2 {
+        None
+    } else {
+        Some(final_title)
+    }
+}
+
+pub fn build_title_messages(meeting: &MeetingDetail) -> Vec<ChatMessage> {
+    let lang_hint = if meeting.summary_language == "same" || meeting.summary_language.trim().is_empty()
+    {
+        "Use the same primary language as the meeting content.".to_string()
+    } else {
+        format!("Write the title in {}.", meeting.summary_language)
+    };
+
+    let system_prompt = format!(
+        "You generate short, descriptive meeting titles.\n\
+         Rules:\n\
+         - Output ONLY a concise 3 to 7 word title in plain text.\n\
+         - No quotes, no markdown headings, no prefixes like 'Title:', and no trailing period.\n\
+         - Capture the main topic or purpose of the meeting.\n\
+         - {lang_hint}"
+    );
+
+    let notes_excerpt: String = if !meeting.enhanced_notes.trim().is_empty() {
+        meeting.enhanced_notes.trim().chars().take(3000).collect()
+    } else {
+        meeting.manual_notes.trim().chars().take(1500).collect()
+    };
+
+    let transcript_excerpt: String = format_transcript_for_llm(meeting)
+        .chars()
+        .take(4000)
+        .collect();
+
+    let user_prompt = format!(
+        "=== NOTES EXCERPT ===\n{}\n\n=== TRANSCRIPT EXCERPT ===\n{}",
+        if notes_excerpt.is_empty() {
+            "(none)"
+        } else {
+            &notes_excerpt
+        },
+        transcript_excerpt
+    );
+
+    vec![
+        ChatMessage {
+            role: "system".into(),
+            content: system_prompt,
+        },
+        ChatMessage {
+            role: "user".into(),
+            content: user_prompt,
+        },
+    ]
+}
+
 pub fn build_qa_messages(
     meeting: &MeetingDetail,
     history: &[QaMessage],
@@ -197,6 +309,14 @@ mod tests {
 
     #[test]
     fn builds_live_update_prompt_preserving_notes() {
+        let msgs = build_live_update_prompt_preserving_notes_helper();
+        assert_eq!(msgs.len(), 2);
+        assert!(msgs[1].content.contains("Reviewed sprint goals."));
+        assert!(msgs[1].content.contains("- Check release blocker"));
+        assert!(msgs[1].content.contains("[01:00] You: Let's deploy the hotfix today."));
+    }
+
+    fn build_live_update_prompt_preserving_notes_helper() -> Vec<ChatMessage> {
         let meeting = MeetingDetail {
             id: "m1".into(),
             title: "Sprint Sync".into(),
@@ -241,11 +361,22 @@ mod tests {
             is_builtin: true,
             created_at: "".into(),
         };
+        build_live_update_messages(&meeting, &tpl)
+    }
 
-        let msgs = build_live_update_messages(&meeting, &tpl);
-        assert_eq!(msgs.len(), 2);
-        assert!(msgs[1].content.contains("Reviewed sprint goals."));
-        assert!(msgs[1].content.contains("- Check release blocker"));
-        assert!(msgs[1].content.contains("[01:00] You: Let's deploy the hotfix today."));
+    #[test]
+    fn detects_default_titles_and_sanitizes_generated_titles() {
+        assert!(is_default_meeting_title("Meeting Dec 17, 09:16"));
+        assert!(is_default_meeting_title("Untitled Meeting"));
+        assert!(is_default_meeting_title("  "));
+        assert!(!is_default_meeting_title("Q4 Architecture Sync"));
+        assert!(!is_default_meeting_title("Meeting with Design Team"));
+
+        assert_eq!(
+            sanitize_generated_title("# Title: \"Q4 GPU Architecture Review.\"\nExtra line"),
+            Some("Q4 GPU Architecture Review".to_string())
+        );
+        assert_eq!(sanitize_generated_title("   "), None);
+        assert_eq!(sanitize_generated_title("A"), None);
     }
 }

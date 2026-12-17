@@ -87,7 +87,7 @@ export const OnboardingWizard: React.FC<OnboardingWizardProps> = ({
       >
         <div>
           <h1 className="font-serif-display text-[28px] font-medium m-0">
-            Welcome to Folio
+            Welcome to Folio by Za-Labs
           </h1>
           <p className="text-[14.5px] mt-1.5 m-0" style={{ color: "var(--ink-secondary)" }}>
             Local-first meeting notes with dual-stream audio capture, speaker diarization, and

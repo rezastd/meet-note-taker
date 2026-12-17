@@ -113,7 +113,21 @@ pub fn sanitize_filename(name: &str) -> String {
     }
 }
 
-pub fn sync_to_obsidian(meeting: &MeetingDetail, vault_dir: &str) -> AppResult<Option<PathBuf>> {
+pub fn obsidian_note_path(created_at: &str, title: &str, vault_dir: &str) -> PathBuf {
+    let dir = Path::new(vault_dir.trim());
+    let date_prefix = DateTime::parse_from_rfc3339(created_at)
+        .map(|dt| dt.format("%Y-%m-%d").to_string())
+        .unwrap_or_else(|_| chrono::Local::now().format("%Y-%m-%d").to_string());
+
+    let filename = format!("{date_prefix} {}.md", sanitize_filename(title));
+    dir.join(filename)
+}
+
+pub fn sync_to_obsidian_with_previous_title(
+    meeting: &MeetingDetail,
+    vault_dir: &str,
+    previous_title: Option<&str>,
+) -> AppResult<Option<PathBuf>> {
     let trimmed = vault_dir.trim();
     if trimmed.is_empty() {
         return Ok(None);
@@ -121,15 +135,21 @@ pub fn sync_to_obsidian(meeting: &MeetingDetail, vault_dir: &str) -> AppResult<O
     let dir = Path::new(trimmed);
     std::fs::create_dir_all(dir)?;
 
-    let date_prefix = DateTime::parse_from_rfc3339(&meeting.created_at)
-        .map(|dt| dt.format("%Y-%m-%d").to_string())
-        .unwrap_or_else(|_| chrono::Local::now().format("%Y-%m-%d").to_string());
+    let target = obsidian_note_path(&meeting.created_at, &meeting.title, trimmed);
+    if let Some(old_title) = previous_title {
+        let old_path = obsidian_note_path(&meeting.created_at, old_title, trimmed);
+        if old_path != target && old_path.is_file() {
+            let _ = std::fs::remove_file(&old_path);
+        }
+    }
 
-    let filename = format!("{date_prefix} {}.md", sanitize_filename(&meeting.title));
-    let target = dir.join(filename);
     let content = render_meeting_markdown(meeting);
     std::fs::write(&target, content)?;
     Ok(Some(target))
+}
+
+pub fn sync_to_obsidian(meeting: &MeetingDetail, vault_dir: &str) -> AppResult<Option<PathBuf>> {
+    sync_to_obsidian_with_previous_title(meeting, vault_dir, None)
 }
 
 #[cfg(test)]
@@ -180,5 +200,50 @@ mod tests {
         assert!(md.contains("local_only: true"));
         assert!(md.contains("# Architecture Sync"));
         assert!(md.contains("**[01:05]** **Alex:** Latency looks good."));
+    }
+
+    #[test]
+    fn obsidian_sync_removes_previous_file_on_title_rename() {
+        let tmp = std::env::temp_dir().join("folio_test_obsidian_rename");
+        let _ = std::fs::remove_dir_all(&tmp);
+        std::fs::create_dir_all(&tmp).unwrap();
+
+        let mut detail = MeetingDetail {
+            id: "m1".into(),
+            title: "Meeting Dec 16, 10:00".into(),
+            created_at: "2026-12-16T10:00:00Z".into(),
+            updated_at: "2026-12-16T10:30:00Z".into(),
+            duration_secs: 60,
+            status: "ready".into(),
+            audio_path: None,
+            local_only: true,
+            language: "auto".into(),
+            summary_language: "same".into(),
+            template_id: "tpl-general".into(),
+            manual_notes: "".into(),
+            enhanced_notes: "## Overview\nQuick sync.".into(),
+            source_type: "live".into(),
+            tags: vec![],
+            speakers: vec![],
+            segments: vec![],
+            qa_messages: vec![],
+        };
+
+        let vault = tmp.to_string_lossy().to_string();
+        let old_path = sync_to_obsidian(&detail, &vault).unwrap().unwrap();
+        assert!(old_path.is_file());
+
+        let prev_title = detail.title.clone();
+        detail.title = "Release Readiness Sync".into();
+        let new_path = sync_to_obsidian_with_previous_title(&detail, &vault, Some(&prev_title))
+            .unwrap()
+            .unwrap();
+
+        assert!(!old_path.exists());
+        assert!(new_path.is_file());
+        let contents = std::fs::read_to_string(&new_path).unwrap();
+        assert!(contents.contains("# Release Readiness Sync"));
+
+        let _ = std::fs::remove_dir_all(&tmp);
     }
 }

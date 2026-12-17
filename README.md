@@ -1,4 +1,4 @@
-# Folio — Local-First Meeting Note Taker
+# Folio by Za-Labs — Local-First Meeting Note Taker
 
 Folio is a local-first, cross-platform desktop meeting note taker for **Windows** and **macOS**, built with **Tauri v2 (Rust)** and **React + TypeScript**. It captures your microphone and system audio simultaneously without bots, runs local or cloud transcription with multi-speaker diarization, and merges your rough meeting notes with the transcript using local or cloud LLMs.
 
@@ -83,6 +83,39 @@ npm run tauri build
 # Rust backend unit tests
 cargo test --manifest-path src-tauri/Cargo.toml
 ```
+
+---
+
+## Packaging & Releases
+
+### Local Builds
+Build native installers on the target OS:
+
+- **Windows (`.exe` NSIS & `.msi`):**
+  ```powershell
+  npm install
+  cmd /c 'call "C:\Program Files (x86)\Microsoft Visual Studio\2022\BuildTools\VC\Auxiliary\Build\vcvars64.bat" && cd /d "%CD%" && npm run tauri build'
+  ```
+- **macOS (`.app` & `.dmg`):**
+  ```bash
+  npm install
+  npm run tauri build
+  # Or for a universal Apple Silicon + Intel build:
+  rustup target add aarch64-apple-darwin x86_64-apple-darwin
+  npm run tauri build -- --target universal-apple-darwin
+  ```
+  `src-tauri/build.rs` automatically compiles `macos/sck_audio.swift` and places it in `src-tauri/binaries/` for bundling via `src-tauri/tauri.macos.conf.json`.
+
+### GitHub Actions Releases
+Pushing a `v*` tag (or manually triggering the **Release** workflow) builds Windows and Universal macOS installers via `.github/workflows/release.yml` and creates a draft GitHub release.
+
+To enable macOS signing and notarization in CI, configure these repository secrets:
+- `APPLE_CERTIFICATE` (base64-encoded `.p12`)
+- `APPLE_CERTIFICATE_PASSWORD`
+- `APPLE_SIGNING_IDENTITY` (e.g. `Developer ID Application: ...`)
+- `APPLE_ID`
+- `APPLE_PASSWORD` (app-specific password)
+- `APPLE_TEAM_ID`
 
 ---
 

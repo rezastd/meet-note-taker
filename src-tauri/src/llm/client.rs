@@ -2,7 +2,12 @@ use crate::error::{AppError, AppResult};
 use crate::security::{enforce_network_policy, get_api_key};
 use futures_util::StreamExt;
 use serde::{Deserialize, Serialize};
+use std::collections::HashMap;
+use std::sync::{Arc, Mutex};
 use tauri::{AppHandle, Emitter};
+use tokio::sync::oneshot;
+
+pub type StreamRegistry = Arc<Mutex<HashMap<String, oneshot::Sender<()>>>>;
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct ChatMessage {
@@ -41,6 +46,21 @@ struct ChunkChoice {
 
 #[derive(Debug, Deserialize)]
 struct ChunkDelta {
+    content: Option<String>,
+}
+
+#[derive(Debug, Deserialize)]
+struct ChatCompletionOnceResponse {
+    choices: Option<Vec<OnceChoice>>,
+}
+
+#[derive(Debug, Deserialize)]
+struct OnceChoice {
+    message: Option<OnceMessage>,
+}
+
+#[derive(Debug, Deserialize)]
+struct OnceMessage {
     content: Option<String>,
 }
 
@@ -94,6 +114,30 @@ pub async fn stream_chat_completion(
     messages: Vec<ChatMessage>,
     strict_local_only: bool,
 ) -> AppResult<String> {
+    stream_chat_completion_cancelable(
+        app,
+        stream_id,
+        meeting_id,
+        base_url,
+        model,
+        messages,
+        strict_local_only,
+        None,
+    )
+    .await
+}
+
+#[allow(clippy::too_many_arguments)]
+pub async fn stream_chat_completion_cancelable(
+    app: &AppHandle,
+    stream_id: &str,
+    meeting_id: &str,
+    base_url: &str,
+    model: &str,
+    messages: Vec<ChatMessage>,
+    strict_local_only: bool,
+    mut cancel_rx: Option<oneshot::Receiver<()>>,
+) -> AppResult<String> {
     let endpoint = format!("{}/chat/completions", base_url.trim_end_matches('/'));
     enforce_network_policy(&endpoint, strict_local_only)?;
 
@@ -112,7 +156,32 @@ pub async fn stream_chat_completion(
         req = req.bearer_auth(key);
     }
 
-    let resp = req.send().await?;
+    let emit_done = || {
+        let _ = app.emit(
+            "llm-stream-chunk",
+            LlmStreamChunkPayload {
+                stream_id: stream_id.to_string(),
+                meeting_id: meeting_id.to_string(),
+                delta: String::new(),
+                done: true,
+            },
+        );
+    };
+
+    let resp = match cancel_rx.as_mut() {
+        Some(rx) => {
+            tokio::select! {
+                biased;
+                _ = rx => {
+                    emit_done();
+                    return Err(AppError::Cancelled);
+                }
+                res = req.send() => res?,
+            }
+        }
+        None => req.send().await?,
+    };
+
     if !resp.status().is_success() {
         let status = resp.status();
         let txt = resp.text().await.unwrap_or_default();
@@ -125,7 +194,25 @@ pub async fn stream_chat_completion(
     let mut sse_buf = String::new();
     let mut stream = resp.bytes_stream();
 
-    while let Some(chunk) = stream.next().await {
+    loop {
+        let next_chunk = match cancel_rx.as_mut() {
+            Some(rx) => {
+                tokio::select! {
+                    biased;
+                    _ = rx => {
+                        emit_done();
+                        return Err(AppError::Cancelled);
+                    }
+                    chunk = stream.next() => chunk,
+                }
+            }
+            None => stream.next().await,
+        };
+
+        let Some(chunk) = next_chunk else {
+            break;
+        };
+
         let bytes = chunk?;
         sse_buf.push_str(&String::from_utf8_lossy(&bytes));
 
@@ -163,15 +250,51 @@ pub async fn stream_chat_completion(
         }
     }
 
-    let _ = app.emit(
-        "llm-stream-chunk",
-        LlmStreamChunkPayload {
-            stream_id: stream_id.to_string(),
-            meeting_id: meeting_id.to_string(),
-            delta: String::new(),
-            done: true,
-        },
-    );
-
+    emit_done();
     Ok(full)
+}
+
+pub async fn complete_chat_once(
+    base_url: &str,
+    model: &str,
+    messages: Vec<ChatMessage>,
+    strict_local_only: bool,
+) -> AppResult<String> {
+    let endpoint = format!("{}/chat/completions", base_url.trim_end_matches('/'));
+    enforce_network_policy(&endpoint, strict_local_only)?;
+
+    let api_key = get_api_key("llm_api_key")?;
+    let client = reqwest::Client::builder()
+        .timeout(std::time::Duration::from_secs(30))
+        .build()?;
+
+    let body = serde_json::json!({
+        "model": model,
+        "messages": messages,
+        "stream": false,
+        "temperature": 0.2
+    });
+
+    let mut req = client.post(&endpoint).json(&body);
+    if let Some(key) = api_key {
+        req = req.bearer_auth(key);
+    }
+
+    let resp = req.send().await?;
+    if !resp.status().is_success() {
+        let status = resp.status();
+        let txt = resp.text().await.unwrap_or_default();
+        return Err(AppError::Llm(format!(
+            "LLM provider returned HTTP {status}: {txt}"
+        )));
+    }
+
+    let parsed: ChatCompletionOnceResponse = resp.json().await?;
+    let content = parsed
+        .choices
+        .unwrap_or_default()
+        .into_iter()
+        .find_map(|c| c.message.and_then(|m| m.content))
+        .unwrap_or_default();
+    Ok(content)
 }

@@ -121,6 +121,8 @@ pub struct AppSettings {
     pub live_stt_use_local: bool,
     pub live_notes_enabled: bool,
     pub live_notes_interval_secs: i64,
+    pub auto_enhance_after_transcription: bool,
+    pub auto_title_enabled: bool,
 }
 
 const SPEAKER_COLORS: &[&str] = &[
@@ -326,6 +328,8 @@ impl Database {
             ("live_stt_use_local", "true"),
             ("live_notes_enabled", "true"),
             ("live_notes_interval_secs", "60"),
+            ("auto_enhance_after_transcription", "true"),
+            ("auto_title_enabled", "true"),
         ];
 
         for (k, v) in defaults {
@@ -381,6 +385,8 @@ impl Database {
                 .parse::<i64>()
                 .unwrap_or(60)
                 .clamp(15, 600),
+            auto_enhance_after_transcription: get_bool("auto_enhance_after_transcription", true),
+            auto_title_enabled: get_bool("auto_title_enabled", true),
         })
     }
 
@@ -1097,6 +1103,49 @@ impl Database {
         }
         Ok(deleted)
     }
+
+    /// Recovers meetings left in `recording` or `transcribing` states after an unclean shutdown,
+    /// repairing any unfinalized WAV headers on disk and returning recovered meeting titles.
+    pub fn recover_interrupted_meetings(&self) -> AppResult<Vec<String>> {
+        let stuck: Vec<(String, String, String, Option<String>)> = {
+            let conn = self.conn.lock().unwrap();
+            let mut stmt = conn.prepare(
+                "SELECT id, title, status, audio_path FROM meetings WHERE status IN ('recording', 'transcribing')",
+            )?;
+            let rows = stmt.query_map([], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)))?;
+            rows.filter_map(|r| r.ok()).collect()
+        };
+
+        let mut recovered = Vec::new();
+        for (id, title, status, audio_path) in stuck {
+            if status == "recording" {
+                let valid_audio = audio_path.as_deref().and_then(|p| {
+                    let path = Path::new(p);
+                    let meta = std::fs::metadata(path).ok()?;
+                    if meta.is_file() && meta.len() > 44 {
+                        Some(p.to_string())
+                    } else {
+                        None
+                    }
+                });
+
+                if let Some(wav) = valid_audio {
+                    let repaired_secs =
+                        crate::audio::wav_repair::repair_unfinalized_wav(Path::new(&wav)).ok();
+                    self.set_meeting_audio_and_status(&id, None, repaired_secs, "ready")?;
+                } else {
+                    self.clear_meeting_audio(&id)?;
+                    self.set_meeting_audio_and_status(&id, None, None, "draft")?;
+                }
+            } else {
+                // status == "transcribing"
+                self.set_meeting_audio_and_status(&id, None, None, "ready")?;
+            }
+            recovered.push(title);
+        }
+
+        Ok(recovered)
+    }
 }
 
 #[cfg(test)]
@@ -1186,5 +1235,91 @@ mod tests {
             .unwrap();
         assert!(!custom.is_builtin);
         db.delete_template(&custom.id).unwrap();
+    }
+
+    #[test]
+    fn recovers_interrupted_recording_and_transcribing_meetings() {
+        use hound::{SampleFormat, WavSpec, WavWriter};
+        use std::fs::OpenOptions;
+        use std::io::{Seek, SeekFrom, Write};
+
+        let tmp = std::env::temp_dir().join("folio_test_db_recovery");
+        let _ = std::fs::remove_dir_all(&tmp);
+        std::fs::create_dir_all(&tmp).unwrap();
+
+        let wav_path = tmp.join("unfinalized.wav");
+        let spec = WavSpec {
+            channels: 2,
+            sample_rate: 16_000,
+            bits_per_sample: 16,
+            sample_format: SampleFormat::Int,
+        };
+        {
+            let mut w = WavWriter::create(&wav_path, spec).unwrap();
+            for _ in 0..32_000 {
+                w.write_sample(100i16).unwrap();
+                w.write_sample(-100i16).unwrap();
+            }
+            w.finalize().unwrap();
+        }
+        {
+            let mut f = OpenOptions::new().read(true).write(true).open(&wav_path).unwrap();
+            f.seek(SeekFrom::Start(4)).unwrap();
+            f.write_all(&0u32.to_le_bytes()).unwrap();
+            f.seek(SeekFrom::Start(40)).unwrap();
+            f.write_all(&0u32.to_le_bytes()).unwrap();
+            f.flush().unwrap();
+        }
+
+        let db = Database::open_in_memory().unwrap();
+
+        // 1. Stuck recording with unfinalized WAV -> repaired + status 'ready' + duration 2s
+        let m_wav = db
+            .create_meeting(Some("Interrupted Call".into()), "live", true, None, None, None)
+            .unwrap();
+        db.set_meeting_audio_and_status(
+            &m_wav.id,
+            Some(&wav_path.to_string_lossy()),
+            Some(0),
+            "recording",
+        )
+        .unwrap();
+
+        // 2. Stuck recording with missing WAV -> cleared audio + status 'draft'
+        let missing_wav = tmp.join("missing.wav");
+        let m_missing = db
+            .create_meeting(Some("Empty Recording".into()), "live", true, None, None, None)
+            .unwrap();
+        db.set_meeting_audio_and_status(
+            &m_missing.id,
+            Some(&missing_wav.to_string_lossy()),
+            Some(0),
+            "recording",
+        )
+        .unwrap();
+
+        // 3. Stuck transcribing -> status 'ready'
+        let m_trans = db
+            .create_meeting(Some("Interrupted Import".into()), "import", true, None, None, None)
+            .unwrap();
+        db.set_meeting_audio_and_status(&m_trans.id, None, Some(45), "transcribing")
+            .unwrap();
+
+        let recovered = db.recover_interrupted_meetings().unwrap();
+        assert_eq!(recovered.len(), 3);
+
+        let d_wav = db.get_meeting(&m_wav.id).unwrap();
+        assert_eq!(d_wav.status, "ready");
+        assert_eq!(d_wav.duration_secs, 2);
+        assert!(d_wav.audio_path.is_some());
+
+        let d_missing = db.get_meeting(&m_missing.id).unwrap();
+        assert_eq!(d_missing.status, "draft");
+        assert!(d_missing.audio_path.is_none());
+
+        let d_trans = db.get_meeting(&m_trans.id).unwrap();
+        assert_eq!(d_trans.status, "ready");
+
+        let _ = std::fs::remove_dir_all(&tmp);
     }
 }

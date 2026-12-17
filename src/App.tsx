@@ -1,11 +1,12 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import { open, save } from "@tauri-apps/plugin-dialog";
-import { FileAudio, Mic, Plus, X } from "lucide-react";
+import { CheckCircle2, FileAudio, Info, Mic, Plus, X } from "lucide-react";
 import { api, isTauriEnv, listenEvent } from "./lib/tauri";
 import type {
   AppSettings,
   AudioCaptureWarningPayload,
   AudioLevelPayload,
+  AutoEnhanceStatusPayload,
   LiveNotesStatusPayload,
   LiveNotesUpdatedPayload,
   LiveSttStatusPayload,
@@ -13,18 +14,26 @@ import type {
   MeetingDetail,
   MeetingDetectedPayload,
   MeetingSummary,
+  MeetingUpdatedPayload,
   Template,
   TranscriptSegment,
   TranscriptionProgressPayload,
 } from "./types";
 import { Sidebar } from "./components/Sidebar";
-import { MeetingWorkspace } from "./components/MeetingWorkspace";
+import { MeetingWorkspace, type MeetingPatch } from "./components/MeetingWorkspace";
 import { RightDrawer } from "./components/RightDrawer";
 import { RecordingBar } from "./components/RecordingBar";
 import { SettingsModal } from "./components/SettingsModal";
 import { ModelManagerModal } from "./components/ModelManagerModal";
 import { OnboardingWizard } from "./components/OnboardingWizard";
 import { MeetingDetectedBanner } from "./components/MeetingDetectedBanner";
+import { ConfirmDialog } from "./components/ConfirmDialog";
+
+interface ToastItem {
+  id: string;
+  kind: "error" | "success" | "info";
+  message: string;
+}
 
 export function App() {
   const [settings, setSettings] = useState<AppSettings | null>(null);
@@ -35,6 +44,7 @@ export function App() {
   const [isDrawerOpen, setIsDrawerOpen] = useState(true);
 
   const [isRecording, setIsRecording] = useState(false);
+  const [isPaused, setIsPaused] = useState(false);
   const [recordingMeetingId, setRecordingMeetingId] = useState<string | null>(null);
   const [elapsedSecs, setElapsedSecs] = useState(0);
   const [micLevel, setMicLevel] = useState(0);
@@ -43,19 +53,34 @@ export function App() {
   const [transcriptionProgress, setTranscriptionProgress] = useState<string | null>(null);
   const [liveNotesStatusText, setLiveNotesStatusText] = useState<string | null>(null);
   const [liveNotesStreamText, setLiveNotesStreamText] = useState("");
-  const [isEnhancing, setIsEnhancing] = useState(false);
+
+  const [enhancingMeetingId, setEnhancingMeetingId] = useState<string | null>(null);
+  const [enhanceStreamId, setEnhanceStreamId] = useState<string | null>(null);
   const [enhanceStreamText, setEnhanceStreamText] = useState("");
-  const [isAskingAi, setIsAskingAi] = useState(false);
+
+  const [askingMeetingId, setAskingMeetingId] = useState<string | null>(null);
+  const [qaStreamId, setQaStreamId] = useState<string | null>(null);
   const [qaStreamingText, setQaStreamingText] = useState("");
+  const [qaError, setQaError] = useState<{
+    meetingId: string;
+    question: string;
+    message: string;
+  } | null>(null);
+
+  const [playbackTimeMs, setPlaybackTimeMs] = useState<number | null>(null);
+  const [isAudioPlaying, setIsAudioPlaying] = useState(false);
 
   const [showSettings, setShowSettings] = useState(false);
   const [showModels, setShowModels] = useState(false);
   const [detectedApp, setDetectedApp] = useState<string | null>(null);
-  const [toastError, setToastError] = useState<string | null>(null);
+  const [pendingDeleteMeeting, setPendingDeleteMeeting] = useState<MeetingSummary | null>(null);
+  const [toasts, setToasts] = useState<ToastItem[]>([]);
 
   const audioRef = useRef<HTMLAudioElement | null>(null);
   const activeStreamIdRef = useRef<{ enhance?: string; qa?: string }>({});
   const activeMeetingIdRef = useRef<string | null>(null);
+  const enhancingMeetingIdRef = useRef<string | null>(null);
+  const askingMeetingIdRef = useRef<string | null>(null);
   const isRecordingRef = useRef(false);
 
   useEffect(() => {
@@ -63,8 +88,30 @@ export function App() {
   }, [activeMeeting?.id]);
 
   useEffect(() => {
+    enhancingMeetingIdRef.current = enhancingMeetingId;
+  }, [enhancingMeetingId]);
+
+  useEffect(() => {
+    askingMeetingIdRef.current = askingMeetingId;
+  }, [askingMeetingId]);
+
+  useEffect(() => {
     isRecordingRef.current = isRecording;
   }, [isRecording]);
+
+  const dismissToast = useCallback((id: string) => {
+    setToasts((prev) => prev.filter((t) => t.id !== id));
+  }, []);
+
+  const pushToast = useCallback((kind: ToastItem["kind"], message: string) => {
+    const id = `toast-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`;
+    setToasts((prev) => [...prev.slice(-3), { id, kind, message }]);
+    if (kind !== "error") {
+      setTimeout(() => {
+        setToasts((prev) => prev.filter((t) => t.id !== id));
+      }, 4200);
+    }
+  }, []);
 
   // Apply theme attribute
   useEffect(() => {
@@ -76,31 +123,38 @@ export function App() {
     }
   }, [settings?.theme]);
 
-  const refreshMeetings = useCallback(async (q = searchQuery) => {
-    const list = await api.listMeetings(q);
-    setMeetings(list);
-    return list;
-  }, [searchQuery]);
+  const refreshMeetings = useCallback(
+    async (q = searchQuery) => {
+      const list = await api.listMeetings(q);
+      setMeetings(list);
+      return list;
+    },
+    [searchQuery]
+  );
 
   const selectMeeting = useCallback(async (id: string) => {
+    setPlaybackTimeMs(null);
+    setIsAudioPlaying(false);
     const detail = await api.getMeeting(id);
     setActiveMeeting(detail);
   }, []);
 
-  // Initial load
+  // Initial load + crash recovery banner
   useEffect(() => {
     (async () => {
       try {
-        const [s, tpls, list, recStatus] = await Promise.all([
+        const [s, tpls, list, recStatus, recovered] = await Promise.all([
           api.getSettings(),
           api.listTemplates(),
           api.listMeetings(),
           api.getRecordingStatus(),
+          api.takeRecoveredMeetings(),
         ]);
         setSettings(s);
         setTemplates(tpls);
         setMeetings(list);
         setIsRecording(recStatus.isRecording);
+        setIsPaused(recStatus.isPaused);
         setRecordingMeetingId(recStatus.meetingId);
         if (recStatus.meetingId) {
           const detail = await api.getMeeting(recStatus.meetingId);
@@ -109,11 +163,18 @@ export function App() {
           const detail = await api.getMeeting(list[0].id);
           setActiveMeeting(detail);
         }
+        if (recovered.length > 0) {
+          const summary =
+            recovered.length === 1
+              ? `Recovered interrupted meeting "${recovered[0]}".`
+              : `Recovered ${recovered.length} interrupted meetings after previous shutdown.`;
+          pushToast("info", summary);
+        }
       } catch (e) {
-        setToastError(String(e));
+        pushToast("error", String(e));
       }
     })();
-  }, []);
+  }, [pushToast]);
 
   // Search debounce
   useEffect(() => {
@@ -123,40 +184,72 @@ export function App() {
     return () => clearTimeout(t);
   }, [searchQuery]);
 
-  const handleStartRecording = useCallback(async (reuseActiveIfDraft = false) => {
-    setToastError(null);
-    setDetectedApp(null);
-    try {
-      const targetId =
-        reuseActiveIfDraft && activeMeeting && activeMeeting.status === "draft" && !activeMeeting.audioPath
-          ? activeMeeting.id
-          : undefined;
-      const detail = await api.startRecording(targetId);
-      setIsRecording(true);
-      setRecordingMeetingId(detail.id);
-      setElapsedSecs(0);
-      setActiveMeeting(detail);
-      setIsDrawerOpen(true);
-      await refreshMeetings();
-    } catch (e) {
-      setToastError(String(e));
-    }
-  }, [activeMeeting, refreshMeetings]);
+  const handleStartRecording = useCallback(
+    async (reuseActiveIfDraft = false) => {
+      setDetectedApp(null);
+      try {
+        const targetId =
+          reuseActiveIfDraft &&
+          activeMeeting &&
+          activeMeeting.status === "draft" &&
+          !activeMeeting.audioPath
+            ? activeMeeting.id
+            : undefined;
+        const detail = await api.startRecording(targetId);
+        setIsRecording(true);
+        setIsPaused(false);
+        setRecordingMeetingId(detail.id);
+        setElapsedSecs(0);
+        setPlaybackTimeMs(null);
+        setIsAudioPlaying(false);
+        setActiveMeeting(detail);
+        setIsDrawerOpen(true);
+        await refreshMeetings();
+      } catch (e) {
+        pushToast("error", String(e));
+      }
+    },
+    [activeMeeting, refreshMeetings, pushToast]
+  );
 
   const handleStopRecording = useCallback(async () => {
-    setToastError(null);
     try {
       const detail = await api.stopRecording(true);
       setIsRecording(false);
+      setIsPaused(false);
       setRecordingMeetingId(null);
       setMicLevel(0);
       setSystemLevel(0);
-      setActiveMeeting(detail);
+      setLiveNotesStatusText(null);
+      setLiveNotesStreamText("");
+      if (!activeMeetingIdRef.current || activeMeetingIdRef.current === detail.id) {
+        setActiveMeeting(detail);
+      }
       await refreshMeetings();
     } catch (e) {
-      setToastError(String(e));
+      pushToast("error", String(e));
     }
-  }, [refreshMeetings]);
+  }, [refreshMeetings, pushToast]);
+
+  const handlePauseRecording = useCallback(async () => {
+    try {
+      const status = await api.pauseRecording();
+      setIsPaused(status.isPaused);
+      setMicLevel(0);
+      setSystemLevel(0);
+    } catch (e) {
+      pushToast("error", String(e));
+    }
+  }, [pushToast]);
+
+  const handleResumeRecording = useCallback(async () => {
+    try {
+      const status = await api.resumeRecording();
+      setIsPaused(status.isPaused);
+    } catch (e) {
+      pushToast("error", String(e));
+    }
+  }, [pushToast]);
 
   // Subscribe to Tauri backend events
   useEffect(() => {
@@ -166,10 +259,11 @@ export function App() {
       setMicLevel(p.micLevel);
       setSystemLevel(p.systemLevel);
       setElapsedSecs(p.elapsedSecs);
+      setIsPaused(p.isPaused);
     }).then((u) => unlisteners.push(u));
 
     listenEvent<AudioCaptureWarningPayload>("audio-capture-warning", (p) => {
-      setToastError(p.message);
+      pushToast("error", p.message);
     }).then((u) => unlisteners.push(u));
 
     listenEvent<TranscriptSegment>("transcript-segment", (seg) => {
@@ -220,6 +314,9 @@ export function App() {
           minute: "2-digit",
         });
         setLiveNotesStatusText(`Updated ${timeStr}`);
+      } else if (p.status === "paused") {
+        setLiveNotesStreamText("");
+        setLiveNotesStatusText(p.message || "Paused (manual edits)");
       } else if (p.status === "error") {
         setLiveNotesStreamText("");
         setLiveNotesStatusText("Auto-notes paused");
@@ -242,7 +339,7 @@ export function App() {
         setTranscriptionProgress(null);
       } else if (p.stage === "error") {
         setTranscriptionProgress(null);
-        setToastError(p.message);
+        pushToast("error", p.message);
       } else {
         setTranscriptionProgress(p.message);
       }
@@ -257,13 +354,51 @@ export function App() {
       }
     }).then((u) => unlisteners.push(u));
 
+    listenEvent<AutoEnhanceStatusPayload>("auto-enhance-status", (p) => {
+      if (p.status === "started") {
+        activeStreamIdRef.current.enhance = p.streamId;
+        setEnhanceStreamId(p.streamId);
+        setEnhancingMeetingId(p.meetingId);
+        setEnhanceStreamText("");
+      } else if (activeStreamIdRef.current.enhance === p.streamId) {
+        activeStreamIdRef.current.enhance = undefined;
+        setEnhanceStreamId(null);
+        setEnhancingMeetingId(null);
+        setEnhanceStreamText("");
+        if (p.status === "error" && p.message) {
+          pushToast("info", `Auto-enhance skipped: ${p.message}`);
+        } else if (p.status === "cancelled") {
+          pushToast("info", "Auto-enhance stopped.");
+        }
+      }
+    }).then((u) => unlisteners.push(u));
+
+    listenEvent<MeetingUpdatedPayload>("meeting-updated", async (p) => {
+      await refreshMeetings();
+      if (p.meetingId === activeMeetingIdRef.current) {
+        const updated = await api.getMeeting(p.meetingId);
+        setActiveMeeting(updated);
+      }
+      if (p.reason === "auto-title" && p.title) {
+        pushToast("info", `Titled meeting "${p.title}"`);
+      }
+    }).then((u) => unlisteners.push(u));
+
     listenEvent<LlmStreamChunkPayload>("llm-stream-chunk", (chunk) => {
       if (chunk.streamId === activeStreamIdRef.current.enhance) {
-        if (!chunk.done) {
+        if (
+          !chunk.done &&
+          (!enhancingMeetingIdRef.current ||
+            enhancingMeetingIdRef.current === activeMeetingIdRef.current)
+        ) {
           setEnhanceStreamText((prev) => prev + chunk.delta);
         }
       } else if (chunk.streamId === activeStreamIdRef.current.qa) {
-        if (!chunk.done) {
+        if (
+          !chunk.done &&
+          (!askingMeetingIdRef.current ||
+            askingMeetingIdRef.current === activeMeetingIdRef.current)
+        ) {
           setQaStreamingText((prev) => prev + chunk.delta);
         }
       } else if (
@@ -293,21 +428,23 @@ export function App() {
     return () => {
       unlisteners.forEach((fn) => fn());
     };
-  }, [refreshMeetings, handleStartRecording, handleStopRecording]);
+  }, [refreshMeetings, handleStartRecording, handleStopRecording, pushToast]);
 
   const handleNewMeeting = async () => {
     try {
       const m = await api.createMeeting();
       await refreshMeetings();
+      setPlaybackTimeMs(null);
+      setIsAudioPlaying(false);
       setActiveMeeting(m);
     } catch (e) {
-      setToastError(String(e));
+      pushToast("error", String(e));
     }
   };
 
   const handleImportAudio = async () => {
     if (!isTauriEnv()) {
-      setToastError("Audio file import is available in the desktop app.");
+      pushToast("error", "Audio file import is available in the desktop app.");
       return;
     }
     try {
@@ -323,105 +460,139 @@ export function App() {
       if (typeof selected === "string") {
         const m = await api.importAudioFile(selected);
         await refreshMeetings();
+        setPlaybackTimeMs(null);
+        setIsAudioPlaying(false);
         setActiveMeeting(m);
         setIsDrawerOpen(true);
       }
     } catch (e) {
-      setToastError(String(e));
+      pushToast("error", String(e));
     }
   };
 
-  const handleDeleteMeeting = async (id: string) => {
+  const handleConfirmDeleteMeeting = async () => {
+    const target = pendingDeleteMeeting;
+    if (!target) return;
+    setPendingDeleteMeeting(null);
     try {
-      await api.deleteMeeting(id);
+      await api.deleteMeeting(target.id);
       const list = await refreshMeetings();
-      if (activeMeeting?.id === id) {
+      if (activeMeetingIdRef.current === target.id) {
+        setPlaybackTimeMs(null);
+        setIsAudioPlaying(false);
         if (list.length > 0) {
           await selectMeeting(list[0].id);
         } else {
           setActiveMeeting(null);
         }
       }
+      pushToast("info", `Deleted "${target.title}".`);
     } catch (e) {
-      setToastError(String(e));
+      pushToast("error", String(e));
     }
   };
 
-  const handleUpdateMeeting = async (patch: {
-    title?: string;
-    manualNotes?: string;
-    enhancedNotes?: string;
-    localOnly?: boolean;
-    language?: string;
-    summaryLanguage?: string;
-    templateId?: string;
-  }) => {
-    if (!activeMeeting) return;
-    try {
-      const updated = await api.updateMeeting({ id: activeMeeting.id, ...patch });
-      setActiveMeeting(updated);
-      await refreshMeetings();
-    } catch (e) {
-      setToastError(String(e));
-    }
-  };
+  const handleUpdateMeeting = useCallback(
+    async (meetingId: string, patch: MeetingPatch) => {
+      try {
+        const updated = await api.updateMeeting({ id: meetingId, ...patch });
+        if (activeMeetingIdRef.current === meetingId) {
+          setActiveMeeting(updated);
+        }
+        await refreshMeetings();
+      } catch (e) {
+        pushToast("error", String(e));
+      }
+    },
+    [refreshMeetings, pushToast]
+  );
 
   const handleRenameSpeaker = async (speakerKey: string, newName: string) => {
     if (!activeMeeting) return;
+    const targetId = activeMeeting.id;
     try {
-      const speakers = await api.renameSpeaker(activeMeeting.id, speakerKey, newName);
-      setActiveMeeting((prev) => (prev ? { ...prev, speakers } : prev));
+      const speakers = await api.renameSpeaker(targetId, speakerKey, newName);
+      if (activeMeetingIdRef.current === targetId) {
+        setActiveMeeting((prev) => (prev && prev.id === targetId ? { ...prev, speakers } : prev));
+      }
     } catch (e) {
-      setToastError(String(e));
+      pushToast("error", String(e));
     }
   };
 
   const handleRetranscribe = async () => {
     if (!activeMeeting) return;
-    setToastError(null);
+    const targetId = activeMeeting.id;
     try {
-      setActiveMeeting((prev) => (prev ? { ...prev, status: "transcribing" } : prev));
-      await api.retranscribeMeeting(activeMeeting.id);
+      setActiveMeeting((prev) =>
+        prev && prev.id === targetId ? { ...prev, status: "transcribing" } : prev
+      );
+      await api.retranscribeMeeting(targetId);
     } catch (e) {
-      setToastError(String(e));
-      const fresh = await api.getMeeting(activeMeeting.id);
-      setActiveMeeting(fresh);
+      pushToast("error", String(e));
+      if (activeMeetingIdRef.current === targetId) {
+        const fresh = await api.getMeeting(targetId);
+        setActiveMeeting(fresh);
+      }
     }
   };
 
   const handleEnhanceNotes = async (templateId: string) => {
     if (!activeMeeting) return;
-    setToastError(null);
+    const targetId = activeMeeting.id;
     const streamId = `enh-${Date.now()}`;
     activeStreamIdRef.current.enhance = streamId;
+    setEnhanceStreamId(streamId);
+    setEnhancingMeetingId(targetId);
     setEnhanceStreamText("");
-    setIsEnhancing(true);
     try {
-      const updated = await api.enhanceMeetingNotes(activeMeeting.id, templateId, streamId);
-      setActiveMeeting(updated);
+      const updated = await api.enhanceMeetingNotes(targetId, templateId, streamId);
+      if (activeMeetingIdRef.current === targetId) {
+        setActiveMeeting(updated);
+      }
       await refreshMeetings();
     } catch (e) {
-      setToastError(String(e));
+      const msg = String(e);
+      if (msg.toLowerCase().includes("cancelled")) {
+        pushToast("info", "Note generation stopped.");
+      } else {
+        pushToast("error", msg);
+      }
     } finally {
-      setIsEnhancing(false);
+      if (activeStreamIdRef.current.enhance === streamId) {
+        activeStreamIdRef.current.enhance = undefined;
+      }
+      setEnhanceStreamId((cur) => (cur === streamId ? null : cur));
+      setEnhancingMeetingId((cur) => (cur === targetId ? null : cur));
+      setEnhanceStreamText("");
     }
+  };
+
+  const handleCancelEnhance = () => {
+    const sid = enhanceStreamId || activeStreamIdRef.current.enhance;
+    if (!sid) return;
+    api.cancelLlmStream(sid).catch(() => {});
   };
 
   const handleAskAi = async (question: string) => {
     if (!activeMeeting) return;
-    setToastError(null);
+    const targetId = activeMeeting.id;
     const streamId = `qa-${Date.now()}`;
+    const tempUserId = `tmp-${Date.now()}`;
     activeStreamIdRef.current.qa = streamId;
+    setQaStreamId(streamId);
+    setAskingMeetingId(targetId);
     setQaStreamingText("");
-    setIsAskingAi(true);
+    setQaError((prev) => (prev?.meetingId === targetId ? null : prev));
+
     setActiveMeeting((prev) =>
-      prev
+      prev && prev.id === targetId
         ? {
             ...prev,
             qaMessages: [
               ...prev.qaMessages,
               {
-                id: `tmp-${Date.now()}`,
+                id: tempUserId,
                 meetingId: prev.id,
                 role: "user",
                 content: question,
@@ -433,27 +604,57 @@ export function App() {
     );
 
     try {
-      await api.askMeetingAi(activeMeeting.id, question, streamId);
-      const fresh = await api.getMeeting(activeMeeting.id);
-      setActiveMeeting(fresh);
+      await api.askMeetingAi(targetId, question, streamId);
+      const fresh = await api.getMeeting(targetId);
+      if (activeMeetingIdRef.current === targetId) {
+        setActiveMeeting(fresh);
+      }
     } catch (e) {
-      setToastError(String(e));
+      const msg = String(e);
+      setActiveMeeting((prev) =>
+        prev && prev.id === targetId
+          ? {
+              ...prev,
+              qaMessages: prev.qaMessages.filter((m) => m.id !== tempUserId),
+            }
+          : prev
+      );
+      if (msg.toLowerCase().includes("cancelled")) {
+        pushToast("info", "Ask AI response stopped.");
+      } else {
+        setQaError({ meetingId: targetId, question, message: msg });
+      }
     } finally {
-      setIsAskingAi(false);
+      if (activeStreamIdRef.current.qa === streamId) {
+        activeStreamIdRef.current.qa = undefined;
+      }
+      setQaStreamId((cur) => (cur === streamId ? null : cur));
+      setAskingMeetingId((cur) => (cur === targetId ? null : cur));
       setQaStreamingText("");
     }
   };
 
+  const handleCancelAskAi = () => {
+    const sid = qaStreamId || activeStreamIdRef.current.qa;
+    if (!sid) return;
+    api.cancelLlmStream(sid).catch(() => {});
+  };
+
   const handleClearQa = async () => {
     if (!activeMeeting) return;
-    await api.clearMeetingQa(activeMeeting.id);
-    setActiveMeeting((prev) => (prev ? { ...prev, qaMessages: [] } : prev));
+    const targetId = activeMeeting.id;
+    await api.clearMeetingQa(targetId);
+    setQaError((prev) => (prev?.meetingId === targetId ? null : prev));
+    if (activeMeetingIdRef.current === targetId) {
+      setActiveMeeting((prev) => (prev && prev.id === targetId ? { ...prev, qaMessages: [] } : prev));
+    }
   };
 
   const handleCopyMarkdown = async () => {
     if (!activeMeeting) return;
     const md = await api.exportMeetingMarkdown(activeMeeting.id);
     await navigator.clipboard.writeText(md);
+    pushToast("success", "Copied Markdown to clipboard.");
   };
 
   const handleExportMarkdown = async () => {
@@ -468,15 +669,23 @@ export function App() {
     });
     if (target) {
       await api.exportMeetingMarkdown(activeMeeting.id, target);
+      pushToast("success", "Exported meeting Markdown.");
     }
   };
 
   const handleSeekAudio = (seconds: number) => {
     if (audioRef.current) {
-      audioRef.current.currentTime = Math.max(0, seconds);
+      const target = Math.max(0, seconds);
+      audioRef.current.currentTime = target;
+      setPlaybackTimeMs(target * 1000);
       audioRef.current.play().catch(() => {});
     }
   };
+
+  const handlePlaybackUpdate = useCallback((currentTimeMs: number, playing: boolean) => {
+    setPlaybackTimeMs(currentTimeMs);
+    setIsAudioPlaying(playing);
+  }, []);
 
   const handleToggleLiveNotes = async () => {
     if (!settings) return;
@@ -491,6 +700,13 @@ export function App() {
     setSettings(updated);
   };
 
+  const isEnhancingActive =
+    enhancingMeetingId !== null && enhancingMeetingId === activeMeeting?.id;
+  const isAskingActive =
+    askingMeetingId !== null && askingMeetingId === activeMeeting?.id;
+  const activeQaError =
+    qaError && qaError.meetingId === activeMeeting?.id ? qaError : null;
+
   return (
     <div className="h-screen w-screen flex overflow-hidden relative">
       <Sidebar
@@ -502,7 +718,7 @@ export function App() {
         onSelectMeeting={selectMeeting}
         onNewMeeting={handleNewMeeting}
         onImportAudio={handleImportAudio}
-        onDeleteMeeting={handleDeleteMeeting}
+        onRequestDeleteMeeting={setPendingDeleteMeeting}
         onOpenModels={() => setShowModels(true)}
         onOpenSettings={() => setShowSettings(true)}
         strictLocalOnly={settings?.strictLocalOnly ?? false}
@@ -517,8 +733,9 @@ export function App() {
             onOpenDrawer={() => setIsDrawerOpen(true)}
             onUpdateMeeting={handleUpdateMeeting}
             onEnhanceNotes={handleEnhanceNotes}
-            isEnhancing={isEnhancing}
-            enhanceStreamText={enhanceStreamText}
+            onCancelEnhance={handleCancelEnhance}
+            isEnhancing={isEnhancingActive}
+            enhanceStreamText={isEnhancingActive ? enhanceStreamText : ""}
             liveNotesEnabled={settings?.liveNotesEnabled ?? true}
             liveNotesIntervalSecs={settings?.liveNotesIntervalSecs ?? 60}
             liveNotesStatusText={liveNotesStatusText}
@@ -527,6 +744,7 @@ export function App() {
             onCopyMarkdown={handleCopyMarkdown}
             onExportMarkdown={handleExportMarkdown}
             audioRef={audioRef}
+            onPlaybackUpdate={handlePlaybackUpdate}
           />
           <RightDrawer
             meeting={activeMeeting}
@@ -536,10 +754,20 @@ export function App() {
             onRetranscribe={handleRetranscribe}
             onSeekAudio={handleSeekAudio}
             onAskAi={handleAskAi}
+            onCancelAskAi={handleCancelAskAi}
             onClearQa={handleClearQa}
-            qaStreamingText={qaStreamingText}
-            isAskingAi={isAskingAi}
+            qaStreamingText={isAskingActive ? qaStreamingText : ""}
+            isAskingAi={isAskingActive}
+            qaError={activeQaError}
+            onRetryAskAi={() => {
+              if (activeQaError) {
+                void handleAskAi(activeQaError.question);
+              }
+            }}
+            onDismissQaError={() => setQaError(null)}
             transcriptionProgress={transcriptionProgress}
+            playbackTimeMs={playbackTimeMs}
+            isAudioPlaying={isAudioPlaying}
           />
         </>
       ) : (
@@ -596,6 +824,7 @@ export function App() {
 
       <RecordingBar
         isRecording={isRecording}
+        isPaused={isPaused}
         elapsedSecs={elapsedSecs}
         micLevel={micLevel}
         systemLevel={systemLevel}
@@ -603,6 +832,8 @@ export function App() {
         liveNotesBadge={liveNotesStatusText}
         onStartRecording={() => handleStartRecording(true)}
         onStopRecording={handleStopRecording}
+        onPauseRecording={handlePauseRecording}
+        onResumeRecording={handleResumeRecording}
       />
 
       {detectedApp && (
@@ -613,28 +844,68 @@ export function App() {
         />
       )}
 
-      {toastError && (
-        <div
-          className="fixed bottom-20 right-5 z-50 max-w-md px-4 py-3 rounded-xl border flex items-start gap-3 text-[13px]"
-          style={{
-            backgroundColor: "var(--bg-elevated)",
-            borderColor: "var(--recording)",
-            boxShadow: "var(--shadow-bar)",
-          }}
-        >
-          <span className="flex-1" style={{ color: "var(--recording)" }}>
-            {toastError}
-          </span>
-          <button
-            type="button"
-            onClick={() => setToastError(null)}
-            className="p-0.5 cursor-pointer"
-            style={{ color: "var(--ink-muted)" }}
-          >
-            <X className="w-4 h-4" />
-          </button>
+      {toasts.length > 0 && (
+        <div className="fixed bottom-20 right-5 z-50 flex flex-col gap-2 max-w-md">
+          {toasts.map((t) => {
+            const borderColor =
+              t.kind === "error"
+                ? "var(--recording)"
+                : t.kind === "success"
+                ? "var(--accent)"
+                : "var(--border-strong)";
+            const textColor =
+              t.kind === "error"
+                ? "var(--recording)"
+                : t.kind === "success"
+                ? "var(--accent)"
+                : "var(--ink-primary)";
+            return (
+              <div
+                key={t.id}
+                className="px-4 py-3 rounded-xl border flex items-start gap-2.5 text-[13px]"
+                style={{
+                  backgroundColor: "var(--bg-elevated)",
+                  borderColor,
+                  boxShadow: "var(--shadow-bar)",
+                }}
+              >
+                {t.kind === "success" && (
+                  <CheckCircle2 className="w-4 h-4 mt-0.5 shrink-0" style={{ color: "var(--accent)" }} />
+                )}
+                {t.kind === "info" && (
+                  <Info className="w-4 h-4 mt-0.5 shrink-0" style={{ color: "var(--ink-secondary)" }} />
+                )}
+                <span className="flex-1" style={{ color: textColor }}>
+                  {t.message}
+                </span>
+                <button
+                  type="button"
+                  onClick={() => dismissToast(t.id)}
+                  aria-label="Dismiss notification"
+                  className="p-0.5 cursor-pointer shrink-0"
+                  style={{ color: "var(--ink-muted)" }}
+                >
+                  <X className="w-4 h-4" />
+                </button>
+              </div>
+            );
+          })}
         </div>
       )}
+
+      <ConfirmDialog
+        isOpen={pendingDeleteMeeting !== null}
+        title="Delete meeting?"
+        description={
+          pendingDeleteMeeting
+            ? `Permanently delete "${pendingDeleteMeeting.title}", including its notes, transcript, and saved audio recording? This cannot be undone.`
+            : ""
+        }
+        confirmLabel="Delete meeting"
+        destructive={true}
+        onConfirm={handleConfirmDeleteMeeting}
+        onCancel={() => setPendingDeleteMeeting(null)}
+      />
 
       {settings && (
         <>

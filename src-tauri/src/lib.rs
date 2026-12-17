@@ -15,8 +15,12 @@ use crate::db::{
     AppSettings, Database, MeetingDetail, MeetingSummary, QaMessage, Speaker, Template,
 };
 use crate::error::{AppError, AppResult};
-use crate::export::{render_meeting_markdown, sync_to_obsidian};
-use crate::llm::client::{discover_models, stream_chat_completion};
+use crate::export::{
+    render_meeting_markdown, sync_to_obsidian, sync_to_obsidian_with_previous_title,
+};
+use crate::llm::client::{
+    discover_models, stream_chat_completion_cancelable, StreamRegistry,
+};
 use crate::llm::live_notes::spawn_live_notes_worker;
 use crate::llm::prompts::{build_enhance_messages, build_qa_messages};
 use crate::models::catalog::{detect_hardware, HardwareInfo, ModelStatus};
@@ -39,12 +43,15 @@ pub struct AppState {
     pub recording: Mutex<Option<RecordingHandle>>,
     pub is_recording: Arc<AtomicBool>,
     pub audio_server: AudioServerInfo,
+    pub active_streams: StreamRegistry,
+    pub recovered_meetings: Mutex<Vec<String>>,
 }
 
 #[derive(Debug, Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct RecordingStatus {
     pub is_recording: bool,
+    pub is_paused: bool,
     pub meeting_id: Option<String>,
 }
 
@@ -107,6 +114,7 @@ fn update_meeting(
     template_id: Option<String>,
     tags: Option<Vec<String>>,
 ) -> AppResult<MeetingDetail> {
+    let prev_title = state.db.get_meeting(&id).ok().map(|m| m.title);
     let detail = state.db.update_meeting_fields(
         &id,
         title,
@@ -121,7 +129,11 @@ fn update_meeting(
 
     if let Ok(settings) = state.db.get_settings() {
         if !settings.obsidian_vault_path.trim().is_empty() {
-            let _ = sync_to_obsidian(&detail, &settings.obsidian_vault_path);
+            let _ = sync_to_obsidian_with_previous_title(
+                &detail,
+                &settings.obsidian_vault_path,
+                prev_title.as_deref(),
+            );
         }
     }
 
@@ -130,6 +142,14 @@ fn update_meeting(
 
 #[tauri::command]
 fn delete_meeting(state: State<'_, AppState>, id: String) -> AppResult<()> {
+    {
+        let guard = state.recording.lock().unwrap();
+        if guard.as_ref().is_some_and(|h| h.meeting_id == id) {
+            return Err(AppError::InvalidState(
+                "Stop the active recording before deleting this meeting.".into(),
+            ));
+        }
+    }
     if let Some(audio_path) = state.db.delete_meeting(&id)? {
         let p = PathBuf::from(audio_path);
         if p.is_file() {
@@ -146,7 +166,15 @@ fn rename_speaker(
     speaker_key: String,
     new_name: String,
 ) -> AppResult<Vec<Speaker>> {
-    state.db.rename_speaker(&meeting_id, &speaker_key, &new_name)
+    let speakers = state.db.rename_speaker(&meeting_id, &speaker_key, &new_name)?;
+    if let Ok(settings) = state.db.get_settings() {
+        if !settings.obsidian_vault_path.trim().is_empty() {
+            if let Ok(detail) = state.db.get_meeting(&meeting_id) {
+                let _ = sync_to_obsidian(&detail, &settings.obsidian_vault_path);
+            }
+        }
+    }
+    Ok(speakers)
 }
 
 #[tauri::command]
@@ -180,8 +208,43 @@ fn get_recording_status(state: State<'_, AppState>) -> RecordingStatus {
     let guard = state.recording.lock().unwrap();
     RecordingStatus {
         is_recording: guard.is_some(),
+        is_paused: guard.as_ref().is_some_and(|h| h.is_paused()),
         meeting_id: guard.as_ref().map(|h| h.meeting_id.clone()),
     }
+}
+
+#[tauri::command]
+fn pause_recording(app: AppHandle, state: State<'_, AppState>) -> AppResult<RecordingStatus> {
+    let guard = state.recording.lock().unwrap();
+    let handle = guard
+        .as_ref()
+        .ok_or_else(|| AppError::InvalidState("No recording in progress".into()))?;
+    handle.set_paused(true);
+    if let Some(tray) = app.tray_by_id("main-tray") {
+        let _ = tray.set_tooltip(Some("Folio by Za-Labs — Recording paused"));
+    }
+    Ok(RecordingStatus {
+        is_recording: true,
+        is_paused: true,
+        meeting_id: Some(handle.meeting_id.clone()),
+    })
+}
+
+#[tauri::command]
+fn resume_recording(app: AppHandle, state: State<'_, AppState>) -> AppResult<RecordingStatus> {
+    let guard = state.recording.lock().unwrap();
+    let handle = guard
+        .as_ref()
+        .ok_or_else(|| AppError::InvalidState("No recording in progress".into()))?;
+    handle.set_paused(false);
+    if let Some(tray) = app.tray_by_id("main-tray") {
+        let _ = tray.set_tooltip(Some("Folio by Za-Labs — Recording in progress"));
+    }
+    Ok(RecordingStatus {
+        is_recording: true,
+        is_paused: false,
+        meeting_id: Some(handle.meeting_id.clone()),
+    })
 }
 
 #[tauri::command]
@@ -241,6 +304,7 @@ async fn start_recording(
         state.db.clone(),
         meeting.id.clone(),
         handle.stop_flag(),
+        handle.pause_flag(),
     );
 
     {
@@ -251,7 +315,7 @@ async fn start_recording(
     let _ = app.emit("recording-state-changed", true);
 
     if let Some(tray) = app.tray_by_id("main-tray") {
-        let _ = tray.set_tooltip(Some("Folio — Recording in progress"));
+        let _ = tray.set_tooltip(Some("Folio by Za-Labs — Recording in progress"));
     }
 
     state.db.get_meeting(&meeting.id)
@@ -273,7 +337,7 @@ async fn stop_recording(
     let _ = app.emit("recording-state-changed", false);
 
     if let Some(tray) = app.tray_by_id("main-tray") {
-        let _ = tray.set_tooltip(Some("Folio — Local Meeting Notes"));
+        let _ = tray.set_tooltip(Some("Folio by Za-Labs — Local Meeting Notes"));
     }
 
     let meeting_id = handle.meeting_id.clone();
@@ -292,9 +356,19 @@ async fn stop_recording(
         let app_clone = app.clone();
         let db_clone = state.db.clone();
         let data_dir = state.app_data_dir.clone();
+        let streams_clone = state.active_streams.clone();
         let mid = meeting_id.clone();
         tauri::async_runtime::spawn(async move {
-            if let Err(e) = run_post_meeting_transcription(&app_clone, &db_clone, &data_dir, &mid).await {
+            if let Err(e) = run_post_meeting_transcription(
+                &app_clone,
+                &db_clone,
+                &data_dir,
+                &mid,
+                Some(streams_clone),
+                true,
+            )
+            .await
+            {
                 let _ = db_clone.set_meeting_audio_and_status(&mid, None, None, "ready");
                 let _ = app_clone.emit(
                     "transcription-progress",
@@ -360,9 +434,19 @@ async fn import_audio_file(
     let app_clone = app.clone();
     let db_clone = state.db.clone();
     let data_dir = state.app_data_dir.clone();
+    let streams_clone = state.active_streams.clone();
     let mid = meeting.id.clone();
     tauri::async_runtime::spawn(async move {
-        if let Err(e) = run_post_meeting_transcription(&app_clone, &db_clone, &data_dir, &mid).await {
+        if let Err(e) = run_post_meeting_transcription(
+            &app_clone,
+            &db_clone,
+            &data_dir,
+            &mid,
+            Some(streams_clone),
+            true,
+        )
+        .await
+        {
             let _ = db_clone.set_meeting_audio_and_status(&mid, None, None, "ready");
             let _ = app_clone.emit(
                 "transcription-progress",
@@ -384,7 +468,15 @@ async fn retranscribe_meeting(
     state: State<'_, AppState>,
     meeting_id: String,
 ) -> AppResult<()> {
-    run_post_meeting_transcription(&app, &state.db, &state.app_data_dir, &meeting_id).await
+    run_post_meeting_transcription(
+        &app,
+        &state.db,
+        &state.app_data_dir,
+        &meeting_id,
+        None,
+        false,
+    )
+    .await
 }
 
 #[tauri::command]
@@ -416,8 +508,15 @@ async fn enhance_meeting_notes(
     let tpl_id = template_id.unwrap_or_else(|| meeting.template_id.clone());
     let template = state.db.get_template(&tpl_id)?;
 
+    let (cancel_tx, cancel_rx) = tokio::sync::oneshot::channel::<()>();
+    state
+        .active_streams
+        .lock()
+        .unwrap()
+        .insert(stream_id.clone(), cancel_tx);
+
     let messages = build_enhance_messages(&meeting, &template);
-    let generated = stream_chat_completion(
+    let result = stream_chat_completion_cancelable(
         &app,
         &stream_id,
         &meeting_id,
@@ -425,8 +524,12 @@ async fn enhance_meeting_notes(
         &settings.llm_model,
         messages,
         strict_local,
+        Some(cancel_rx),
     )
-    .await?;
+    .await;
+
+    state.active_streams.lock().unwrap().remove(&stream_id);
+    let generated = result?;
 
     let updated = state.db.update_meeting_fields(
         &meeting_id,
@@ -459,10 +562,17 @@ async fn ask_meeting_ai(
     let settings = state.db.get_settings()?;
     let strict_local = settings.strict_local_only || meeting.local_only;
 
-    state.db.add_qa_message(&meeting_id, "user", &question)?;
+    // Build messages before persisting so failed/cancelled runs never leave orphan user messages
     let messages = build_qa_messages(&meeting, &meeting.qa_messages, &question);
 
-    let reply = stream_chat_completion(
+    let (cancel_tx, cancel_rx) = tokio::sync::oneshot::channel::<()>();
+    state
+        .active_streams
+        .lock()
+        .unwrap()
+        .insert(stream_id.clone(), cancel_tx);
+
+    let result = stream_chat_completion_cancelable(
         &app,
         &stream_id,
         &meeting_id,
@@ -470,10 +580,32 @@ async fn ask_meeting_ai(
         &settings.llm_model,
         messages,
         strict_local,
+        Some(cancel_rx),
     )
-    .await?;
+    .await;
 
+    state.active_streams.lock().unwrap().remove(&stream_id);
+    let reply = result?;
+
+    state.db.add_qa_message(&meeting_id, "user", &question)?;
     state.db.add_qa_message(&meeting_id, "assistant", &reply)
+}
+
+#[tauri::command]
+fn cancel_llm_stream(state: State<'_, AppState>, stream_id: String) -> AppResult<bool> {
+    let tx = state.active_streams.lock().unwrap().remove(&stream_id);
+    if let Some(sender) = tx {
+        let _ = sender.send(());
+        Ok(true)
+    } else {
+        Ok(false)
+    }
+}
+
+#[tauri::command]
+fn take_recovered_meetings(state: State<'_, AppState>) -> Vec<String> {
+    let mut guard = state.recovered_meetings.lock().unwrap();
+    std::mem::take(&mut *guard)
 }
 
 #[tauri::command]
@@ -550,7 +682,7 @@ fn get_audio_url(state: State<'_, AppState>, meeting_id: String) -> AppResult<Op
 }
 
 fn setup_tray(app: &AppHandle) -> tauri::Result<()> {
-    let show_item = MenuItem::with_id(app, "show", "Open Folio", true, None::<&str>)?;
+    let show_item = MenuItem::with_id(app, "show", "Open Folio by Za-Labs", true, None::<&str>)?;
     let toggle_rec_item = MenuItem::with_id(
         app,
         "toggle-recording",
@@ -558,12 +690,12 @@ fn setup_tray(app: &AppHandle) -> tauri::Result<()> {
         true,
         None::<&str>,
     )?;
-    let quit_item = MenuItem::with_id(app, "quit", "Quit Folio", true, None::<&str>)?;
+    let quit_item = MenuItem::with_id(app, "quit", "Quit Folio by Za-Labs", true, None::<&str>)?;
     let menu = Menu::with_items(app, &[&show_item, &toggle_rec_item, &quit_item])?;
 
     let mut builder = TrayIconBuilder::with_id("main-tray")
         .menu(&menu)
-        .tooltip("Folio — Local Meeting Notes")
+        .tooltip("Folio by Za-Labs — Local Meeting Notes")
         .show_menu_on_left_click(false)
         .on_menu_event(|app, event| match event.id.as_ref() {
             "show" => {
@@ -580,6 +712,19 @@ fn setup_tray(app: &AppHandle) -> tauri::Result<()> {
                 let _ = app.emit("tray-toggle-recording", Uuid::new_v4().to_string());
             }
             "quit" => {
+                let state = app.state::<AppState>();
+                let maybe_handle = state.recording.lock().unwrap().take();
+                if let Some(handle) = maybe_handle {
+                    state.is_recording.store(false, Ordering::SeqCst);
+                    let mid = handle.meeting_id.clone();
+                    let (wav_path, duration_secs) = handle.stop();
+                    let _ = state.db.set_meeting_audio_and_status(
+                        &mid,
+                        Some(&wav_path.to_string_lossy()),
+                        Some(duration_secs),
+                        "ready",
+                    );
+                }
                 app.exit(0);
             }
             _ => {}
@@ -628,6 +773,7 @@ pub fn run() {
                 Database::open(&db_path)
                     .map_err(|e| std::io::Error::other(e.to_string()))?,
             );
+            let recovered_meetings = db.recover_interrupted_meetings().unwrap_or_default();
             let _ = db.apply_audio_retention();
 
             let is_recording = Arc::new(AtomicBool::new(false));
@@ -641,10 +787,23 @@ pub fn run() {
                 recording: Mutex::new(None),
                 is_recording,
                 audio_server,
+                active_streams: Arc::new(Mutex::new(HashMap::new())),
+                recovered_meetings: Mutex::new(recovered_meetings),
             });
 
             let _ = setup_tray(app.handle());
             Ok(())
+        })
+        .on_window_event(|window, event| {
+            if let tauri::WindowEvent::CloseRequested { api, .. } = event {
+                if window.label() == "main" {
+                    let state = window.state::<AppState>();
+                    if state.is_recording.load(Ordering::SeqCst) {
+                        api.prevent_close();
+                        let _ = window.hide();
+                    }
+                }
+            }
         })
         .invoke_handler(tauri::generate_handler![
             get_settings,
@@ -660,6 +819,8 @@ pub fn run() {
             delete_template,
             get_audio_devices,
             get_recording_status,
+            pause_recording,
+            resume_recording,
             start_recording,
             stop_recording,
             import_audio_file,
@@ -667,6 +828,8 @@ pub fn run() {
             discover_llm_models,
             enhance_meeting_notes,
             ask_meeting_ai,
+            cancel_llm_stream,
+            take_recovered_meetings,
             clear_meeting_qa,
             export_meeting_markdown,
             get_hardware_info,

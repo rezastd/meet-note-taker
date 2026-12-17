@@ -65,6 +65,8 @@ const mockSettings: AppSettings = {
   liveSttUseLocal: true,
   liveNotesEnabled: true,
   liveNotesIntervalSecs: 60,
+  autoEnhanceAfterTranscription: true,
+  autoTitleEnabled: true,
 };
 
 const mockMeeting: MeetingDetail = {
@@ -223,7 +225,17 @@ export const api = {
   getRecordingStatus: (): Promise<RecordingStatus> =>
     isTauriEnv()
       ? invoke("get_recording_status")
-      : Promise.resolve({ isRecording: false, meetingId: null }),
+      : Promise.resolve({ isRecording: false, isPaused: false, meetingId: null }),
+
+  pauseRecording: (): Promise<RecordingStatus> =>
+    isTauriEnv()
+      ? invoke("pause_recording")
+      : Promise.resolve({ isRecording: true, isPaused: true, meetingId: null }),
+
+  resumeRecording: (): Promise<RecordingStatus> =>
+    isTauriEnv()
+      ? invoke("resume_recording")
+      : Promise.resolve({ isRecording: true, isPaused: false, meetingId: null }),
 
   getAudioUrl: (meetingId: string): Promise<string | null> =>
     isTauriEnv() ? invoke("get_audio_url", { meetingId }) : Promise.resolve(null),
@@ -259,6 +271,12 @@ export const api = {
     streamId: string
   ): Promise<QaMessage> =>
     invoke("ask_meeting_ai", { meetingId, question, streamId }),
+
+  cancelLlmStream: (streamId: string): Promise<boolean> =>
+    isTauriEnv() ? invoke("cancel_llm_stream", { streamId }) : Promise.resolve(false),
+
+  takeRecoveredMeetings: (): Promise<string[]> =>
+    isTauriEnv() ? invoke("take_recovered_meetings") : Promise.resolve([]),
 
   clearMeetingQa: (meetingId: string): Promise<void> =>
     invoke("clear_meeting_qa", { meetingId }),

@@ -1,9 +1,15 @@
 use crate::audio::resample::{f32_to_i16, VadChunk};
 use crate::db::{Database, TranscriptSegment};
 use crate::error::{AppError, AppResult};
+use crate::export::{sync_to_obsidian, sync_to_obsidian_with_previous_title};
+use crate::llm::client::{complete_chat_once, stream_chat_completion_cancelable, StreamRegistry};
+use crate::llm::prompts::{
+    build_enhance_messages, build_title_messages, is_default_meeting_title, sanitize_generated_title,
+};
 use crate::models::manager::{
     resolve_best_live_whisper_model, resolve_whisper_cli, resolve_whisper_server,
 };
+use crate::security::enforce_network_policy;
 use crate::stt::align::{merge_channel_transcripts, DiarizedTurn, RawTranscriptPiece};
 use crate::stt::diarization::diarize_wav_local;
 use crate::stt::gemini::transcribe_wav_gemini;
@@ -38,6 +44,23 @@ pub struct LiveSttStatusPayload {
     pub meeting_id: String,
     pub status: String, // "active" | "warning" | "error"
     pub message: String,
+}
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct AutoEnhanceStatusPayload {
+    pub meeting_id: String,
+    pub stream_id: String,
+    pub status: String, // "started" | "completed" | "cancelled" | "error"
+    pub message: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct MeetingUpdatedPayload {
+    pub meeting_id: String,
+    pub reason: String,
+    pub title: Option<String>,
 }
 
 fn write_mono_chunk_wav(path: &Path, samples: &[f32]) -> AppResult<()> {
@@ -318,6 +341,8 @@ pub async fn run_post_meeting_transcription(
     db: &Arc<Database>,
     app_data_dir: &Path,
     meeting_id: &str,
+    active_streams: Option<StreamRegistry>,
+    allow_post_automation: bool,
 ) -> AppResult<()> {
     let meeting = db.get_meeting(meeting_id)?;
     let settings = db.get_settings()?;
@@ -553,5 +578,208 @@ pub async fn run_post_meeting_transcription(
 
     emit_prog("completed", "Transcription & diarization complete");
     let _ = app.emit("transcription-complete", meeting_id);
+
+    if !settings.obsidian_vault_path.trim().is_empty() {
+        if let Ok(fresh) = db.get_meeting(meeting_id) {
+            let _ = sync_to_obsidian(&fresh, &settings.obsidian_vault_path);
+        }
+    }
+
+    if allow_post_automation {
+        let app_c = app.clone();
+        let db_c = db.clone();
+        let streams_c = active_streams;
+        let mid_c = meeting_id.to_string();
+        tauri::async_runtime::spawn(async move {
+            run_post_meeting_automation(app_c, db_c, streams_c, mid_c).await;
+        });
+    }
+
     Ok(())
+}
+
+async fn run_post_meeting_automation(
+    app: AppHandle,
+    db: Arc<Database>,
+    active_streams: Option<StreamRegistry>,
+    meeting_id: String,
+) {
+    let Ok(meeting) = db.get_meeting(&meeting_id) else {
+        return;
+    };
+    let Ok(settings) = db.get_settings() else {
+        return;
+    };
+    if meeting.segments.is_empty() || settings.llm_model.trim().is_empty() {
+        return;
+    }
+
+    let strict_local = settings.strict_local_only || meeting.local_only;
+    if enforce_network_policy(&settings.llm_base_url, strict_local).is_err() {
+        return;
+    }
+
+    // 1. Auto-enhance notes
+    if settings.auto_enhance_after_transcription {
+        if let Ok(template) = db.get_template(&meeting.template_id) {
+            let stream_id = format!("auto-enh-{}", Uuid::new_v4());
+            let (tx, rx) = tokio::sync::oneshot::channel::<()>();
+            if let Some(ref reg) = active_streams {
+                reg.lock().unwrap().insert(stream_id.clone(), tx);
+            }
+
+            let _ = app.emit(
+                "auto-enhance-status",
+                AutoEnhanceStatusPayload {
+                    meeting_id: meeting_id.clone(),
+                    stream_id: stream_id.clone(),
+                    status: "started".into(),
+                    message: None,
+                },
+            );
+
+            let messages = build_enhance_messages(&meeting, &template);
+            let res = stream_chat_completion_cancelable(
+                &app,
+                &stream_id,
+                &meeting_id,
+                &settings.llm_base_url,
+                &settings.llm_model,
+                messages,
+                strict_local,
+                Some(rx),
+            )
+            .await;
+
+            if let Some(ref reg) = active_streams {
+                reg.lock().unwrap().remove(&stream_id);
+            }
+
+            match res {
+                Ok(generated) if !generated.trim().is_empty() => {
+                    if let Ok(updated) = db.update_meeting_fields(
+                        &meeting_id,
+                        None,
+                        None,
+                        Some(generated),
+                        None,
+                        None,
+                        None,
+                        None,
+                        None,
+                    ) {
+                        if !settings.obsidian_vault_path.trim().is_empty() {
+                            let _ = sync_to_obsidian(&updated, &settings.obsidian_vault_path);
+                        }
+                        let _ = app.emit(
+                            "auto-enhance-status",
+                            AutoEnhanceStatusPayload {
+                                meeting_id: meeting_id.clone(),
+                                stream_id: stream_id.clone(),
+                                status: "completed".into(),
+                                message: None,
+                            },
+                        );
+                        let _ = app.emit(
+                            "meeting-updated",
+                            MeetingUpdatedPayload {
+                                meeting_id: meeting_id.clone(),
+                                reason: "auto-enhance".into(),
+                                title: None,
+                            },
+                        );
+                    }
+                }
+                Ok(_) => {
+                    let _ = app.emit(
+                        "auto-enhance-status",
+                        AutoEnhanceStatusPayload {
+                            meeting_id: meeting_id.clone(),
+                            stream_id,
+                            status: "completed".into(),
+                            message: None,
+                        },
+                    );
+                }
+                Err(AppError::Cancelled) => {
+                    let _ = app.emit(
+                        "auto-enhance-status",
+                        AutoEnhanceStatusPayload {
+                            meeting_id: meeting_id.clone(),
+                            stream_id,
+                            status: "cancelled".into(),
+                            message: None,
+                        },
+                    );
+                }
+                Err(e) => {
+                    let _ = app.emit(
+                        "auto-enhance-status",
+                        AutoEnhanceStatusPayload {
+                            meeting_id: meeting_id.clone(),
+                            stream_id,
+                            status: "error".into(),
+                            message: Some(e.to_string()),
+                        },
+                    );
+                }
+            }
+        }
+    }
+
+    // 2. Auto-generate title if still using a default placeholder title
+    if settings.auto_title_enabled {
+        let Ok(latest) = db.get_meeting(&meeting_id) else {
+            return;
+        };
+        if !is_default_meeting_title(&latest.title) {
+            return;
+        }
+        let messages = build_title_messages(&latest);
+        if let Ok(raw_title) = complete_chat_once(
+            &settings.llm_base_url,
+            &settings.llm_model,
+            messages,
+            strict_local,
+        )
+        .await
+        {
+            if let Some(clean_title) = sanitize_generated_title(&raw_title) {
+                let Ok(rechecked) = db.get_meeting(&meeting_id) else {
+                    return;
+                };
+                if !is_default_meeting_title(&rechecked.title) {
+                    return;
+                }
+                let old_title = rechecked.title.clone();
+                if let Ok(updated) = db.update_meeting_fields(
+                    &meeting_id,
+                    Some(clean_title.clone()),
+                    None,
+                    None,
+                    None,
+                    None,
+                    None,
+                    None,
+                    None,
+                ) {
+                    if !settings.obsidian_vault_path.trim().is_empty() {
+                        let _ = sync_to_obsidian_with_previous_title(
+                            &updated,
+                            &settings.obsidian_vault_path,
+                            Some(&old_title),
+                        );
+                    }
+                    let _ = app.emit(
+                        "meeting-updated",
+                        MeetingUpdatedPayload {
+                            meeting_id: meeting_id.clone(),
+                            reason: "auto-title".into(),
+                            title: Some(clean_title),
+                        },
+                    );
+                }
+            }
+        }
+    }
 }

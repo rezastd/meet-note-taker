@@ -1,4 +1,4 @@
-import React, { useEffect, useState } from "react";
+import React, { useEffect, useRef, useState } from "react";
 import ReactMarkdown from "react-markdown";
 import remarkGfm from "remark-gfm";
 import {
@@ -10,27 +10,32 @@ import {
   Lock,
   PanelRightOpen,
   Sparkles,
+  Square,
   Unlock,
 } from "lucide-react";
 import type { MeetingDetail, Template } from "../types";
 import { api } from "../lib/tauri";
 import { AUDIO_LANGUAGES, SUMMARY_LANGUAGES } from "../lib/languages";
+import { AudioPlayerBar } from "./AudioPlayerBar";
+
+export interface MeetingPatch {
+  title?: string;
+  manualNotes?: string;
+  enhancedNotes?: string;
+  localOnly?: boolean;
+  language?: string;
+  summaryLanguage?: string;
+  templateId?: string;
+}
 
 interface MeetingWorkspaceProps {
   meeting: MeetingDetail;
   templates: Template[];
   isDrawerOpen: boolean;
   onOpenDrawer: () => void;
-  onUpdateMeeting: (patch: {
-    title?: string;
-    manualNotes?: string;
-    enhancedNotes?: string;
-    localOnly?: boolean;
-    language?: string;
-    summaryLanguage?: string;
-    templateId?: string;
-  }) => Promise<void>;
+  onUpdateMeeting: (meetingId: string, patch: MeetingPatch) => Promise<void>;
   onEnhanceNotes: (templateId: string) => Promise<void>;
+  onCancelEnhance: () => void;
   isEnhancing: boolean;
   enhanceStreamText: string;
   liveNotesEnabled: boolean;
@@ -41,6 +46,7 @@ interface MeetingWorkspaceProps {
   onCopyMarkdown: () => Promise<void>;
   onExportMarkdown: () => Promise<void>;
   audioRef: React.RefObject<HTMLAudioElement | null>;
+  onPlaybackUpdate: (currentTimeMs: number, isPlaying: boolean) => void;
 }
 
 function formatDurationHuman(secs: number): string {
@@ -58,6 +64,7 @@ export const MeetingWorkspace: React.FC<MeetingWorkspaceProps> = ({
   onOpenDrawer,
   onUpdateMeeting,
   onEnhanceNotes,
+  onCancelEnhance,
   isEnhancing,
   enhanceStreamText,
   liveNotesEnabled,
@@ -68,6 +75,7 @@ export const MeetingWorkspace: React.FC<MeetingWorkspaceProps> = ({
   onCopyMarkdown,
   onExportMarkdown,
   audioRef,
+  onPlaybackUpdate,
 }) => {
   const [title, setTitle] = useState(meeting.title);
   const [manualNotes, setManualNotes] = useState(meeting.manualNotes);
@@ -79,7 +87,59 @@ export const MeetingWorkspace: React.FC<MeetingWorkspaceProps> = ({
   const [copied, setCopied] = useState(false);
   const [audioSrc, setAudioSrc] = useState<string | null>(null);
 
+  const currentIdRef = useRef<string>(meeting.id);
+  const titleDraftRef = useRef<string>(meeting.title);
+  const manualDraftRef = useRef<string>(meeting.manualNotes);
+  const enhancedDraftRef = useRef<string>(meeting.enhancedNotes);
+  const editingEnhancedRef = useRef<boolean>(false);
+  const dirtyRef = useRef<{ title: boolean; manual: boolean; enhanced: boolean }>({
+    title: false,
+    manual: false,
+    enhanced: false,
+  });
+  const titleTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const manualTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const onUpdateRef = useRef(onUpdateMeeting);
+  onUpdateRef.current = onUpdateMeeting;
+
+  const flushDirtyForId = (targetId: string) => {
+    if (titleTimerRef.current) {
+      clearTimeout(titleTimerRef.current);
+      titleTimerRef.current = null;
+    }
+    if (manualTimerRef.current) {
+      clearTimeout(manualTimerRef.current);
+      manualTimerRef.current = null;
+    }
+    const patch: MeetingPatch = {};
+    if (dirtyRef.current.title && titleDraftRef.current.trim()) {
+      patch.title = titleDraftRef.current.trim();
+    }
+    if (dirtyRef.current.manual) {
+      patch.manualNotes = manualDraftRef.current;
+    }
+    if (dirtyRef.current.enhanced) {
+      patch.enhancedNotes = enhancedDraftRef.current;
+    }
+    dirtyRef.current = { title: false, manual: false, enhanced: false };
+    if (Object.keys(patch).length > 0) {
+      void onUpdateRef.current(targetId, patch);
+    }
+  };
+
+  // Switch meeting safely: flush any pending dirty drafts for the previous meeting first
   useEffect(() => {
+    const prevId = currentIdRef.current;
+    if (prevId && prevId !== meeting.id) {
+      flushDirtyForId(prevId);
+    }
+    currentIdRef.current = meeting.id;
+    titleDraftRef.current = meeting.title;
+    manualDraftRef.current = meeting.manualNotes;
+    enhancedDraftRef.current = meeting.enhancedNotes;
+    editingEnhancedRef.current = false;
+    dirtyRef.current = { title: false, manual: false, enhanced: false };
+
     setTitle(meeting.title);
     setManualNotes(meeting.manualNotes);
     setEnhancedNotes(meeting.enhancedNotes);
@@ -93,35 +153,40 @@ export const MeetingWorkspace: React.FC<MeetingWorkspaceProps> = ({
     );
   }, [meeting.id]);
 
-  // Keep enhanced notes synced when AI finishes
+  // Flush pending edits on unmount
   useEffect(() => {
-    setEnhancedNotes(meeting.enhancedNotes);
-    if (meeting.enhancedNotes.trim() && viewMode === "manual" && meeting.status !== "recording") {
-      setViewMode("enhanced");
+    return () => {
+      flushDirtyForId(currentIdRef.current);
+    };
+  }, []);
+
+  // Sync external updates (e.g. auto-title, auto-enhance, live notes) only when not dirty/editing
+  useEffect(() => {
+    if (!dirtyRef.current.title) {
+      setTitle(meeting.title);
+      titleDraftRef.current = meeting.title;
+    }
+  }, [meeting.title]);
+
+  useEffect(() => {
+    if (!dirtyRef.current.manual) {
+      setManualNotes(meeting.manualNotes);
+      manualDraftRef.current = meeting.manualNotes;
+    }
+  }, [meeting.manualNotes]);
+
+  useEffect(() => {
+    if (!editingEnhancedRef.current && !dirtyRef.current.enhanced) {
+      setEnhancedNotes(meeting.enhancedNotes);
+      enhancedDraftRef.current = meeting.enhancedNotes;
     }
   }, [meeting.enhancedNotes]);
-
-  // Debounced autosave for manual notes & title
-  useEffect(() => {
-    if (manualNotes === meeting.manualNotes) return;
-    const t = setTimeout(() => {
-      onUpdateMeeting({ manualNotes });
-    }, 500);
-    return () => clearTimeout(t);
-  }, [manualNotes]);
-
-  useEffect(() => {
-    if (title === meeting.title) return;
-    const t = setTimeout(() => {
-      if (title.trim()) onUpdateMeeting({ title: title.trim() });
-    }, 500);
-    return () => clearTimeout(t);
-  }, [title]);
 
   useEffect(() => {
     let cancelled = false;
     if (!meeting.audioPath || meeting.status === "recording") {
       setAudioSrc(null);
+      onPlaybackUpdate(0, false);
       return;
     }
     api
@@ -136,6 +201,42 @@ export const MeetingWorkspace: React.FC<MeetingWorkspaceProps> = ({
       cancelled = true;
     };
   }, [meeting.id, meeting.audioPath, meeting.status, meeting.durationSecs]);
+
+  const handleTitleChange = (val: string) => {
+    setTitle(val);
+    titleDraftRef.current = val;
+    dirtyRef.current.title = true;
+    if (titleTimerRef.current) clearTimeout(titleTimerRef.current);
+    const targetId = meeting.id;
+    titleTimerRef.current = setTimeout(() => {
+      titleTimerRef.current = null;
+      if (dirtyRef.current.title && val.trim()) {
+        dirtyRef.current.title = false;
+        void onUpdateRef.current(targetId, { title: val.trim() });
+      }
+    }, 500);
+  };
+
+  const handleManualNotesChange = (val: string) => {
+    setManualNotes(val);
+    manualDraftRef.current = val;
+    dirtyRef.current.manual = true;
+    if (manualTimerRef.current) clearTimeout(manualTimerRef.current);
+    const targetId = meeting.id;
+    manualTimerRef.current = setTimeout(() => {
+      manualTimerRef.current = null;
+      if (dirtyRef.current.manual) {
+        dirtyRef.current.manual = false;
+        void onUpdateRef.current(targetId, { manualNotes: val });
+      }
+    }, 500);
+  };
+
+  const handleEnhancedNotesChange = (val: string) => {
+    setEnhancedNotes(val);
+    enhancedDraftRef.current = val;
+    dirtyRef.current.enhanced = true;
+  };
 
   const renderedEnhanced = isEnhancing
     ? enhanceStreamText
@@ -189,7 +290,7 @@ export const MeetingWorkspace: React.FC<MeetingWorkspaceProps> = ({
 
           <button
             type="button"
-            onClick={() => onUpdateMeeting({ localOnly: !meeting.localOnly })}
+            onClick={() => onUpdateMeeting(meeting.id, { localOnly: !meeting.localOnly })}
             title={
               meeting.localOnly
                 ? "This meeting is locked to local models only"
@@ -231,7 +332,7 @@ export const MeetingWorkspace: React.FC<MeetingWorkspaceProps> = ({
         <div className="flex items-center gap-2 shrink-0">
           <select
             value={meeting.templateId}
-            onChange={(e) => onUpdateMeeting({ templateId: e.target.value })}
+            onChange={(e) => onUpdateMeeting(meeting.id, { templateId: e.target.value })}
             aria-label="Note template"
             className="px-2.5 py-1.5 rounded-lg border text-[13px] cursor-pointer outline-none"
             style={{
@@ -246,22 +347,37 @@ export const MeetingWorkspace: React.FC<MeetingWorkspaceProps> = ({
             ))}
           </select>
 
-          <button
-            type="button"
-            onClick={() => {
-              setViewMode("enhanced");
-              onEnhanceNotes(meeting.templateId);
-            }}
-            disabled={isEnhancing}
-            className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-[13px] font-medium cursor-pointer disabled:opacity-60 transition-opacity"
-            style={{
-              backgroundColor: "var(--accent)",
-              color: "var(--accent-ink)",
-            }}
-          >
-            <Sparkles className={`w-3.5 h-3.5 ${isEnhancing ? "animate-spin" : ""}`} />
-            {isEnhancing ? "Enhancing..." : "Enhance notes"}
-          </button>
+          {isEnhancing ? (
+            <button
+              type="button"
+              onClick={onCancelEnhance}
+              className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-[13px] font-medium cursor-pointer border transition-opacity hover:opacity-90"
+              style={{
+                backgroundColor: "var(--recording-subtle)",
+                borderColor: "var(--recording)",
+                color: "var(--recording)",
+              }}
+            >
+              <Square className="w-3 h-3 fill-current" />
+              Stop generating
+            </button>
+          ) : (
+            <button
+              type="button"
+              onClick={() => {
+                setViewMode("enhanced");
+                onEnhanceNotes(meeting.templateId);
+              }}
+              className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-[13px] font-medium cursor-pointer transition-opacity hover:opacity-90"
+              style={{
+                backgroundColor: "var(--accent)",
+                color: "var(--accent-ink)",
+              }}
+            >
+              <Sparkles className="w-3.5 h-3.5" />
+              Enhance notes
+            </button>
+          )}
 
           <button
             type="button"
@@ -316,7 +432,7 @@ export const MeetingWorkspace: React.FC<MeetingWorkspaceProps> = ({
           <input
             type="text"
             value={title}
-            onChange={(e) => setTitle(e.target.value)}
+            onChange={(e) => handleTitleChange(e.target.value)}
             placeholder="Untitled meeting"
             className="w-full bg-transparent border-none outline-none font-serif-display text-[32px] font-medium tracking-tight leading-tight mb-2"
             style={{ color: "var(--ink-primary)" }}
@@ -345,7 +461,7 @@ export const MeetingWorkspace: React.FC<MeetingWorkspaceProps> = ({
               <span className="sr-only">Transcript language</span>
               <select
                 value={meeting.language}
-                onChange={(e) => onUpdateMeeting({ language: e.target.value })}
+                onChange={(e) => onUpdateMeeting(meeting.id, { language: e.target.value })}
                 className="bg-transparent border-none outline-none cursor-pointer text-[13px]"
                 style={{ color: "var(--ink-secondary)" }}
                 title="Spoken language"
@@ -361,7 +477,9 @@ export const MeetingWorkspace: React.FC<MeetingWorkspaceProps> = ({
             <label className="inline-flex items-center gap-1.5">
               <select
                 value={meeting.summaryLanguage}
-                onChange={(e) => onUpdateMeeting({ summaryLanguage: e.target.value })}
+                onChange={(e) =>
+                  onUpdateMeeting(meeting.id, { summaryLanguage: e.target.value })
+                }
                 className="bg-transparent border-none outline-none cursor-pointer text-[13px]"
                 style={{ color: "var(--ink-secondary)" }}
                 title="Summary output language"
@@ -377,22 +495,12 @@ export const MeetingWorkspace: React.FC<MeetingWorkspaceProps> = ({
 
           {/* Audio Playback Bar */}
           {audioSrc && (
-            <div
-              className="mb-6 px-3.5 py-2 rounded-xl border flex items-center gap-3"
-              style={{
-                backgroundColor: "var(--bg-sidebar)",
-                borderColor: "var(--border-hairline)",
-              }}
-            >
-              <audio
-                key={audioSrc}
-                ref={audioRef}
-                controls
-                preload="metadata"
-                src={audioSrc}
-                className="w-full h-8"
-              />
-            </div>
+            <AudioPlayerBar
+              audioRef={audioRef}
+              audioSrc={audioSrc}
+              fallbackDurationSecs={meeting.durationSecs}
+              onPlaybackUpdate={onPlaybackUpdate}
+            />
           )}
 
           {/* Note Content Views */}
@@ -400,7 +508,7 @@ export const MeetingWorkspace: React.FC<MeetingWorkspaceProps> = ({
             <div>
               <textarea
                 value={manualNotes}
-                onChange={(e) => setManualNotes(e.target.value)}
+                onChange={(e) => handleManualNotesChange(e.target.value)}
                 placeholder="Jot down rough thoughts, names, or key bullets during the meeting...&#10;&#10;When the call wraps up, click Enhance notes to weave your notes together with the diarized transcript."
                 rows={18}
                 className="w-full bg-transparent border-none outline-none resize-none text-[15.5px] leading-[1.75]"
@@ -454,29 +562,35 @@ export const MeetingWorkspace: React.FC<MeetingWorkspaceProps> = ({
                 </div>
               ) : (
                 <div>
-                  <div className="flex justify-end mb-2">
-                    <button
-                      type="button"
-                      onClick={() => {
-                        if (editingEnhanced) {
-                          onUpdateMeeting({ enhancedNotes });
-                        }
-                        setEditingEnhanced(!editingEnhanced);
-                      }}
-                      className="inline-flex items-center gap-1.5 text-[12.5px] px-2.5 py-1 rounded-md border cursor-pointer"
-                      style={{
-                        borderColor: "var(--border-hairline)",
-                        color: "var(--ink-secondary)",
-                      }}
-                    >
-                      <Edit3 className="w-3.5 h-3.5" />
-                      {editingEnhanced ? "Done editing" : "Edit Markdown"}
-                    </button>
-                  </div>
-                  {editingEnhanced ? (
+                  {!isEnhancing && (
+                    <div className="flex justify-end mb-2">
+                      <button
+                        type="button"
+                        onClick={() => {
+                          if (editingEnhanced) {
+                            editingEnhancedRef.current = false;
+                            dirtyRef.current.enhanced = false;
+                            void onUpdateMeeting(meeting.id, { enhancedNotes });
+                          } else {
+                            editingEnhancedRef.current = true;
+                          }
+                          setEditingEnhanced(!editingEnhanced);
+                        }}
+                        className="inline-flex items-center gap-1.5 text-[12.5px] px-2.5 py-1 rounded-md border cursor-pointer"
+                        style={{
+                          borderColor: "var(--border-hairline)",
+                          color: "var(--ink-secondary)",
+                        }}
+                      >
+                        <Edit3 className="w-3.5 h-3.5" />
+                        {editingEnhanced ? "Done editing" : "Edit Markdown"}
+                      </button>
+                    </div>
+                  )}
+                  {editingEnhanced && !isEnhancing ? (
                     <textarea
                       value={enhancedNotes}
-                      onChange={(e) => setEnhancedNotes(e.target.value)}
+                      onChange={(e) => handleEnhancedNotesChange(e.target.value)}
                       rows={20}
                       className="w-full p-4 rounded-xl border outline-none text-[14.5px] leading-relaxed font-mono-time"
                       style={{
@@ -510,7 +624,7 @@ export const MeetingWorkspace: React.FC<MeetingWorkspaceProps> = ({
                 </div>
                 <textarea
                   value={manualNotes}
-                  onChange={(e) => setManualNotes(e.target.value)}
+                  onChange={(e) => handleManualNotesChange(e.target.value)}
                   placeholder="Jot down rough thoughts..."
                   rows={20}
                   className="w-full bg-transparent border-none outline-none resize-none text-[14.5px] leading-relaxed"

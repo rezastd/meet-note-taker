@@ -38,6 +38,9 @@ pub enum AppError {
 
     #[error("Invalid state: {0}")]
     InvalidState(String),
+
+    #[error("Generation cancelled")]
+    Cancelled,
 }
 
 impl Serialize for AppError {

@@ -94,6 +94,8 @@ export interface AppSettings {
   liveSttUseLocal: boolean;
   liveNotesEnabled: boolean;
   liveNotesIntervalSecs: number;
+  autoEnhanceAfterTranscription: boolean;
+  autoTitleEnabled: boolean;
 }
 
 export interface AudioDeviceInfo {
@@ -105,6 +107,7 @@ export interface AudioDeviceInfo {
 
 export interface RecordingStatus {
   isRecording: boolean;
+  isPaused: boolean;
   meetingId: string | null;
 }
 
@@ -113,6 +116,7 @@ export interface AudioLevelPayload {
   micLevel: number;
   systemLevel: number;
   elapsedSecs: number;
+  isPaused: boolean;
 }
 
 export interface AudioCaptureWarningPayload {
@@ -192,4 +196,17 @@ export interface LiveNotesUpdatedPayload {
   meetingId: string;
   enhancedNotes: string;
   updatedAt: string;
+}
+
+export interface AutoEnhanceStatusPayload {
+  meetingId: string;
+  streamId: string;
+  status: "started" | "completed" | "cancelled" | "error" | string;
+  message: string | null;
+}
+
+export interface MeetingUpdatedPayload {
+  meetingId: string;
+  reason: "auto-enhance" | "auto-title" | string;
+  title?: string | null;
 }

@@ -99,6 +99,8 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
         live_stt_use_local: String(form.liveSttUseLocal),
         live_notes_enabled: String(form.liveNotesEnabled),
         live_notes_interval_secs: String(form.liveNotesIntervalSecs),
+        auto_enhance_after_transcription: String(form.autoEnhanceAfterTranscription),
+        auto_title_enabled: String(form.autoTitleEnabled),
       };
       if (sttApiKey.trim()) patch.stt_api_key = sttApiKey.trim();
       if (llmApiKey.trim()) patch.llm_api_key = llmApiKey.trim();
@@ -581,6 +583,32 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                       <option value={120}>Every 2 minutes</option>
                       <option value={180}>Every 3 minutes</option>
                     </select>
+                  </label>
+                </div>
+
+                <div className="pt-1 space-y-2">
+                  <label className="flex items-center gap-2 text-[13px] cursor-pointer">
+                    <input
+                      type="checkbox"
+                      checked={form.autoEnhanceAfterTranscription}
+                      onChange={(e) =>
+                        setForm((f) => ({
+                          ...f,
+                          autoEnhanceAfterTranscription: e.target.checked,
+                        }))
+                      }
+                    />
+                    Auto-enhance notes after transcription finishes
+                  </label>
+                  <label className="flex items-center gap-2 text-[13px] cursor-pointer">
+                    <input
+                      type="checkbox"
+                      checked={form.autoTitleEnabled}
+                      onChange={(e) =>
+                        setForm((f) => ({ ...f, autoTitleEnabled: e.target.checked }))
+                      }
+                    />
+                    Auto-generate title for untitled meetings
                   </label>
                 </div>
               </section>

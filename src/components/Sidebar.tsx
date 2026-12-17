@@ -19,7 +19,7 @@ interface SidebarProps {
   onSelectMeeting: (id: string) => void;
   onNewMeeting: () => void;
   onImportAudio: () => void;
-  onDeleteMeeting: (id: string) => void;
+  onRequestDeleteMeeting: (meeting: MeetingSummary) => void;
   onOpenModels: () => void;
   onOpenSettings: () => void;
   strictLocalOnly: boolean;
@@ -65,7 +65,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
   onSelectMeeting,
   onNewMeeting,
   onImportAudio,
-  onDeleteMeeting,
+  onRequestDeleteMeeting,
   onOpenModels,
   onOpenSettings,
   strictLocalOnly,
@@ -87,9 +87,17 @@ export const Sidebar: React.FC<SidebarProps> = ({
             className="w-2.5 h-2.5 rounded-full inline-block"
             style={{ backgroundColor: "var(--accent)" }}
           />
-          <span className="font-serif-display text-[19px] font-medium tracking-tight">
-            Folio
-          </span>
+          <div className="flex flex-col leading-none">
+            <span className="font-serif-display text-[19px] font-medium tracking-tight">
+              Folio
+            </span>
+            <span
+              className="text-[10px] tracking-wide mt-0.5"
+              style={{ color: "var(--ink-secondary)" }}
+            >
+              by Za-Labs
+            </span>
+          </div>
           {strictLocalOnly && (
             <span
               title="Strict Local-Only Mode active"
@@ -224,18 +232,20 @@ export const Sidebar: React.FC<SidebarProps> = ({
                           >
                             {formatShortTime(m.createdAt, group.label === "Earlier")}
                           </span>
-                          <button
-                            type="button"
-                            aria-label="Delete meeting"
-                            onClick={(e) => {
-                              e.stopPropagation();
-                              onDeleteMeeting(m.id);
-                            }}
-                            className="opacity-0 group-hover:opacity-100 p-0.5 rounded transition-opacity cursor-pointer"
-                            style={{ color: "var(--ink-muted)" }}
-                          >
-                            <Trash2 className="w-3.5 h-3.5" />
-                          </button>
+                          {!isLive && (
+                            <button
+                              type="button"
+                              aria-label="Delete meeting"
+                              onClick={(e) => {
+                                e.stopPropagation();
+                                onRequestDeleteMeeting(m);
+                              }}
+                              className="opacity-0 group-hover:opacity-100 p-0.5 rounded transition-opacity cursor-pointer"
+                              style={{ color: "var(--ink-muted)" }}
+                            >
+                              <Trash2 className="w-3.5 h-3.5" />
+                            </button>
+                          )}
                         </div>
                       </div>
                       {m.preview && (
