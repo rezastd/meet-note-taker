@@ -3,6 +3,7 @@ import {
   Cpu,
   FileAudio,
   Lock,
+  PanelLeftClose,
   Plus,
   Search,
   Settings,
@@ -15,6 +16,8 @@ interface SidebarProps {
   activeMeetingId: string | null;
   recordingMeetingId: string | null;
   searchQuery: string;
+  isOpen: boolean;
+  onClose: () => void;
   onSearchChange: (q: string) => void;
   onSelectMeeting: (id: string) => void;
   onNewMeeting: () => void;
@@ -61,6 +64,8 @@ export const Sidebar: React.FC<SidebarProps> = ({
   activeMeetingId,
   recordingMeetingId,
   searchQuery,
+  isOpen,
+  onClose,
   onSearchChange,
   onSelectMeeting,
   onNewMeeting,
@@ -70,29 +75,31 @@ export const Sidebar: React.FC<SidebarProps> = ({
   onOpenSettings,
   strictLocalOnly,
 }) => {
+  if (!isOpen) return null;
+
   const groups = groupMeetings(meetings);
 
   return (
     <aside
-      className="w-[268px] shrink-0 h-full flex flex-col border-r select-none"
+      className="w-[220px] lg:w-[236px] xl:w-[248px] 2xl:w-[268px] shrink-0 h-full flex flex-col border-r select-none max-md:fixed max-md:inset-y-0 max-md:left-0 max-md:z-40 max-md:shadow-2xl max-md:max-w-[85vw]"
       style={{
         backgroundColor: "var(--bg-sidebar)",
         borderColor: "var(--border-hairline)",
       }}
     >
       {/* Top brand & actions */}
-      <div className="px-4 pt-4 pb-3 flex items-center justify-between">
-        <div className="flex items-center gap-2.5">
+      <div className="px-3 xl:px-4 pt-4 pb-3 flex items-center justify-between gap-1.5">
+        <div className="flex items-center gap-2 min-w-0">
           <span
-            className="w-2.5 h-2.5 rounded-full inline-block"
+            className="w-2.5 h-2.5 rounded-full inline-block shrink-0"
             style={{ backgroundColor: "var(--accent)" }}
           />
-          <div className="flex flex-col leading-none">
+          <div className="flex flex-col leading-none min-w-0">
             <span className="font-serif-display text-[19px] font-medium tracking-tight">
               Folio
             </span>
             <span
-              className="text-[10px] tracking-wide mt-0.5"
+              className="text-[10px] tracking-wide mt-0.5 truncate"
               style={{ color: "var(--ink-secondary)" }}
             >
               by Za-Labs
@@ -101,18 +108,18 @@ export const Sidebar: React.FC<SidebarProps> = ({
           {strictLocalOnly && (
             <span
               title="Strict Local-Only Mode active"
-              className="inline-flex items-center gap-1 text-[11px] px-1.5 py-0.5 rounded-full"
+              className="inline-flex items-center gap-1 text-[11px] px-1.5 py-0.5 rounded-full shrink-0 whitespace-nowrap"
               style={{
                 backgroundColor: "var(--accent-subtle)",
                 color: "var(--accent)",
               }}
             >
               <Lock className="w-2.5 h-2.5" />
-              Local
+              <span className="hidden xl:inline">Local</span>
             </span>
           )}
         </div>
-        <div className="flex items-center gap-1">
+        <div className="flex items-center gap-0.5 shrink-0">
           <button
             type="button"
             onClick={onImportAudio}
@@ -135,6 +142,18 @@ export const Sidebar: React.FC<SidebarProps> = ({
           >
             <Plus className="w-4 h-4" />
           </button>
+          <button
+            type="button"
+            onClick={onClose}
+            title="Collapse sidebar"
+            aria-label="Collapse sidebar"
+            className="p-1.5 rounded-md transition-colors cursor-pointer"
+            style={{ color: "var(--ink-secondary)" }}
+            onMouseEnter={(e) => (e.currentTarget.style.backgroundColor = "var(--bg-hover)")}
+            onMouseLeave={(e) => (e.currentTarget.style.backgroundColor = "transparent")}
+          >
+            <PanelLeftClose className="w-4 h-4" />
+          </button>
         </div>
       </div>
 
@@ -153,7 +172,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
             value={searchQuery}
             onChange={(e) => onSearchChange(e.target.value)}
             placeholder="Search notes & transcripts..."
-            className="w-full bg-transparent text-[13px] border-none outline-none placeholder:opacity-60"
+            className="w-full min-w-0 bg-transparent text-[13px] border-none outline-none placeholder:opacity-60"
           />
         </div>
       </div>
@@ -273,23 +292,23 @@ export const Sidebar: React.FC<SidebarProps> = ({
         <button
           type="button"
           onClick={onOpenModels}
-          className="flex-1 flex items-center justify-center gap-1.5 px-2.5 py-1.5 rounded-lg text-[13px] transition-colors cursor-pointer"
+          className="flex-1 flex items-center justify-center gap-1.5 px-2 py-1.5 rounded-lg text-[13px] whitespace-nowrap transition-colors cursor-pointer"
           style={{ color: "var(--ink-secondary)" }}
           onMouseEnter={(e) => (e.currentTarget.style.backgroundColor = "var(--bg-hover)")}
           onMouseLeave={(e) => (e.currentTarget.style.backgroundColor = "transparent")}
         >
-          <Cpu className="w-3.5 h-3.5" />
+          <Cpu className="w-3.5 h-3.5 shrink-0" />
           Models
         </button>
         <button
           type="button"
           onClick={onOpenSettings}
-          className="flex-1 flex items-center justify-center gap-1.5 px-2.5 py-1.5 rounded-lg text-[13px] transition-colors cursor-pointer"
+          className="flex-1 flex items-center justify-center gap-1.5 px-2 py-1.5 rounded-lg text-[13px] whitespace-nowrap transition-colors cursor-pointer"
           style={{ color: "var(--ink-secondary)" }}
           onMouseEnter={(e) => (e.currentTarget.style.backgroundColor = "var(--bg-hover)")}
           onMouseLeave={(e) => (e.currentTarget.style.backgroundColor = "transparent")}
         >
-          <Settings className="w-3.5 h-3.5" />
+          <Settings className="w-3.5 h-3.5 shrink-0" />
           Settings
         </button>
       </div>

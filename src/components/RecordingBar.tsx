@@ -59,9 +59,9 @@ export const RecordingBar: React.FC<RecordingBarProps> = ({
   onResumeRecording,
 }) => {
   return (
-    <div className="pointer-events-none fixed bottom-5 left-1/2 -translate-x-1/2 z-30 flex justify-center">
+    <div className="pointer-events-none fixed inset-x-4 bottom-4 z-30 flex justify-center">
       <div
-        className="pointer-events-auto flex items-center gap-3.5 px-4 py-2 rounded-full border backdrop-blur-md transition-all"
+        className="pointer-events-auto max-w-full min-w-0 flex items-center gap-2.5 sm:gap-3.5 px-3 sm:px-4 py-2 rounded-full border backdrop-blur-md transition-all"
         style={{
           backgroundColor: "var(--bg-elevated)",
           borderColor: isRecording
@@ -77,20 +77,20 @@ export const RecordingBar: React.FC<RecordingBarProps> = ({
             <button
               type="button"
               onClick={onStopRecording}
-              className="flex items-center gap-2 px-3.5 py-1.5 rounded-full text-[13px] font-medium cursor-pointer transition-opacity hover:opacity-90"
+              className="flex items-center gap-2 px-3.5 py-1.5 rounded-full text-[13px] font-medium whitespace-nowrap shrink-0 cursor-pointer transition-opacity hover:opacity-90"
               style={{
                 backgroundColor: "var(--recording)",
                 color: "#FFFFFF",
               }}
             >
-              <Square className="w-3.5 h-3.5 fill-current" />
+              <Square className="w-3.5 h-3.5 fill-current shrink-0" />
               Stop
             </button>
 
             <button
               type="button"
               onClick={isPaused ? onResumeRecording : onPauseRecording}
-              className="flex items-center gap-1.5 px-3 py-1.5 rounded-full border text-[13px] font-medium cursor-pointer transition-colors"
+              className="flex items-center gap-1.5 px-3 py-1.5 rounded-full border text-[13px] font-medium whitespace-nowrap shrink-0 cursor-pointer transition-colors"
               style={{
                 backgroundColor: isPaused ? "var(--accent-subtle)" : "var(--bg-surface)",
                 borderColor: isPaused ? "var(--accent)" : "var(--border-strong)",
@@ -99,18 +99,18 @@ export const RecordingBar: React.FC<RecordingBarProps> = ({
             >
               {isPaused ? (
                 <>
-                  <Play className="w-3.5 h-3.5 fill-current" />
+                  <Play className="w-3.5 h-3.5 fill-current shrink-0" />
                   Resume
                 </>
               ) : (
                 <>
-                  <Pause className="w-3.5 h-3.5" />
+                  <Pause className="w-3.5 h-3.5 shrink-0" />
                   Pause
                 </>
               )}
             </button>
 
-            <div className="flex items-center gap-2">
+            <div className="flex items-center gap-2 whitespace-nowrap shrink-0">
               <span
                 className={`w-2 h-2 rounded-full ${isPaused ? "" : "animate-pulse"}`}
                 style={{ backgroundColor: isPaused ? "var(--warning)" : "var(--recording)" }}
@@ -132,26 +132,26 @@ export const RecordingBar: React.FC<RecordingBarProps> = ({
             </div>
 
             <div
-              className="h-4 w-px"
+              className="h-4 w-px shrink-0"
               style={{ backgroundColor: "var(--border-hairline)" }}
             />
 
-            <div className="flex items-center gap-3 text-[12px]" style={{ color: "var(--ink-secondary)" }}>
-              <div className="flex items-center gap-1.5" title="Microphone input">
+            <div className="flex items-center gap-3 text-[12px] min-w-0" style={{ color: "var(--ink-secondary)" }}>
+              <div className="flex items-center gap-1.5 shrink-0" title="Microphone input">
                 <Mic className="w-3.5 h-3.5" />
                 <LevelBars level={micLevel} active={!isPaused} />
               </div>
-              <div className="flex items-center gap-1.5" title="System audio loopback">
+              <div className="flex items-center gap-1.5 shrink-0" title="System audio loopback">
                 <Volume2 className="w-3.5 h-3.5" />
                 <LevelBars level={systemLevel} active={!isPaused} />
               </div>
               <span
-                className="inline-flex items-center gap-1 pl-1 text-[11.5px]"
+                className="inline-flex items-center gap-1 pl-1 text-[11.5px] max-w-[140px] min-w-0"
                 title="System sleep prevented while recording"
                 style={{ color: "var(--ink-muted)" }}
               >
-                <Moon className="w-3 h-3" />
-                {liveNotesBadge ? liveNotesBadge : "Awake"}
+                <Moon className="w-3 h-3 shrink-0" />
+                <span className="truncate">{liveNotesBadge ? liveNotesBadge : "Awake"}</span>
               </span>
             </div>
           </>
@@ -160,16 +160,19 @@ export const RecordingBar: React.FC<RecordingBarProps> = ({
             <button
               type="button"
               onClick={onStartRecording}
-              className="flex items-center gap-2 px-4 py-1.5 rounded-full text-[13px] font-medium cursor-pointer transition-colors"
+              className="flex items-center gap-2 px-4 py-1.5 rounded-full text-[13px] font-medium whitespace-nowrap shrink-0 cursor-pointer transition-colors"
               style={{
                 backgroundColor: "var(--accent)",
                 color: "var(--accent-ink)",
               }}
             >
-              <Mic className="w-3.5 h-3.5" />
+              <Mic className="w-3.5 h-3.5 shrink-0" />
               Start recording
             </button>
-            <span className="text-[12.5px] pr-1" style={{ color: "var(--ink-secondary)" }}>
+            <span
+              className="hidden sm:inline text-[12.5px] pr-1 truncate max-w-[240px] lg:max-w-[340px]"
+              style={{ color: "var(--ink-secondary)" }}
+            >
               {transcriptionMessage ? transcriptionMessage : "Captures mic + system audio locally"}
             </span>
           </>

@@ -78,7 +78,7 @@ export const OnboardingWizard: React.FC<OnboardingWizardProps> = ({
   return (
     <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/50 backdrop-blur-[2px]">
       <div
-        className="w-full max-w-xl rounded-2xl border p-7 space-y-6"
+        className="w-full max-w-xl max-h-[90dvh] overflow-y-auto rounded-2xl border p-7 space-y-6"
         style={{
           backgroundColor: "var(--bg-canvas)",
           borderColor: "var(--border-hairline)",

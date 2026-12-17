@@ -112,7 +112,7 @@ export const AudioPlayerBar: React.FC<AudioPlayerBarProps> = ({
 
   return (
     <div
-      className="mb-6 px-3.5 py-2 rounded-xl border flex items-center gap-3"
+      className="mb-6 px-2.5 @[520px]/workspace:px-3.5 py-2 rounded-xl border flex items-center gap-2 @[520px]/workspace:gap-3 min-w-0"
       style={{
         backgroundColor: "var(--bg-sidebar)",
         borderColor: "var(--border-hairline)",
@@ -204,7 +204,7 @@ export const AudioPlayerBar: React.FC<AudioPlayerBarProps> = ({
         value={Math.min(currentSecs, maxRange)}
         onChange={handleSeek}
         aria-label="Seek recording"
-        className="flex-1 h-1.5 cursor-pointer accent-[var(--accent)]"
+        className="flex-1 min-w-0 h-1.5 cursor-pointer accent-[var(--accent)]"
       />
 
       <span className="font-mono-time text-[11.5px] shrink-0" style={{ color: "var(--ink-muted)" }}>

@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import { open, save } from "@tauri-apps/plugin-dialog";
-import { CheckCircle2, FileAudio, Info, Mic, Plus, X } from "lucide-react";
+import { CheckCircle2, FileAudio, Info, Mic, PanelLeftOpen, Plus, X } from "lucide-react";
 import { api, isTauriEnv, listenEvent } from "./lib/tauri";
 import type {
   AppSettings,
@@ -41,6 +41,7 @@ export function App() {
   const [meetings, setMeetings] = useState<MeetingSummary[]>([]);
   const [activeMeeting, setActiveMeeting] = useState<MeetingDetail | null>(null);
   const [searchQuery, setSearchQuery] = useState("");
+  const [isSidebarOpen, setIsSidebarOpen] = useState(true);
   const [isDrawerOpen, setIsDrawerOpen] = useState(true);
 
   const [isRecording, setIsRecording] = useState(false);
@@ -710,12 +711,14 @@ export function App() {
     qaError && qaError.meetingId === activeMeeting?.id ? qaError : null;
 
   return (
-    <div className="h-screen w-screen flex overflow-hidden relative">
+    <div className="h-dvh w-full flex overflow-hidden relative">
       <Sidebar
         meetings={meetings}
         activeMeetingId={activeMeeting?.id ?? null}
         recordingMeetingId={recordingMeetingId}
         searchQuery={searchQuery}
+        isOpen={isSidebarOpen}
+        onClose={() => setIsSidebarOpen(false)}
         onSearchChange={setSearchQuery}
         onSelectMeeting={selectMeeting}
         onNewMeeting={handleNewMeeting}
@@ -731,6 +734,8 @@ export function App() {
           <MeetingWorkspace
             meeting={activeMeeting}
             templates={templates}
+            isSidebarOpen={isSidebarOpen}
+            onOpenSidebar={() => setIsSidebarOpen(true)}
             isDrawerOpen={isDrawerOpen}
             onOpenDrawer={() => setIsDrawerOpen(true)}
             onUpdateMeeting={handleUpdateMeeting}
@@ -773,7 +778,22 @@ export function App() {
           />
         </>
       ) : (
-        <main className="flex-1 flex items-center justify-center p-8">
+        <main className="flex-1 min-w-0 overflow-y-auto relative flex items-center justify-center p-6 sm:p-8 pb-24">
+          {!isSidebarOpen && (
+            <button
+              type="button"
+              onClick={() => setIsSidebarOpen(true)}
+              title="Open sidebar"
+              aria-label="Open sidebar"
+              className="absolute top-3 left-4 p-1.5 rounded-lg border cursor-pointer"
+              style={{
+                borderColor: "var(--border-hairline)",
+                color: "var(--ink-secondary)",
+              }}
+            >
+              <PanelLeftOpen className="w-4 h-4" />
+            </button>
+          )}
           <div className="max-w-md text-center space-y-4">
             <h1 className="font-serif-display text-[32px] font-medium m-0">
               Quiet notes for every conversation.
@@ -847,7 +867,7 @@ export function App() {
       )}
 
       {toasts.length > 0 && (
-        <div className="fixed bottom-20 right-5 z-50 flex flex-col gap-2 max-w-md">
+        <div className="fixed bottom-20 right-5 z-50 flex flex-col gap-2 max-w-[min(28rem,calc(100vw-2.5rem))]">
           {toasts.map((t) => {
             const borderColor =
               t.kind === "error"

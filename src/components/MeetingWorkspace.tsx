@@ -8,6 +8,7 @@ import {
   Edit3,
   Globe,
   Lock,
+  PanelLeftOpen,
   PanelRightOpen,
   Sparkles,
   Square,
@@ -31,6 +32,8 @@ export interface MeetingPatch {
 interface MeetingWorkspaceProps {
   meeting: MeetingDetail;
   templates: Template[];
+  isSidebarOpen: boolean;
+  onOpenSidebar: () => void;
   isDrawerOpen: boolean;
   onOpenDrawer: () => void;
   onUpdateMeeting: (meetingId: string, patch: MeetingPatch) => Promise<void>;
@@ -60,6 +63,8 @@ function formatDurationHuman(secs: number): string {
 export const MeetingWorkspace: React.FC<MeetingWorkspaceProps> = ({
   meeting,
   templates,
+  isSidebarOpen,
+  onOpenSidebar,
   isDrawerOpen,
   onOpenDrawer,
   onUpdateMeeting,
@@ -251,16 +256,32 @@ export const MeetingWorkspace: React.FC<MeetingWorkspaceProps> = ({
   };
 
   return (
-    <main className="flex-1 h-full flex flex-col min-w-0 overflow-hidden">
+    <main className="@container/workspace flex-1 h-full flex flex-col min-w-0 overflow-hidden">
       {/* Top toolbar */}
       <header
-        className="px-6 py-3 border-b flex items-center justify-between gap-4 shrink-0"
+        className="px-4 @[780px]/workspace:px-6 py-2.5 border-b flex flex-wrap items-center justify-between gap-x-3 gap-y-2 shrink-0"
         style={{ borderColor: "var(--border-hairline)" }}
       >
-        <div className="flex items-center gap-3 min-w-0">
+        <div className="flex flex-wrap items-center gap-2 min-w-0">
+          {!isSidebarOpen && (
+            <button
+              type="button"
+              onClick={onOpenSidebar}
+              title="Open sidebar"
+              aria-label="Open sidebar"
+              className="p-1.5 rounded-lg border cursor-pointer shrink-0"
+              style={{
+                borderColor: "var(--border-hairline)",
+                color: "var(--ink-secondary)",
+              }}
+            >
+              <PanelLeftOpen className="w-4 h-4" />
+            </button>
+          )}
+
           {/* Mode segmented control */}
           <div
-            className="inline-flex items-center p-0.5 rounded-lg border"
+            className="inline-flex items-center p-0.5 rounded-lg border shrink-0"
             style={{
               backgroundColor: "var(--bg-sidebar)",
               borderColor: "var(--border-hairline)",
@@ -277,7 +298,7 @@ export const MeetingWorkspace: React.FC<MeetingWorkspaceProps> = ({
                 key={m.id}
                 type="button"
                 onClick={() => setViewMode(m.id)}
-                className="px-3 py-1 rounded-md text-[13px] font-medium cursor-pointer transition-colors"
+                className="px-2.5 @[640px]/workspace:px-3 py-1 rounded-md text-[13px] font-medium cursor-pointer transition-colors whitespace-nowrap shrink-0"
                 style={{
                   backgroundColor: viewMode === m.id ? "var(--bg-surface)" : "transparent",
                   color: viewMode === m.id ? "var(--ink-primary)" : "var(--ink-secondary)",
@@ -296,15 +317,18 @@ export const MeetingWorkspace: React.FC<MeetingWorkspaceProps> = ({
                 ? "This meeting is locked to local models only"
                 : "Click to lock this meeting to local-only processing"
             }
-            className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full text-[12px] border cursor-pointer transition-colors"
+            aria-label={meeting.localOnly ? "Local only" : "Hybrid allowed"}
+            className="inline-flex items-center gap-1.5 px-2 @[820px]/workspace:px-2.5 py-1 rounded-full text-[12px] border cursor-pointer transition-colors whitespace-nowrap shrink-0"
             style={{
               backgroundColor: meeting.localOnly ? "var(--accent-subtle)" : "transparent",
               borderColor: meeting.localOnly ? "var(--accent)" : "var(--border-hairline)",
               color: meeting.localOnly ? "var(--accent)" : "var(--ink-secondary)",
             }}
           >
-            {meeting.localOnly ? <Lock className="w-3 h-3" /> : <Unlock className="w-3 h-3" />}
-            {meeting.localOnly ? "Local only" : "Hybrid allowed"}
+            {meeting.localOnly ? <Lock className="w-3 h-3 shrink-0" /> : <Unlock className="w-3 h-3 shrink-0" />}
+            <span className="hidden @[820px]/workspace:inline">
+              {meeting.localOnly ? "Local only" : "Hybrid allowed"}
+            </span>
           </button>
 
           {meeting.status === "recording" && (
@@ -312,29 +336,31 @@ export const MeetingWorkspace: React.FC<MeetingWorkspaceProps> = ({
               type="button"
               onClick={onToggleLiveNotes}
               title="Toggle near-realtime automatic note updates while recording"
-              className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full text-[12px] border cursor-pointer transition-colors"
+              className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full text-[12px] border cursor-pointer transition-colors whitespace-nowrap shrink-0 max-w-[190px]"
               style={{
                 backgroundColor: liveNotesEnabled ? "var(--accent-subtle)" : "transparent",
                 borderColor: liveNotesEnabled ? "var(--accent)" : "var(--border-hairline)",
                 color: liveNotesEnabled ? "var(--accent)" : "var(--ink-secondary)",
               }}
             >
-              <Sparkles className="w-3 h-3" />
-              {liveNotesStatusText
-                ? liveNotesStatusText
-                : liveNotesEnabled
-                ? `Auto-notes (${liveNotesIntervalSecs}s)`
-                : "Auto-notes off"}
+              <Sparkles className="w-3 h-3 shrink-0" />
+              <span className="truncate">
+                {liveNotesStatusText
+                  ? liveNotesStatusText
+                  : liveNotesEnabled
+                  ? `Auto-notes (${liveNotesIntervalSecs}s)`
+                  : "Auto-notes off"}
+              </span>
             </button>
           )}
         </div>
 
-        <div className="flex items-center gap-2 shrink-0">
+        <div className="flex flex-wrap @[520px]/workspace:flex-nowrap items-center gap-2 min-w-0 max-w-full">
           <select
             value={meeting.templateId}
             onChange={(e) => onUpdateMeeting(meeting.id, { templateId: e.target.value })}
             aria-label="Note template"
-            className="px-2.5 py-1.5 rounded-lg border text-[13px] cursor-pointer outline-none"
+            className="min-w-0 max-w-[165px] @[820px]/workspace:max-w-[210px] truncate px-2.5 py-1.5 rounded-lg border text-[13px] cursor-pointer outline-none"
             style={{
               backgroundColor: "var(--bg-surface)",
               borderColor: "var(--border-hairline)",
@@ -351,14 +377,14 @@ export const MeetingWorkspace: React.FC<MeetingWorkspaceProps> = ({
             <button
               type="button"
               onClick={onCancelEnhance}
-              className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-[13px] font-medium cursor-pointer border transition-opacity hover:opacity-90"
+              className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-[13px] font-medium cursor-pointer border transition-opacity hover:opacity-90 whitespace-nowrap shrink-0"
               style={{
                 backgroundColor: "var(--recording-subtle)",
                 borderColor: "var(--recording)",
                 color: "var(--recording)",
               }}
             >
-              <Square className="w-3 h-3 fill-current" />
+              <Square className="w-3 h-3 fill-current shrink-0" />
               Stop generating
             </button>
           ) : (
@@ -368,13 +394,13 @@ export const MeetingWorkspace: React.FC<MeetingWorkspaceProps> = ({
                 setViewMode("enhanced");
                 onEnhanceNotes(meeting.templateId);
               }}
-              className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-[13px] font-medium cursor-pointer transition-opacity hover:opacity-90"
+              className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-[13px] font-medium cursor-pointer transition-opacity hover:opacity-90 whitespace-nowrap shrink-0"
               style={{
                 backgroundColor: "var(--accent)",
                 color: "var(--accent-ink)",
               }}
             >
-              <Sparkles className="w-3.5 h-3.5" />
+              <Sparkles className="w-3.5 h-3.5 shrink-0" />
               Enhance notes
             </button>
           )}
@@ -383,7 +409,7 @@ export const MeetingWorkspace: React.FC<MeetingWorkspaceProps> = ({
             type="button"
             onClick={handleCopy}
             title="Copy Markdown"
-            className="p-1.5 rounded-lg border cursor-pointer"
+            className="p-1.5 rounded-lg border cursor-pointer shrink-0"
             style={{
               borderColor: "var(--border-hairline)",
               color: "var(--ink-secondary)",
@@ -396,7 +422,7 @@ export const MeetingWorkspace: React.FC<MeetingWorkspaceProps> = ({
             type="button"
             onClick={onExportMarkdown}
             title="Export Markdown file"
-            className="p-1.5 rounded-lg border cursor-pointer"
+            className="p-1.5 rounded-lg border cursor-pointer shrink-0"
             style={{
               borderColor: "var(--border-hairline)",
               color: "var(--ink-secondary)",
@@ -410,21 +436,21 @@ export const MeetingWorkspace: React.FC<MeetingWorkspaceProps> = ({
               type="button"
               onClick={onOpenDrawer}
               title="Open transcript & Ask AI"
-              className="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg border text-[13px] cursor-pointer"
+              className="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg border text-[13px] cursor-pointer whitespace-nowrap shrink-0"
               style={{
                 borderColor: "var(--border-hairline)",
                 color: "var(--ink-primary)",
               }}
             >
-              <PanelRightOpen className="w-4 h-4" />
-              Transcript
+              <PanelRightOpen className="w-4 h-4 shrink-0" />
+              <span className="hidden @[560px]/workspace:inline">Transcript</span>
             </button>
           )}
         </div>
       </header>
 
       {/* Scrollable Document Area */}
-      <div className="flex-1 overflow-y-auto px-8 py-7 pb-28">
+      <div className="flex-1 overflow-y-auto px-4 @[560px]/workspace:px-6 @[760px]/workspace:px-8 py-5 @[760px]/workspace:py-7 pb-28">
         <div
           className={`mx-auto ${viewMode === "split" ? "max-w-[1040px]" : "max-w-[68ch]"}`}
         >
@@ -434,13 +460,13 @@ export const MeetingWorkspace: React.FC<MeetingWorkspaceProps> = ({
             value={title}
             onChange={(e) => handleTitleChange(e.target.value)}
             placeholder="Untitled meeting"
-            className="w-full bg-transparent border-none outline-none font-serif-display text-[32px] font-medium tracking-tight leading-tight mb-2"
+            className="w-full bg-transparent border-none outline-none font-serif-display text-[24px] @[560px]/workspace:text-[32px] font-medium tracking-tight leading-tight mb-2"
             style={{ color: "var(--ink-primary)" }}
           />
 
           {/* Metadata strip */}
           <div
-            className="flex flex-wrap items-center gap-4 text-[13px] pb-5 mb-6 border-b"
+            className="flex flex-wrap items-center gap-x-4 gap-y-1.5 text-[13px] pb-5 mb-6 border-b"
             style={{
               color: "var(--ink-secondary)",
               borderColor: "var(--border-hairline)",
@@ -456,13 +482,13 @@ export const MeetingWorkspace: React.FC<MeetingWorkspaceProps> = ({
             </span>
             <span>Duration {formatDurationHuman(meeting.durationSecs)}</span>
 
-            <label className="inline-flex items-center gap-1.5">
-              <Globe className="w-3.5 h-3.5" />
+            <label className="inline-flex items-center gap-1.5 max-w-full">
+              <Globe className="w-3.5 h-3.5 shrink-0" />
               <span className="sr-only">Transcript language</span>
               <select
                 value={meeting.language}
                 onChange={(e) => onUpdateMeeting(meeting.id, { language: e.target.value })}
-                className="bg-transparent border-none outline-none cursor-pointer text-[13px]"
+                className="bg-transparent border-none outline-none cursor-pointer text-[13px] max-w-full"
                 style={{ color: "var(--ink-secondary)" }}
                 title="Spoken language"
               >
@@ -474,13 +500,13 @@ export const MeetingWorkspace: React.FC<MeetingWorkspaceProps> = ({
               </select>
             </label>
 
-            <label className="inline-flex items-center gap-1.5">
+            <label className="inline-flex items-center gap-1.5 max-w-full">
               <select
                 value={meeting.summaryLanguage}
                 onChange={(e) =>
                   onUpdateMeeting(meeting.id, { summaryLanguage: e.target.value })
                 }
-                className="bg-transparent border-none outline-none cursor-pointer text-[13px]"
+                className="bg-transparent border-none outline-none cursor-pointer text-[13px] max-w-full"
                 style={{ color: "var(--ink-secondary)" }}
                 title="Summary output language"
               >
@@ -535,7 +561,7 @@ export const MeetingWorkspace: React.FC<MeetingWorkspaceProps> = ({
                     Jot rough bullets in <strong>My notes</strong> while talking, or click{" "}
                     <strong>Enhance notes</strong> once you have a transcript to generate structured notes.
                   </p>
-                  <div className="pt-2 flex items-center justify-center gap-2">
+                  <div className="pt-2 flex flex-wrap items-center justify-center gap-2">
                     <button
                       type="button"
                       onClick={() => setViewMode("manual")}
@@ -611,8 +637,8 @@ export const MeetingWorkspace: React.FC<MeetingWorkspaceProps> = ({
           )}
 
           {viewMode === "split" && (
-            <div className="grid grid-cols-1 md:grid-cols-2 gap-8">
-              <div>
+            <div className="grid grid-cols-1 @[680px]/workspace:grid-cols-2 gap-6 @[680px]/workspace:gap-8">
+              <div className="min-w-0">
                 <div
                   className="text-[13px] font-medium pb-2 mb-3 border-b"
                   style={{
@@ -630,7 +656,7 @@ export const MeetingWorkspace: React.FC<MeetingWorkspaceProps> = ({
                   className="w-full bg-transparent border-none outline-none resize-none text-[14.5px] leading-relaxed"
                 />
               </div>
-              <div>
+              <div className="min-w-0">
                 <div
                   className="text-[13px] font-medium pb-2 mb-3 border-b"
                   style={{

@@ -140,7 +140,7 @@ export const RightDrawer: React.FC<RightDrawerProps> = ({
 
   return (
     <aside
-      className="w-[380px] shrink-0 h-full flex flex-col border-l"
+      className="w-[292px] lg:w-[308px] xl:w-[336px] 2xl:w-[380px] shrink-0 h-full flex flex-col border-l max-[899px]:fixed max-[899px]:inset-y-0 max-[899px]:right-0 max-[899px]:z-40 max-[899px]:shadow-2xl max-[899px]:max-w-[85vw]"
       style={{
         backgroundColor: "var(--bg-sidebar)",
         borderColor: "var(--border-hairline)",
@@ -152,7 +152,7 @@ export const RightDrawer: React.FC<RightDrawerProps> = ({
         style={{ borderColor: "var(--border-hairline)" }}
       >
         <div
-          className="flex items-center p-0.5 rounded-lg border"
+          className="flex items-center p-0.5 rounded-lg border min-w-0"
           style={{
             backgroundColor: "var(--bg-canvas)",
             borderColor: "var(--border-hairline)",
@@ -161,25 +161,25 @@ export const RightDrawer: React.FC<RightDrawerProps> = ({
           <button
             type="button"
             onClick={() => setTab("transcript")}
-            className="flex items-center gap-1.5 px-2.5 py-1 rounded-md text-[12.5px] font-medium cursor-pointer transition-colors"
+            className="flex items-center gap-1.5 px-2.5 py-1 rounded-md text-[12.5px] font-medium whitespace-nowrap cursor-pointer transition-colors"
             style={{
               backgroundColor: tab === "transcript" ? "var(--bg-active)" : "transparent",
               color: tab === "transcript" ? "var(--accent)" : "var(--ink-secondary)",
             }}
           >
-            <Users className="w-3.5 h-3.5" />
+            <Users className="w-3.5 h-3.5 shrink-0" />
             Transcript
           </button>
           <button
             type="button"
             onClick={() => setTab("ask")}
-            className="flex items-center gap-1.5 px-2.5 py-1 rounded-md text-[12.5px] font-medium cursor-pointer transition-colors"
+            className="flex items-center gap-1.5 px-2.5 py-1 rounded-md text-[12.5px] font-medium whitespace-nowrap cursor-pointer transition-colors"
             style={{
               backgroundColor: tab === "ask" ? "var(--bg-active)" : "transparent",
               color: tab === "ask" ? "var(--accent)" : "var(--ink-secondary)",
             }}
           >
-            <MessageSquare className="w-3.5 h-3.5" />
+            <MessageSquare className="w-3.5 h-3.5 shrink-0" />
             Ask AI
           </button>
         </div>
@@ -188,7 +188,7 @@ export const RightDrawer: React.FC<RightDrawerProps> = ({
           type="button"
           onClick={onClose}
           title="Close panel"
-          className="p-1.5 rounded-md cursor-pointer"
+          className="p-1.5 rounded-md cursor-pointer shrink-0"
           style={{ color: "var(--ink-secondary)" }}
         >
           <PanelRightClose className="w-4 h-4" />
@@ -202,7 +202,7 @@ export const RightDrawer: React.FC<RightDrawerProps> = ({
             className="px-3.5 py-2.5 border-b space-y-2"
             style={{ borderColor: "var(--border-hairline)" }}
           >
-            <div className="flex items-center justify-between gap-2">
+            <div className="flex flex-wrap items-center justify-between gap-2">
               <span className="text-[12px]" style={{ color: "var(--ink-secondary)" }}>
                 {meeting.segments.length} segments
                 {meeting.speakers.length > 0 ? `, ${meeting.speakers.length} speakers` : ""}
@@ -212,7 +212,7 @@ export const RightDrawer: React.FC<RightDrawerProps> = ({
                   type="button"
                   onClick={onRetranscribe}
                   disabled={meeting.status === "transcribing"}
-                  className="inline-flex items-center gap-1 text-[12px] px-2 py-1 rounded-md border cursor-pointer disabled:opacity-50"
+                  className="inline-flex items-center gap-1 text-[12px] px-2 py-1 rounded-md border whitespace-nowrap shrink-0 cursor-pointer disabled:opacity-50"
                   style={{
                     borderColor: "var(--border-hairline)",
                     backgroundColor: "var(--bg-canvas)",
@@ -290,7 +290,7 @@ export const RightDrawer: React.FC<RightDrawerProps> = ({
                   value={speakerDraft}
                   onChange={(e) => setSpeakerDraft(e.target.value)}
                   placeholder="Speaker name"
-                  className="flex-1 px-2 py-1 text-[12.5px] rounded-md border outline-none"
+                  className="flex-1 min-w-0 px-2 py-1 text-[12.5px] rounded-md border outline-none"
                   style={{
                     backgroundColor: "var(--bg-canvas)",
                     borderColor: "var(--accent)",
@@ -384,7 +384,7 @@ export const RightDrawer: React.FC<RightDrawerProps> = ({
                       </div>
                     </div>
                     <p
-                      className="text-[13.5px] leading-relaxed m-0"
+                      className="text-[13.5px] leading-relaxed m-0 break-words"
                       style={{ color: "var(--ink-primary)" }}
                     >
                       {seg.text}
@@ -435,7 +435,7 @@ export const RightDrawer: React.FC<RightDrawerProps> = ({
                 {meeting.qaMessages.map((msg) => (
                   <div
                     key={msg.id}
-                    className={`rounded-xl px-3 py-2.5 text-[13.5px] ${
+                    className={`rounded-xl px-3 py-2.5 text-[13.5px] min-w-0 break-words ${
                       msg.role === "user" ? "ml-6" : "mr-2 border"
                     }`}
                     style={{
@@ -516,7 +516,7 @@ export const RightDrawer: React.FC<RightDrawerProps> = ({
                 type="button"
                 onClick={onClearQa}
                 title="Clear conversation"
-                className="p-2 rounded-lg cursor-pointer"
+                className="p-2 rounded-lg cursor-pointer shrink-0"
                 style={{ color: "var(--ink-muted)" }}
               >
                 <Trash2 className="w-4 h-4" />
@@ -528,7 +528,7 @@ export const RightDrawer: React.FC<RightDrawerProps> = ({
               onChange={(e) => setQuestion(e.target.value)}
               placeholder="Ask about this meeting..."
               disabled={isAskingAi}
-              className="flex-1 px-3 py-2 rounded-lg border text-[13px] outline-none"
+              className="flex-1 min-w-0 px-3 py-2 rounded-lg border text-[13px] outline-none"
               style={{
                 backgroundColor: "var(--bg-canvas)",
                 borderColor: "var(--border-hairline)",
@@ -539,7 +539,7 @@ export const RightDrawer: React.FC<RightDrawerProps> = ({
                 type="button"
                 onClick={onCancelAskAi}
                 title="Stop generating"
-                className="p-2 rounded-lg border cursor-pointer"
+                className="p-2 rounded-lg border cursor-pointer shrink-0"
                 style={{
                   backgroundColor: "var(--recording-subtle)",
                   borderColor: "var(--recording)",
@@ -552,7 +552,7 @@ export const RightDrawer: React.FC<RightDrawerProps> = ({
               <button
                 type="submit"
                 disabled={!question.trim()}
-                className="p-2 rounded-lg cursor-pointer disabled:opacity-45"
+                className="p-2 rounded-lg cursor-pointer shrink-0 disabled:opacity-45"
                 style={{
                   backgroundColor: "var(--accent)",
                   color: "var(--accent-ink)",

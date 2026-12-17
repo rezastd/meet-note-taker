@@ -190,7 +190,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
 
         {/* Sub-nav */}
         <div
-          className="px-6 py-2.5 border-b flex items-center gap-2"
+          className="px-6 py-2.5 border-b flex flex-wrap items-center gap-2"
           style={{
             backgroundColor: "var(--bg-sidebar)",
             borderColor: "var(--border-hairline)",
@@ -208,7 +208,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
               key={t.id}
               type="button"
               onClick={() => setTab(t.id)}
-              className="px-3 py-1.5 rounded-lg text-[13px] font-medium cursor-pointer transition-colors"
+              className="px-3 py-1.5 rounded-lg text-[13px] font-medium whitespace-nowrap cursor-pointer transition-colors"
               style={{
                 backgroundColor: tab === t.id ? "var(--bg-surface)" : "transparent",
                 color: tab === t.id ? "var(--ink-primary)" : "var(--ink-secondary)",
@@ -339,7 +339,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                       )}
                     </label>
 
-                    <label className="flex items-center gap-2 pt-6 text-[13px] cursor-pointer">
+                    <label className="flex items-center gap-2 sm:pt-6 text-[13px] cursor-pointer">
                       <input
                         type="checkbox"
                         checked={form.diarizationEnabled}
@@ -485,7 +485,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                         <select
                           value={form.llmModel}
                           onChange={(e) => setForm((f) => ({ ...f, llmModel: e.target.value }))}
-                          className="flex-1 px-3 py-2 rounded-lg border outline-none"
+                          className="flex-1 min-w-0 px-3 py-2 rounded-lg border outline-none"
                           style={{
                             backgroundColor: "var(--bg-surface)",
                             borderColor: "var(--border-hairline)",
@@ -502,7 +502,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                           type="text"
                           value={form.llmModel}
                           onChange={(e) => setForm((f) => ({ ...f, llmModel: e.target.value }))}
-                          className="flex-1 px-3 py-2 rounded-lg border outline-none"
+                          className="flex-1 min-w-0 px-3 py-2 rounded-lg border outline-none"
                           style={{
                             backgroundColor: "var(--bg-surface)",
                             borderColor: "var(--border-hairline)",
@@ -513,7 +513,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                         type="button"
                         onClick={handleFetchModels}
                         title="Discover available models"
-                        className="px-2.5 py-2 rounded-lg border cursor-pointer"
+                        className="px-2.5 py-2 rounded-lg border shrink-0 cursor-pointer"
                         style={{
                           borderColor: "var(--border-hairline)",
                           backgroundColor: "var(--bg-surface)",
@@ -849,7 +849,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                       setForm((f) => ({ ...f, obsidianVaultPath: e.target.value }))
                     }
                     placeholder="C:\Users\You\Obsidian\Meetings"
-                    className="flex-1 px-3 py-2 rounded-lg border outline-none"
+                    className="flex-1 min-w-0 px-3 py-2 rounded-lg border outline-none"
                     style={{
                       backgroundColor: "var(--bg-surface)",
                       borderColor: "var(--border-hairline)",
@@ -858,7 +858,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                   <button
                     type="button"
                     onClick={handlePickVaultFolder}
-                    className="inline-flex items-center gap-1.5 px-3 py-2 rounded-lg border cursor-pointer"
+                    className="inline-flex items-center gap-1.5 px-3 py-2 rounded-lg border shrink-0 whitespace-nowrap cursor-pointer"
                     style={{
                       borderColor: "var(--border-hairline)",
                       backgroundColor: "var(--bg-surface)",

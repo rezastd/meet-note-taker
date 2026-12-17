@@ -60,8 +60,21 @@ textarea {
 /* Markdown editorial styling */
 .folio-markdown {
   max-width: 68ch;
+  min-width: 0;
+  overflow-wrap: break-word;
   color: var(--ink-primary);
   line-height: 1.72;
+}
+
+.folio-markdown pre {
+  overflow-x: auto;
+  max-width: 100%;
+}
+
+.folio-markdown table {
+  display: block;
+  overflow-x: auto;
+  max-width: 100%;
 }
 
 .folio-markdown h1,

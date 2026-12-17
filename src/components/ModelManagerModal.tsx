@@ -165,11 +165,11 @@ export const ModelManagerModal: React.FC<ModelManagerModalProps> = ({ isOpen, on
                     return (
                       <div
                         key={item.artifact.id}
-                        className="px-4 py-3 flex items-center justify-between gap-4"
+                        className="px-4 py-3 flex flex-wrap items-center justify-between gap-4"
                         style={{ borderColor: "var(--border-hairline)" }}
                       >
                         <div className="min-w-0 flex-1">
-                          <div className="flex items-center gap-2">
+                          <div className="flex flex-wrap items-center gap-2">
                             <span className="text-[14px] font-medium">
                               {item.artifact.name}
                             </span>

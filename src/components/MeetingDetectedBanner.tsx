@@ -14,7 +14,7 @@ export const MeetingDetectedBanner: React.FC<MeetingDetectedBannerProps> = ({
 }) => {
   return (
     <div
-      className="fixed top-4 right-4 z-40 flex items-center gap-3 px-4 py-2.5 rounded-xl border"
+      className="fixed top-4 right-4 z-40 max-w-[calc(100vw-2rem)] flex flex-wrap items-center gap-3 px-4 py-2.5 rounded-xl border"
       style={{
         backgroundColor: "var(--bg-elevated)",
         borderColor: "var(--border-strong)",
@@ -29,7 +29,7 @@ export const MeetingDetectedBanner: React.FC<MeetingDetectedBannerProps> = ({
       <button
         type="button"
         onClick={onStartRecording}
-        className="px-2.5 py-1 rounded-md text-[12.5px] font-medium cursor-pointer"
+        className="px-2.5 py-1 rounded-md text-[12.5px] font-medium whitespace-nowrap shrink-0 cursor-pointer"
         style={{
           backgroundColor: "var(--accent)",
           color: "var(--accent-ink)",
