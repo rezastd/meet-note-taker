@@ -1,7 +1,7 @@
 import React, { useMemo } from "react";
 import ReactMarkdown from "react-markdown";
 import remarkGfm from "remark-gfm";
-import { linkifyTimestamps, parseTimestampToSeconds } from "../lib/timestamps";
+import { linkifyTimestamps, parseTimestampToSeconds } from "../lib";
 
 interface MarkdownWithTimestampsProps {
   content: string;

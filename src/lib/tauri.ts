@@ -11,6 +11,7 @@ import type {
   RecordingStatus,
   Speaker,
   Template,
+  TranscriptSegment,
 } from "../types";
 
 declare global {
@@ -225,7 +226,7 @@ export const api = {
     segmentId: string;
     text?: string;
     speakerKey?: string;
-  }): Promise<import("../types").TranscriptSegment> =>
+  }): Promise<TranscriptSegment> =>
     invoke("update_transcript_segment", {
       meetingId: params.meetingId,
       segmentId: params.segmentId,

@@ -1,0 +1,359 @@
+import { useEffect } from "react";
+import type {
+  AudioCaptureWarningPayload,
+  AudioLevelPayload,
+  AutoEnhanceStatusPayload,
+  LiveNotesStatusPayload,
+  LiveNotesUpdatedPayload,
+  LiveSttStatusPayload,
+  LlmStreamChunkPayload,
+  MeetingDetail,
+  MeetingDetectedPayload,
+  MeetingSummary,
+  MeetingUpdatedPayload,
+  ToastItem,
+  TranscriptSegment,
+  TranscriptionProgressPayload,
+} from "./types";
+import { api, listenEvent } from "./lib";
+import type { StreamIdsRefValue } from "./useLlmActions";
+
+function appendLiveSegment(
+  prev: MeetingDetail | null,
+  seg: TranscriptSegment
+): MeetingDetail | null {
+  if (!prev || prev.id !== seg.meetingId) return prev;
+  const hasSpeaker = prev.speakers.some((s) => s.speakerKey === seg.speakerKey);
+  const nextSpeakers = hasSpeaker
+    ? prev.speakers
+    : [
+        ...prev.speakers,
+        {
+          id: `live-${seg.speakerKey}`,
+          meetingId: prev.id,
+          speakerKey: seg.speakerKey,
+          displayName: seg.speakerKey === "you" ? "You" : "Remote",
+          color: seg.speakerKey === "you" ? "#1F5E4B" : "#3B6E8C",
+        },
+      ];
+  return { ...prev, speakers: nextSpeakers, segments: [...prev.segments, seg] };
+}
+
+function resolveLiveNotesLabel(p: LiveNotesStatusPayload): string | null {
+  if (p.status === "updating") return "Updating notes...";
+  if (p.status === "updated" && p.updatedAt) {
+    const timeStr = new Date(p.updatedAt).toLocaleTimeString(undefined, {
+      hour: "2-digit",
+      minute: "2-digit",
+    });
+    return `Updated ${timeStr}`;
+  }
+  if (p.status === "paused") return p.message || "Paused (manual edits)";
+  if (p.status === "error") return "Auto-notes paused";
+  return null;
+}
+
+function applyLiveSttStatus(
+  p: LiveSttStatusPayload,
+  activeId: string | null,
+  setTranscriptionProgress: React.Dispatch<React.SetStateAction<string | null>>
+) {
+  if (p.meetingId !== activeId) return;
+  if (p.status === "error" || p.status === "warning") setTranscriptionProgress(p.message);
+  else if (p.status === "active") setTranscriptionProgress(null);
+}
+
+function applyLiveNotesStatus(
+  p: LiveNotesStatusPayload,
+  activeId: string | null,
+  setLiveNotesStreamText: React.Dispatch<React.SetStateAction<string>>,
+  setLiveNotesStatusText: React.Dispatch<React.SetStateAction<string | null>>
+) {
+  if (p.meetingId !== activeId) return;
+  const label = resolveLiveNotesLabel(p);
+  if (label === null) return;
+  setLiveNotesStreamText("");
+  setLiveNotesStatusText(label);
+}
+
+function applyLiveNotesUpdate(
+  p: LiveNotesUpdatedPayload,
+  activeId: string | null,
+  setLiveNotesStreamText: React.Dispatch<React.SetStateAction<string>>,
+  setActiveMeeting: React.Dispatch<React.SetStateAction<MeetingDetail | null>>
+) {
+  if (p.meetingId !== activeId) return;
+  setLiveNotesStreamText("");
+  setActiveMeeting((prev) =>
+    prev && prev.id === p.meetingId ? { ...prev, enhancedNotes: p.enhancedNotes } : prev
+  );
+}
+
+function applyTranscriptionProgress(
+  p: TranscriptionProgressPayload,
+  setTranscriptionProgress: React.Dispatch<React.SetStateAction<string | null>>,
+  pushToast: (kind: ToastItem["kind"], message: string) => void
+) {
+  if (p.stage === "completed") {
+    setTranscriptionProgress(null);
+  } else if (p.stage === "error") {
+    setTranscriptionProgress(null);
+    pushToast("error", p.message);
+  } else if (p.stage === "warning") {
+    pushToast("info", p.message);
+  } else {
+    setTranscriptionProgress(p.message);
+  }
+}
+
+function applyAutoEnhanceStatus(
+  p: AutoEnhanceStatusPayload,
+  activeStreamIdRef: React.MutableRefObject<StreamIdsRefValue>,
+  setEnhanceStreamId: React.Dispatch<React.SetStateAction<string | null>>,
+  setEnhancingMeetingId: React.Dispatch<React.SetStateAction<string | null>>,
+  setEnhanceStreamText: React.Dispatch<React.SetStateAction<string>>,
+  pushToast: (kind: ToastItem["kind"], message: string) => void
+) {
+  if (p.status === "started") {
+    activeStreamIdRef.current.enhance = p.streamId;
+    setEnhanceStreamId(p.streamId);
+    setEnhancingMeetingId(p.meetingId);
+    setEnhanceStreamText("");
+    return;
+  }
+  if (activeStreamIdRef.current.enhance !== p.streamId) return;
+
+  activeStreamIdRef.current.enhance = undefined;
+  setEnhanceStreamId(null);
+  setEnhancingMeetingId(null);
+  setEnhanceStreamText("");
+  if (p.status === "error" && p.message) {
+    pushToast("info", `Auto-enhance skipped: ${p.message}`);
+  } else if (p.status === "cancelled") {
+    pushToast("info", "Auto-enhance stopped.");
+  }
+}
+
+function applyLlmStreamChunk(
+  chunk: LlmStreamChunkPayload,
+  refs: {
+    activeStreamIdRef: React.MutableRefObject<StreamIdsRefValue>;
+    activeMeetingIdRef: React.MutableRefObject<string | null>;
+    enhancingMeetingIdRef: React.MutableRefObject<string | null>;
+    askingMeetingIdRef: React.MutableRefObject<string | null>;
+  },
+  setters: {
+    setEnhanceStreamText: React.Dispatch<React.SetStateAction<string>>;
+    setQaStreamingText: React.Dispatch<React.SetStateAction<string>>;
+    setLiveNotesStreamText: React.Dispatch<React.SetStateAction<string>>;
+  }
+) {
+  if (chunk.done) return;
+  const activeId = refs.activeMeetingIdRef.current;
+
+  if (chunk.streamId === refs.activeStreamIdRef.current.enhance) {
+    const enhId = refs.enhancingMeetingIdRef.current;
+    if (!enhId || enhId === activeId) {
+      setters.setEnhanceStreamText((prev) => prev + chunk.delta);
+    }
+    return;
+  }
+
+  if (chunk.streamId === refs.activeStreamIdRef.current.qa) {
+    const askId = refs.askingMeetingIdRef.current;
+    if (!askId || askId === activeId) {
+      setters.setQaStreamingText((prev) => prev + chunk.delta);
+    }
+    return;
+  }
+
+  if (chunk.streamId.startsWith("live-notes-") && chunk.meetingId === activeId) {
+    setters.setLiveNotesStreamText((prev) => prev + chunk.delta);
+  }
+}
+
+async function applyMeetingUpdated(
+  p: MeetingUpdatedPayload,
+  activeId: string | null,
+  refreshMeetings: () => Promise<MeetingSummary[]>,
+  setActiveMeeting: React.Dispatch<React.SetStateAction<MeetingDetail | null>>,
+  pushToast: (kind: ToastItem["kind"], message: string) => void
+) {
+  await refreshMeetings();
+  if (p.meetingId === activeId) {
+    setActiveMeeting(await api.getMeeting(p.meetingId));
+  }
+  if (p.reason === "auto-title" && p.title) {
+    pushToast("info", `Titled meeting "${p.title}"`);
+  }
+}
+
+function handleTrayToggle(
+  isRecording: boolean,
+  start: (reuseActiveIfDraft?: boolean) => Promise<void>,
+  stop: () => Promise<void>
+) {
+  if (isRecording) void stop();
+  else void start(true);
+}
+
+interface UseTauriEventsParams {
+  activeMeetingIdRef: React.MutableRefObject<string | null>;
+  activeStreamIdRef: React.MutableRefObject<StreamIdsRefValue>;
+  enhancingMeetingIdRef: React.MutableRefObject<string | null>;
+  askingMeetingIdRef: React.MutableRefObject<string | null>;
+  isRecordingRef: React.MutableRefObject<boolean>;
+  setActiveMeeting: React.Dispatch<React.SetStateAction<MeetingDetail | null>>;
+  setMicLevel: React.Dispatch<React.SetStateAction<number>>;
+  setSystemLevel: React.Dispatch<React.SetStateAction<number>>;
+  setElapsedSecs: React.Dispatch<React.SetStateAction<number>>;
+  setIsPaused: React.Dispatch<React.SetStateAction<boolean>>;
+  setTranscriptionProgress: React.Dispatch<React.SetStateAction<string | null>>;
+  setLiveNotesStatusText: React.Dispatch<React.SetStateAction<string | null>>;
+  setLiveNotesStreamText: React.Dispatch<React.SetStateAction<string>>;
+  setEnhanceStreamId: React.Dispatch<React.SetStateAction<string | null>>;
+  setEnhancingMeetingId: React.Dispatch<React.SetStateAction<string | null>>;
+  setEnhanceStreamText: React.Dispatch<React.SetStateAction<string>>;
+  setQaStreamingText: React.Dispatch<React.SetStateAction<string>>;
+  setDetectedApp: React.Dispatch<React.SetStateAction<string | null>>;
+  refreshMeetings: () => Promise<MeetingSummary[]>;
+  handleStartRecording: (reuseActiveIfDraft?: boolean) => Promise<void>;
+  handleStopRecording: () => Promise<void>;
+  pushToast: (kind: ToastItem["kind"], message: string) => void;
+}
+
+export function useTauriEvents(params: UseTauriEventsParams) {
+  const {
+    activeMeetingIdRef,
+    activeStreamIdRef,
+    enhancingMeetingIdRef,
+    askingMeetingIdRef,
+    isRecordingRef,
+    setActiveMeeting,
+    setMicLevel,
+    setSystemLevel,
+    setElapsedSecs,
+    setIsPaused,
+    setTranscriptionProgress,
+    setLiveNotesStatusText,
+    setLiveNotesStreamText,
+    setEnhanceStreamId,
+    setEnhancingMeetingId,
+    setEnhanceStreamText,
+    setQaStreamingText,
+    setDetectedApp,
+    refreshMeetings,
+    handleStartRecording,
+    handleStopRecording,
+    pushToast,
+  } = params;
+
+  useEffect(() => {
+    const unlisteners: Array<() => void> = [];
+    const track = (p: Promise<() => void>) => {
+      void p.then((u) => unlisteners.push(u));
+    };
+
+    track(
+      listenEvent<AudioLevelPayload>("audio-level", (p) => {
+        setMicLevel(p.micLevel);
+        setSystemLevel(p.systemLevel);
+        setElapsedSecs(p.elapsedSecs);
+        setIsPaused(p.isPaused);
+      })
+    );
+
+    track(
+      listenEvent<AudioCaptureWarningPayload>("audio-capture-warning", (p) => {
+        pushToast("error", p.message);
+      })
+    );
+
+    track(
+      listenEvent<TranscriptSegment>("transcript-segment", (seg) => {
+        if (seg.meetingId === activeMeetingIdRef.current) {
+          setActiveMeeting((prev) => appendLiveSegment(prev, seg));
+        }
+      })
+    );
+
+    track(
+      listenEvent<LiveSttStatusPayload>("live-stt-status", (p) => {
+        applyLiveSttStatus(p, activeMeetingIdRef.current, setTranscriptionProgress);
+      })
+    );
+
+    track(
+      listenEvent<LiveNotesStatusPayload>("live-notes-status", (p) => {
+        applyLiveNotesStatus(p, activeMeetingIdRef.current, setLiveNotesStreamText, setLiveNotesStatusText);
+      })
+    );
+
+    track(
+      listenEvent<LiveNotesUpdatedPayload>("live-notes-updated", (p) => {
+        applyLiveNotesUpdate(p, activeMeetingIdRef.current, setLiveNotesStreamText, setActiveMeeting);
+      })
+    );
+
+    track(
+      listenEvent<TranscriptionProgressPayload>("transcription-progress", (p) => {
+        applyTranscriptionProgress(p, setTranscriptionProgress, pushToast);
+      })
+    );
+
+    track(
+      listenEvent<string>("transcription-complete", async (meetingId) => {
+        setTranscriptionProgress(null);
+        await refreshMeetings();
+        if (meetingId === activeMeetingIdRef.current) {
+          setActiveMeeting(await api.getMeeting(meetingId));
+        }
+      })
+    );
+
+    track(
+      listenEvent<AutoEnhanceStatusPayload>("auto-enhance-status", (p) => {
+        applyAutoEnhanceStatus(
+          p,
+          activeStreamIdRef,
+          setEnhanceStreamId,
+          setEnhancingMeetingId,
+          setEnhanceStreamText,
+          pushToast
+        );
+      })
+    );
+
+    track(
+      listenEvent<MeetingUpdatedPayload>("meeting-updated", (p) => {
+        void applyMeetingUpdated(p, activeMeetingIdRef.current, refreshMeetings, setActiveMeeting, pushToast);
+      })
+    );
+
+    track(
+      listenEvent<LlmStreamChunkPayload>("llm-stream-chunk", (chunk) => {
+        applyLlmStreamChunk(
+          chunk,
+          { activeStreamIdRef, activeMeetingIdRef, enhancingMeetingIdRef, askingMeetingIdRef },
+          { setEnhanceStreamText, setQaStreamingText, setLiveNotesStreamText }
+        );
+      })
+    );
+
+    track(
+      listenEvent<MeetingDetectedPayload>("meeting-detected", (p) => {
+        if (!isRecordingRef.current) setDetectedApp(p.appName);
+      })
+    );
+
+    track(
+      listenEvent<string>("tray-toggle-recording", () => {
+        handleTrayToggle(isRecordingRef.current, handleStartRecording, handleStopRecording);
+      })
+    );
+
+    return () => {
+      unlisteners.forEach((fn) => fn());
+    };
+  }, [refreshMeetings, handleStartRecording, handleStopRecording, pushToast]);
+}

@@ -1,0 +1,306 @@
+import React from "react";
+import { Check, Edit2, GitMerge, RefreshCw, Search, X } from "lucide-react";
+import type { MeetingDetail, Speaker } from "../../types";
+
+function TranscriptSearchInput({
+  value,
+  matchCount,
+  onChange,
+}: {
+  value: string;
+  matchCount: number;
+  onChange: (val: string) => void;
+}) {
+  return (
+    <div
+      className="flex items-center gap-1.5 px-2.5 py-1 rounded-lg border"
+      style={{
+        backgroundColor: "var(--bg-canvas)",
+        borderColor: "var(--border-hairline)",
+      }}
+    >
+      <Search className="w-3.5 h-3.5 shrink-0" style={{ color: "var(--ink-muted)" }} />
+      <input
+        type="text"
+        value={value}
+        onChange={(e) => onChange(e.target.value)}
+        placeholder="Search transcript..."
+        aria-label="Search transcript"
+        className="flex-1 min-w-0 bg-transparent border-none outline-none text-[12.5px] placeholder:opacity-60"
+      />
+      {value.trim() && (
+        <>
+          <span className="font-mono-time text-[11px] shrink-0" style={{ color: "var(--ink-muted)" }}>
+            {matchCount}
+          </span>
+          <button
+            type="button"
+            onClick={() => onChange("")}
+            aria-label="Clear transcript search"
+            className="p-0.5 cursor-pointer shrink-0"
+            style={{ color: "var(--ink-muted)" }}
+          >
+            <X className="w-3 h-3" />
+          </button>
+        </>
+      )}
+    </div>
+  );
+}
+
+function SpeakerPills({
+  speakers,
+  selectedSpeaker,
+  onToggleSpeaker,
+  onStartEditSpeaker,
+}: {
+  speakers: Speaker[];
+  selectedSpeaker: string | null;
+  onToggleSpeaker: (speakerKey: string | null) => void;
+  onStartEditSpeaker: (sp: Speaker) => void;
+}) {
+  return (
+    <div className="flex flex-wrap items-center gap-1.5">
+      {speakers.map((sp) => {
+        const active = selectedSpeaker === sp.speakerKey;
+        return (
+          <div
+            key={sp.id}
+            className="inline-flex items-center gap-1 rounded-full px-2 py-0.5 text-[12px] border"
+            style={{
+              backgroundColor: active ? "var(--bg-active)" : "var(--bg-canvas)",
+              borderColor: active ? "var(--accent)" : "var(--border-hairline)",
+            }}
+          >
+            <button
+              type="button"
+              onClick={() => onToggleSpeaker(active ? null : sp.speakerKey)}
+              className="inline-flex items-center gap-1.5 cursor-pointer"
+            >
+              <span className="w-2 h-2 rounded-full" style={{ backgroundColor: sp.color }} />
+              <span>{sp.displayName}</span>
+            </button>
+            <button
+              type="button"
+              title={`Rename ${sp.displayName}`}
+              onClick={() => onStartEditSpeaker(sp)}
+              className="p-0.5 opacity-60 hover:opacity-100 cursor-pointer"
+            >
+              <Edit2 className="w-2.5 h-2.5" />
+            </button>
+          </div>
+        );
+      })}
+    </div>
+  );
+}
+
+function SpeakerEditorForm({
+  speakerDraft,
+  mergeTargets,
+  effectiveMergeTarget,
+  onChangeDraft,
+  onChangeMergeTarget,
+  onSave,
+  onMerge,
+  onCancel,
+}: {
+  speakerDraft: string;
+  mergeTargets: Speaker[];
+  effectiveMergeTarget: string;
+  onChangeDraft: (val: string) => void;
+  onChangeMergeTarget: (key: string) => void;
+  onSave: (e: React.FormEvent) => void;
+  onMerge: () => void;
+  onCancel: () => void;
+}) {
+  return (
+    <div className="space-y-1.5 pt-1">
+      <form onSubmit={onSave} className="flex items-center gap-1.5">
+        <input
+          type="text"
+          autoFocus
+          value={speakerDraft}
+          onChange={(e) => onChangeDraft(e.target.value)}
+          placeholder="Speaker name"
+          className="flex-1 min-w-0 px-2 py-1 text-[12.5px] rounded-md border outline-none"
+          style={{
+            backgroundColor: "var(--bg-canvas)",
+            borderColor: "var(--accent)",
+          }}
+        />
+        <button
+          type="submit"
+          title="Save speaker name"
+          className="p-1.5 rounded-md cursor-pointer"
+          style={{
+            backgroundColor: "var(--accent)",
+            color: "var(--accent-ink)",
+          }}
+        >
+          <Check className="w-3.5 h-3.5" />
+        </button>
+        <button
+          type="button"
+          onClick={onCancel}
+          title="Cancel"
+          className="p-1.5 rounded-md cursor-pointer"
+          style={{ color: "var(--ink-muted)" }}
+        >
+          <X className="w-3.5 h-3.5" />
+        </button>
+      </form>
+
+      {mergeTargets.length > 0 && (
+        <div className="flex items-center gap-1.5 text-[11.5px]">
+          <span className="shrink-0" style={{ color: "var(--ink-muted)" }}>
+            Merge into
+          </span>
+          <select
+            value={effectiveMergeTarget}
+            onChange={(e) => onChangeMergeTarget(e.target.value)}
+            aria-label="Merge speaker into"
+            className="flex-1 min-w-0 px-2 py-1 rounded-md border text-[12px] outline-none"
+            style={{
+              backgroundColor: "var(--bg-canvas)",
+              borderColor: "var(--border-hairline)",
+            }}
+          >
+            {mergeTargets.map((target) => (
+              <option key={target.speakerKey} value={target.speakerKey}>
+                {target.displayName}
+              </option>
+            ))}
+          </select>
+          <button
+            type="button"
+            onClick={onMerge}
+            className="inline-flex items-center gap-1 px-2 py-1 rounded-md border text-[11.5px] cursor-pointer shrink-0"
+            style={{
+              backgroundColor: "var(--bg-canvas)",
+              borderColor: "var(--border-strong)",
+              color: "var(--ink-primary)",
+            }}
+          >
+            <GitMerge className="w-3 h-3" />
+            Merge
+          </button>
+        </div>
+      )}
+    </div>
+  );
+}
+
+interface SpeakerBarProps {
+  meeting: MeetingDetail;
+  filteredCount: number;
+  transcriptSearch: string;
+  transcriptionProgress: string | null;
+  selectedSpeaker: string | null;
+  editingSpeaker: Speaker | null;
+  speakerDraft: string;
+  mergeTargets: Speaker[];
+  effectiveMergeTarget: string;
+  onChangeSearch: (val: string) => void;
+  onRetranscribe: () => void;
+  onSelectSpeaker: (key: string | null) => void;
+  onStartEditSpeaker: (sp: Speaker) => void;
+  onChangeSpeakerDraft: (val: string) => void;
+  onChangeMergeTarget: (key: string) => void;
+  onSaveSpeaker: (e: React.FormEvent) => void;
+  onMergeSpeaker: () => void;
+  onCancelEditSpeaker: () => void;
+}
+
+export const SpeakerBar: React.FC<SpeakerBarProps> = ({
+  meeting,
+  filteredCount,
+  transcriptSearch,
+  transcriptionProgress,
+  selectedSpeaker,
+  editingSpeaker,
+  speakerDraft,
+  mergeTargets,
+  effectiveMergeTarget,
+  onChangeSearch,
+  onRetranscribe,
+  onSelectSpeaker,
+  onStartEditSpeaker,
+  onChangeSpeakerDraft,
+  onChangeMergeTarget,
+  onSaveSpeaker,
+  onMergeSpeaker,
+  onCancelEditSpeaker,
+}) => {
+  const canRetranscribe = Boolean(meeting.audioPath && meeting.status !== "recording");
+  const isTranscribing = meeting.status === "transcribing";
+
+  return (
+    <div className="px-3.5 py-2.5 border-b space-y-2" style={{ borderColor: "var(--border-hairline)" }}>
+      <div className="flex flex-wrap items-center justify-between gap-2">
+        <span className="text-[12px]" style={{ color: "var(--ink-secondary)" }}>
+          {meeting.segments.length} segments
+          {meeting.speakers.length > 0 ? `, ${meeting.speakers.length} speakers` : ""}
+        </span>
+        {canRetranscribe && (
+          <button
+            type="button"
+            onClick={onRetranscribe}
+            disabled={isTranscribing}
+            className="inline-flex items-center gap-1 text-[12px] px-2 py-1 rounded-md border whitespace-nowrap shrink-0 cursor-pointer disabled:opacity-50"
+            style={{
+              borderColor: "var(--border-hairline)",
+              backgroundColor: "var(--bg-canvas)",
+              color: "var(--ink-primary)",
+            }}
+          >
+            <RefreshCw className={`w-3 h-3 ${isTranscribing ? "animate-spin" : ""}`} />
+            {isTranscribing ? "Processing..." : "Re-transcribe"}
+          </button>
+        )}
+      </div>
+
+      {meeting.segments.length > 0 && (
+        <TranscriptSearchInput
+          value={transcriptSearch}
+          matchCount={filteredCount}
+          onChange={onChangeSearch}
+        />
+      )}
+
+      {transcriptionProgress && (
+        <div
+          className="text-[12px] px-2.5 py-1.5 rounded-md"
+          style={{
+            backgroundColor: "var(--accent-subtle)",
+            color: "var(--accent)",
+          }}
+        >
+          {transcriptionProgress}
+        </div>
+      )}
+
+      {meeting.speakers.length > 0 && (
+        <SpeakerPills
+          speakers={meeting.speakers}
+          selectedSpeaker={selectedSpeaker}
+          onToggleSpeaker={onSelectSpeaker}
+          onStartEditSpeaker={onStartEditSpeaker}
+        />
+      )}
+
+      {editingSpeaker && (
+        <SpeakerEditorForm
+          speakerDraft={speakerDraft}
+          mergeTargets={mergeTargets}
+          effectiveMergeTarget={effectiveMergeTarget}
+          onChangeDraft={onChangeSpeakerDraft}
+          onChangeMergeTarget={onChangeMergeTarget}
+          onSave={onSaveSpeaker}
+          onMerge={onMergeSpeaker}
+          onCancel={onCancelEditSpeaker}
+        />
+      )}
+    </div>
+  );
+};

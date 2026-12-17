@@ -1,7 +1,7 @@
 import React, { useEffect, useState } from "react";
 import { Check, Cpu, Download, ShieldCheck, Sparkles } from "lucide-react";
 import type { HardwareInfo, ModelDownloadProgress, ModelStatus } from "../types";
-import { api, listenEvent } from "../lib/tauri";
+import { api, listenEvent } from "../lib";
 
 interface OnboardingWizardProps {
   isOpen: boolean;
@@ -17,6 +17,148 @@ const RECOMMENDED_PACK = [
   "diarization-seg",
   "diarization-emb",
 ];
+
+function HardwareSummaryCard({ hardware }: { hardware: HardwareInfo }) {
+  const gpuLabel = hardware.gpuName
+    ? `${hardware.gpuName} (${hardware.vramMb ?? "?"} MB VRAM)`
+    : `${hardware.os} ${hardware.arch}`;
+  const hasBigVram = Boolean(hardware.vramMb && hardware.vramMb >= 4000);
+  const stackLabel = hasBigVram
+    ? `${hardware.recommendedWhisperModel} (live + final pass on GPU)`
+    : `Whisper Small (live) + ${hardware.recommendedWhisperModel} (final pass)`;
+
+  return (
+    <div
+      className="p-4 rounded-xl border space-y-1.5"
+      style={{
+        backgroundColor: "var(--bg-sidebar)",
+        borderColor: "var(--border-hairline)",
+      }}
+    >
+      <div className="flex items-center gap-2 text-[13.5px] font-medium">
+        <Cpu className="w-4 h-4" style={{ color: "var(--accent)" }} />
+        {gpuLabel}
+      </div>
+      <p className="text-[13px] m-0" style={{ color: "var(--ink-secondary)" }}>
+        {hardware.recommendedBackend}. Suggested stack: {stackLabel} + ONNX Diarization (~1.1 GB
+        total).
+      </p>
+    </div>
+  );
+}
+
+function InstallProgressBanner({
+  currentId,
+  progress,
+}: {
+  currentId: string | null;
+  progress: ModelDownloadProgress;
+}) {
+  const hasTotal = Boolean(progress.totalBytes && progress.totalBytes > 0);
+  const pct = hasTotal
+    ? Math.round((progress.downloadedBytes / (progress.totalBytes as number)) * 100)
+    : 45;
+
+  return (
+    <div
+      className="p-3.5 rounded-xl border space-y-1.5"
+      style={{
+        backgroundColor: "var(--bg-surface)",
+        borderColor: "var(--border-hairline)",
+      }}
+    >
+      <div className="text-[13px] font-medium">
+        Installing {currentId} ({progress.stage})...
+      </div>
+      <div className="h-2 rounded-full overflow-hidden" style={{ backgroundColor: "var(--bg-sidebar)" }}>
+        <div
+          className="h-full transition-all"
+          style={{
+            width: `${pct}%`,
+            backgroundColor: "var(--accent)",
+          }}
+        />
+      </div>
+    </div>
+  );
+}
+
+function OnboardingActions({
+  installing,
+  allInstalled,
+  onComplete,
+  onOpenSettings,
+  onInstall,
+}: {
+  installing: boolean;
+  allInstalled: boolean;
+  onComplete: () => Promise<void>;
+  onOpenSettings: () => void;
+  onInstall: () => void;
+}) {
+  return (
+    <div className="flex flex-wrap items-center justify-between gap-3 pt-2">
+      <div className="flex items-center gap-2">
+        <button
+          type="button"
+          onClick={onComplete}
+          disabled={installing}
+          className="px-3.5 py-2 rounded-lg border text-[13px] cursor-pointer"
+          style={{
+            borderColor: "var(--border-strong)",
+            color: "var(--ink-secondary)",
+          }}
+        >
+          Skip for now
+        </button>
+        <button
+          type="button"
+          onClick={() => {
+            void onComplete();
+            onOpenSettings();
+          }}
+          disabled={installing}
+          className="px-3.5 py-2 rounded-lg border text-[13px] cursor-pointer"
+          style={{
+            borderColor: "var(--border-strong)",
+            color: "var(--ink-primary)",
+          }}
+        >
+          Use cloud / custom API
+        </button>
+      </div>
+
+      {allInstalled ? (
+        <button
+          type="button"
+          onClick={onComplete}
+          className="inline-flex items-center gap-1.5 px-4 py-2 rounded-lg text-[13.5px] font-medium cursor-pointer"
+          style={{
+            backgroundColor: "var(--accent)",
+            color: "var(--accent-ink)",
+          }}
+        >
+          <Check className="w-4 h-4" />
+          Get started
+        </button>
+      ) : (
+        <button
+          type="button"
+          disabled={installing}
+          onClick={onInstall}
+          className="inline-flex items-center gap-1.5 px-4 py-2 rounded-lg text-[13.5px] font-medium cursor-pointer disabled:opacity-55"
+          style={{
+            backgroundColor: "var(--accent)",
+            color: "var(--accent-ink)",
+          }}
+        >
+          <Download className="w-4 h-4" />
+          {installing ? "Downloading..." : "Download local models"}
+        </button>
+      )}
+    </div>
+  );
+}
 
 export const OnboardingWizard: React.FC<OnboardingWizardProps> = ({
   isOpen,
@@ -95,29 +237,7 @@ export const OnboardingWizard: React.FC<OnboardingWizardProps> = ({
           </p>
         </div>
 
-        {hardware && (
-          <div
-            className="p-4 rounded-xl border space-y-1.5"
-            style={{
-              backgroundColor: "var(--bg-sidebar)",
-              borderColor: "var(--border-hairline)",
-            }}
-          >
-            <div className="flex items-center gap-2 text-[13.5px] font-medium">
-              <Cpu className="w-4 h-4" style={{ color: "var(--accent)" }} />
-              {hardware.gpuName
-                ? `${hardware.gpuName} (${hardware.vramMb ?? "?"} MB VRAM)`
-                : `${hardware.os} ${hardware.arch}`}
-            </div>
-            <p className="text-[13px] m-0" style={{ color: "var(--ink-secondary)" }}>
-              {hardware.recommendedBackend}. Suggested stack:{" "}
-              {hardware.vramMb && hardware.vramMb >= 4000
-                ? `${hardware.recommendedWhisperModel} (live + final pass on GPU)`
-                : `Whisper Small (live) + ${hardware.recommendedWhisperModel} (final pass)`}{" "}
-              + ONNX Diarization (~1.1 GB total).
-            </p>
-          </div>
-        )}
+        {hardware && <HardwareSummaryCard hardware={hardware} />}
 
         <div className="space-y-2.5 text-[13.5px]">
           <div className="flex items-center gap-2.5">
@@ -131,33 +251,7 @@ export const OnboardingWizard: React.FC<OnboardingWizardProps> = ({
         </div>
 
         {installing && progress && (
-          <div
-            className="p-3.5 rounded-xl border space-y-1.5"
-            style={{
-              backgroundColor: "var(--bg-surface)",
-              borderColor: "var(--border-hairline)",
-            }}
-          >
-            <div className="text-[13px] font-medium">
-              Installing {currentId} ({progress.stage})...
-            </div>
-            <div
-              className="h-2 rounded-full overflow-hidden"
-              style={{ backgroundColor: "var(--bg-sidebar)" }}
-            >
-              <div
-                className="h-full transition-all"
-                style={{
-                  width: `${
-                    progress.totalBytes && progress.totalBytes > 0
-                      ? Math.round((progress.downloadedBytes / progress.totalBytes) * 100)
-                      : 45
-                  }%`,
-                  backgroundColor: "var(--accent)",
-                }}
-              />
-            </div>
-          </div>
+          <InstallProgressBanner currentId={currentId} progress={progress} />
         )}
 
         {errorMsg && (
@@ -173,66 +267,13 @@ export const OnboardingWizard: React.FC<OnboardingWizardProps> = ({
           </div>
         )}
 
-        <div className="flex flex-wrap items-center justify-between gap-3 pt-2">
-          <div className="flex items-center gap-2">
-            <button
-              type="button"
-              onClick={onComplete}
-              disabled={installing}
-              className="px-3.5 py-2 rounded-lg border text-[13px] cursor-pointer"
-              style={{
-                borderColor: "var(--border-strong)",
-                color: "var(--ink-secondary)",
-              }}
-            >
-              Skip for now
-            </button>
-            <button
-              type="button"
-              onClick={() => {
-                onComplete();
-                onOpenSettings();
-              }}
-              disabled={installing}
-              className="px-3.5 py-2 rounded-lg border text-[13px] cursor-pointer"
-              style={{
-                borderColor: "var(--border-strong)",
-                color: "var(--ink-primary)",
-              }}
-            >
-              Use cloud / custom API
-            </button>
-          </div>
-
-          {missingRecommended.length === 0 ? (
-            <button
-              type="button"
-              onClick={onComplete}
-              className="inline-flex items-center gap-1.5 px-4 py-2 rounded-lg text-[13.5px] font-medium cursor-pointer"
-              style={{
-                backgroundColor: "var(--accent)",
-                color: "var(--accent-ink)",
-              }}
-            >
-              <Check className="w-4 h-4" />
-              Get started
-            </button>
-          ) : (
-            <button
-              type="button"
-              disabled={installing}
-              onClick={handleInstallRecommended}
-              className="inline-flex items-center gap-1.5 px-4 py-2 rounded-lg text-[13.5px] font-medium cursor-pointer disabled:opacity-55"
-              style={{
-                backgroundColor: "var(--accent)",
-                color: "var(--accent-ink)",
-              }}
-            >
-              <Download className="w-4 h-4" />
-              {installing ? "Downloading..." : "Download local models"}
-            </button>
-          )}
-        </div>
+        <OnboardingActions
+          installing={installing}
+          allInstalled={missingRecommended.length === 0}
+          onComplete={onComplete}
+          onOpenSettings={onOpenSettings}
+          onInstall={handleInstallRecommended}
+        />
       </div>
     </div>
   );

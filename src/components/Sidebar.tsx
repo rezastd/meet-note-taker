@@ -62,6 +62,376 @@ function formatShortTime(iso: string, isEarlier: boolean): string {
   return d.toLocaleTimeString(undefined, { hour: "numeric", minute: "2-digit" });
 }
 
+function SidebarHeader({
+  strictLocalOnly,
+  onImportAudio,
+  onNewMeeting,
+  onClose,
+}: {
+  strictLocalOnly: boolean;
+  onImportAudio: () => void;
+  onNewMeeting: () => void;
+  onClose: () => void;
+}) {
+  return (
+    <div className="px-3 xl:px-4 pt-4 pb-3 flex items-center justify-between gap-1.5">
+      <div className="flex items-center gap-2 min-w-0">
+        <span
+          className="w-2.5 h-2.5 rounded-full inline-block shrink-0"
+          style={{ backgroundColor: "var(--accent)" }}
+        />
+        <div className="flex flex-col leading-none min-w-0">
+          <span className="font-serif-display text-[19px] font-medium tracking-tight">
+            Folio
+          </span>
+          <span
+            className="text-[10px] tracking-wide mt-0.5 truncate"
+            style={{ color: "var(--ink-secondary)" }}
+          >
+            by Za-Labs
+          </span>
+        </div>
+        {strictLocalOnly && (
+          <span
+            title="Strict Local-Only Mode active"
+            className="inline-flex items-center gap-1 text-[11px] px-1.5 py-0.5 rounded-full shrink-0 whitespace-nowrap"
+            style={{
+              backgroundColor: "var(--accent-subtle)",
+              color: "var(--accent)",
+            }}
+          >
+            <Lock className="w-2.5 h-2.5" />
+            <span className="hidden xl:inline">Local</span>
+          </span>
+        )}
+      </div>
+      <div className="flex items-center gap-0.5 shrink-0">
+        <button
+          type="button"
+          onClick={onImportAudio}
+          title="Import audio or video file"
+          className="p-1.5 rounded-md transition-colors cursor-pointer"
+          style={{ color: "var(--ink-secondary)" }}
+          onMouseEnter={(e) => (e.currentTarget.style.backgroundColor = "var(--bg-hover)")}
+          onMouseLeave={(e) => (e.currentTarget.style.backgroundColor = "transparent")}
+        >
+          <FileAudio className="w-4 h-4" />
+        </button>
+        <button
+          type="button"
+          onClick={onNewMeeting}
+          title="New meeting note"
+          className="p-1.5 rounded-md transition-colors cursor-pointer"
+          style={{ color: "var(--ink-primary)" }}
+          onMouseEnter={(e) => (e.currentTarget.style.backgroundColor = "var(--bg-hover)")}
+          onMouseLeave={(e) => (e.currentTarget.style.backgroundColor = "transparent")}
+        >
+          <Plus className="w-4 h-4" />
+        </button>
+        <button
+          type="button"
+          onClick={onClose}
+          title="Collapse sidebar"
+          aria-label="Collapse sidebar"
+          className="p-1.5 rounded-md transition-colors cursor-pointer"
+          style={{ color: "var(--ink-secondary)" }}
+          onMouseEnter={(e) => (e.currentTarget.style.backgroundColor = "var(--bg-hover)")}
+          onMouseLeave={(e) => (e.currentTarget.style.backgroundColor = "transparent")}
+        >
+          <PanelLeftClose className="w-4 h-4" />
+        </button>
+      </div>
+    </div>
+  );
+}
+
+function SidebarSearchAndTags({
+  searchQuery,
+  allTags,
+  selectedTag,
+  onSearchChange,
+  onSelectTag,
+}: {
+  searchQuery: string;
+  allTags: string[];
+  selectedTag: string | null;
+  onSearchChange: (q: string) => void;
+  onSelectTag: (tag: string | null) => void;
+}) {
+  return (
+    <div className="px-3 pb-3 space-y-2">
+      <div
+        className="flex items-center gap-2 px-2.5 py-1.5 rounded-lg border"
+        style={{
+          backgroundColor: "var(--bg-canvas)",
+          borderColor: "var(--border-hairline)",
+        }}
+      >
+        <Search className="w-3.5 h-3.5 shrink-0" style={{ color: "var(--ink-muted)" }} />
+        <input
+          type="search"
+          value={searchQuery}
+          onChange={(e) => onSearchChange(e.target.value)}
+          placeholder="Search notes & transcripts..."
+          className="w-full min-w-0 bg-transparent text-[13px] border-none outline-none placeholder:opacity-60"
+        />
+      </div>
+      {allTags.length > 0 && (
+        <div className="flex flex-wrap items-center gap-1 max-h-[64px] overflow-y-auto">
+          <button
+            type="button"
+            onClick={() => onSelectTag(null)}
+            className="px-2 py-0.5 rounded-full text-[11px] border cursor-pointer transition-colors"
+            style={{
+              backgroundColor: selectedTag === null ? "var(--bg-active)" : "transparent",
+              borderColor: selectedTag === null ? "var(--accent)" : "var(--border-hairline)",
+              color: selectedTag === null ? "var(--accent)" : "var(--ink-secondary)",
+            }}
+          >
+            All
+          </button>
+          {allTags.map((tag) => {
+            const active = selectedTag === tag;
+            return (
+              <button
+                key={tag}
+                type="button"
+                onClick={() => onSelectTag(active ? null : tag)}
+                className="px-2 py-0.5 rounded-full text-[11px] border cursor-pointer transition-colors truncate max-w-[120px]"
+                style={{
+                  backgroundColor: active ? "var(--bg-active)" : "transparent",
+                  borderColor: active ? "var(--accent)" : "var(--border-hairline)",
+                  color: active ? "var(--accent)" : "var(--ink-secondary)",
+                }}
+              >
+                #{tag}
+              </button>
+            );
+          })}
+        </div>
+      )}
+    </div>
+  );
+}
+
+function SidebarMeetingTags({ tags }: { tags: string[] }) {
+  if (tags.length === 0) return null;
+  return (
+    <div className="flex flex-wrap items-center gap-1 mt-1">
+      {tags.slice(0, 3).map((tag) => (
+        <span
+          key={tag}
+          className="text-[10.5px] px-1.5 py-0 rounded-full border truncate max-w-[96px]"
+          style={{
+            backgroundColor: "var(--bg-canvas)",
+            borderColor: "var(--border-hairline)",
+            color: "var(--ink-muted)",
+          }}
+        >
+          #{tag}
+        </span>
+      ))}
+      {tags.length > 3 && (
+        <span className="text-[10.5px]" style={{ color: "var(--ink-muted)" }}>
+          +{tags.length - 3}
+        </span>
+      )}
+    </div>
+  );
+}
+
+function SidebarMeetingItem({
+  meeting,
+  isActive,
+  isLive,
+  isEarlier,
+  onSelect,
+  onRequestDelete,
+}: {
+  meeting: MeetingSummary;
+  isActive: boolean;
+  isLive: boolean;
+  isEarlier: boolean;
+  onSelect: (id: string) => void;
+  onRequestDelete: (meeting: MeetingSummary) => void;
+}) {
+  return (
+    <div
+      onClick={() => onSelect(meeting.id)}
+      role="button"
+      tabIndex={0}
+      onKeyDown={(e) => {
+        if (e.key === "Enter" || e.key === " ") {
+          e.preventDefault();
+          onSelect(meeting.id);
+        }
+      }}
+      className="group relative px-2.5 py-2 rounded-lg cursor-pointer transition-colors"
+      style={{
+        backgroundColor: isActive ? "var(--bg-active)" : "transparent",
+      }}
+      onMouseEnter={(e) => {
+        if (!isActive) e.currentTarget.style.backgroundColor = "var(--bg-hover)";
+      }}
+      onMouseLeave={(e) => {
+        if (!isActive) e.currentTarget.style.backgroundColor = "transparent";
+      }}
+    >
+      <div className="flex items-center justify-between gap-2">
+        <div className="flex items-center gap-1.5 min-w-0">
+          {isLive && (
+            <span
+              className="w-2 h-2 rounded-full shrink-0 animate-pulse"
+              style={{ backgroundColor: "var(--recording)" }}
+            />
+          )}
+          <span
+            className="text-[13.5px] font-medium truncate"
+            style={{ color: "var(--ink-primary)" }}
+          >
+            {meeting.title}
+          </span>
+        </div>
+        <div className="flex items-center gap-1 shrink-0">
+          {meeting.localOnly && (
+            <Lock className="w-3 h-3" style={{ color: "var(--ink-muted)" }} />
+          )}
+          <span className="text-[11.5px]" style={{ color: "var(--ink-muted)" }}>
+            {formatShortTime(meeting.createdAt, isEarlier)}
+          </span>
+          {!isLive && (
+            <button
+              type="button"
+              aria-label="Delete meeting"
+              onClick={(e) => {
+                e.stopPropagation();
+                onRequestDelete(meeting);
+              }}
+              className="opacity-0 group-hover:opacity-100 p-0.5 rounded transition-opacity cursor-pointer"
+              style={{ color: "var(--ink-muted)" }}
+            >
+              <Trash2 className="w-3.5 h-3.5" />
+            </button>
+          )}
+        </div>
+      </div>
+      {meeting.preview && (
+        <p className="text-[12px] truncate mt-0.5 m-0" style={{ color: "var(--ink-secondary)" }}>
+          {meeting.preview}
+        </p>
+      )}
+      <SidebarMeetingTags tags={meeting.tags} />
+    </div>
+  );
+}
+
+function SidebarMeetingList({
+  groups,
+  hasFilter,
+  selectedTag,
+  activeMeetingId,
+  recordingMeetingId,
+  onSelectTag,
+  onSelectMeeting,
+  onRequestDeleteMeeting,
+}: {
+  groups: { label: string; items: MeetingSummary[] }[];
+  hasFilter: boolean;
+  selectedTag: string | null;
+  activeMeetingId: string | null;
+  recordingMeetingId: string | null;
+  onSelectTag: (tag: string | null) => void;
+  onSelectMeeting: (id: string) => void;
+  onRequestDeleteMeeting: (meeting: MeetingSummary) => void;
+}) {
+  if (groups.length === 0) {
+    return (
+      <div className="flex-1 overflow-y-auto px-2 space-y-4 pb-4">
+        <div className="px-3 py-8 text-center text-[13px] space-y-2" style={{ color: "var(--ink-muted)" }}>
+          <div>
+            {hasFilter
+              ? "No meetings match your search or tag filter."
+              : "No meetings yet. Start recording or import a file."}
+          </div>
+          {selectedTag && (
+            <button
+              type="button"
+              onClick={() => onSelectTag(null)}
+              className="text-[12px] underline cursor-pointer"
+              style={{ color: "var(--accent)" }}
+            >
+              Clear tag filter
+            </button>
+          )}
+        </div>
+      </div>
+    );
+  }
+
+  return (
+    <div className="flex-1 overflow-y-auto px-2 space-y-4 pb-4">
+      {groups.map((group) => (
+        <div key={group.label}>
+          <div className="px-2.5 pb-1 text-[12px] font-medium" style={{ color: "var(--ink-muted)" }}>
+            {group.label}
+          </div>
+          <div className="space-y-0.5">
+            {group.items.map((m) => (
+              <SidebarMeetingItem
+                key={m.id}
+                meeting={m}
+                isActive={m.id === activeMeetingId}
+                isLive={m.id === recordingMeetingId}
+                isEarlier={group.label === "Earlier"}
+                onSelect={onSelectMeeting}
+                onRequestDelete={onRequestDeleteMeeting}
+              />
+            ))}
+          </div>
+        </div>
+      ))}
+    </div>
+  );
+}
+
+function SidebarFooter({
+  onOpenModels,
+  onOpenSettings,
+}: {
+  onOpenModels: () => void;
+  onOpenSettings: () => void;
+}) {
+  return (
+    <div
+      className="p-2.5 border-t flex items-center justify-between gap-1"
+      style={{ borderColor: "var(--border-hairline)" }}
+    >
+      <button
+        type="button"
+        onClick={onOpenModels}
+        className="flex-1 flex items-center justify-center gap-1.5 px-2 py-1.5 rounded-lg text-[13px] whitespace-nowrap transition-colors cursor-pointer"
+        style={{ color: "var(--ink-secondary)" }}
+        onMouseEnter={(e) => (e.currentTarget.style.backgroundColor = "var(--bg-hover)")}
+        onMouseLeave={(e) => (e.currentTarget.style.backgroundColor = "transparent")}
+      >
+        <Cpu className="w-3.5 h-3.5 shrink-0" />
+        Models
+      </button>
+      <button
+        type="button"
+        onClick={onOpenSettings}
+        className="flex-1 flex items-center justify-center gap-1.5 px-2 py-1.5 rounded-lg text-[13px] whitespace-nowrap transition-colors cursor-pointer"
+        style={{ color: "var(--ink-secondary)" }}
+        onMouseEnter={(e) => (e.currentTarget.style.backgroundColor = "var(--bg-hover)")}
+        onMouseLeave={(e) => (e.currentTarget.style.backgroundColor = "transparent")}
+      >
+        <Settings className="w-3.5 h-3.5 shrink-0" />
+        Settings
+      </button>
+    </div>
+  );
+}
+
 export const Sidebar: React.FC<SidebarProps> = ({
   meetings,
   allTags,
@@ -87,6 +457,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
     ? meetings.filter((m) => m.tags.includes(selectedTag))
     : meetings;
   const groups = groupMeetings(visibleMeetings);
+  const hasFilter = Boolean(searchQuery.trim() || selectedTag);
 
   return (
     <aside
@@ -96,299 +467,30 @@ export const Sidebar: React.FC<SidebarProps> = ({
         borderColor: "var(--border-hairline)",
       }}
     >
-      {/* Top brand & actions */}
-      <div className="px-3 xl:px-4 pt-4 pb-3 flex items-center justify-between gap-1.5">
-        <div className="flex items-center gap-2 min-w-0">
-          <span
-            className="w-2.5 h-2.5 rounded-full inline-block shrink-0"
-            style={{ backgroundColor: "var(--accent)" }}
-          />
-          <div className="flex flex-col leading-none min-w-0">
-            <span className="font-serif-display text-[19px] font-medium tracking-tight">
-              Folio
-            </span>
-            <span
-              className="text-[10px] tracking-wide mt-0.5 truncate"
-              style={{ color: "var(--ink-secondary)" }}
-            >
-              by Za-Labs
-            </span>
-          </div>
-          {strictLocalOnly && (
-            <span
-              title="Strict Local-Only Mode active"
-              className="inline-flex items-center gap-1 text-[11px] px-1.5 py-0.5 rounded-full shrink-0 whitespace-nowrap"
-              style={{
-                backgroundColor: "var(--accent-subtle)",
-                color: "var(--accent)",
-              }}
-            >
-              <Lock className="w-2.5 h-2.5" />
-              <span className="hidden xl:inline">Local</span>
-            </span>
-          )}
-        </div>
-        <div className="flex items-center gap-0.5 shrink-0">
-          <button
-            type="button"
-            onClick={onImportAudio}
-            title="Import audio or video file"
-            className="p-1.5 rounded-md transition-colors cursor-pointer"
-            style={{ color: "var(--ink-secondary)" }}
-            onMouseEnter={(e) => (e.currentTarget.style.backgroundColor = "var(--bg-hover)")}
-            onMouseLeave={(e) => (e.currentTarget.style.backgroundColor = "transparent")}
-          >
-            <FileAudio className="w-4 h-4" />
-          </button>
-          <button
-            type="button"
-            onClick={onNewMeeting}
-            title="New meeting note"
-            className="p-1.5 rounded-md transition-colors cursor-pointer"
-            style={{ color: "var(--ink-primary)" }}
-            onMouseEnter={(e) => (e.currentTarget.style.backgroundColor = "var(--bg-hover)")}
-            onMouseLeave={(e) => (e.currentTarget.style.backgroundColor = "transparent")}
-          >
-            <Plus className="w-4 h-4" />
-          </button>
-          <button
-            type="button"
-            onClick={onClose}
-            title="Collapse sidebar"
-            aria-label="Collapse sidebar"
-            className="p-1.5 rounded-md transition-colors cursor-pointer"
-            style={{ color: "var(--ink-secondary)" }}
-            onMouseEnter={(e) => (e.currentTarget.style.backgroundColor = "var(--bg-hover)")}
-            onMouseLeave={(e) => (e.currentTarget.style.backgroundColor = "transparent")}
-          >
-            <PanelLeftClose className="w-4 h-4" />
-          </button>
-        </div>
-      </div>
-
-      {/* Instant FTS5 Search & Tag Filters */}
-      <div className="px-3 pb-3 space-y-2">
-        <div
-          className="flex items-center gap-2 px-2.5 py-1.5 rounded-lg border"
-          style={{
-            backgroundColor: "var(--bg-canvas)",
-            borderColor: "var(--border-hairline)",
-          }}
-        >
-          <Search className="w-3.5 h-3.5 shrink-0" style={{ color: "var(--ink-muted)" }} />
-          <input
-            type="search"
-            value={searchQuery}
-            onChange={(e) => onSearchChange(e.target.value)}
-            placeholder="Search notes & transcripts..."
-            className="w-full min-w-0 bg-transparent text-[13px] border-none outline-none placeholder:opacity-60"
-          />
-        </div>
-        {allTags.length > 0 && (
-          <div className="flex flex-wrap items-center gap-1 max-h-[64px] overflow-y-auto">
-            <button
-              type="button"
-              onClick={() => onSelectTag(null)}
-              className="px-2 py-0.5 rounded-full text-[11px] border cursor-pointer transition-colors"
-              style={{
-                backgroundColor: selectedTag === null ? "var(--bg-active)" : "transparent",
-                borderColor: selectedTag === null ? "var(--accent)" : "var(--border-hairline)",
-                color: selectedTag === null ? "var(--accent)" : "var(--ink-secondary)",
-              }}
-            >
-              All
-            </button>
-            {allTags.map((tag) => {
-              const active = selectedTag === tag;
-              return (
-                <button
-                  key={tag}
-                  type="button"
-                  onClick={() => onSelectTag(active ? null : tag)}
-                  className="px-2 py-0.5 rounded-full text-[11px] border cursor-pointer transition-colors truncate max-w-[120px]"
-                  style={{
-                    backgroundColor: active ? "var(--bg-active)" : "transparent",
-                    borderColor: active ? "var(--accent)" : "var(--border-hairline)",
-                    color: active ? "var(--accent)" : "var(--ink-secondary)",
-                  }}
-                >
-                  #{tag}
-                </button>
-              );
-            })}
-          </div>
-        )}
-      </div>
-
-      {/* Meeting List */}
-      <div className="flex-1 overflow-y-auto px-2 space-y-4 pb-4">
-        {groups.length === 0 ? (
-          <div className="px-3 py-8 text-center text-[13px] space-y-2" style={{ color: "var(--ink-muted)" }}>
-            <div>
-              {searchQuery.trim() || selectedTag
-                ? "No meetings match your search or tag filter."
-                : "No meetings yet. Start recording or import a file."}
-            </div>
-            {selectedTag && (
-              <button
-                type="button"
-                onClick={() => onSelectTag(null)}
-                className="text-[12px] underline cursor-pointer"
-                style={{ color: "var(--accent)" }}
-              >
-                Clear tag filter
-              </button>
-            )}
-          </div>
-        ) : (
-          groups.map((group) => (
-            <div key={group.label}>
-              <div
-                className="px-2.5 pb-1 text-[12px] font-medium"
-                style={{ color: "var(--ink-muted)" }}
-              >
-                {group.label}
-              </div>
-              <div className="space-y-0.5">
-                {group.items.map((m) => {
-                  const isActive = m.id === activeMeetingId;
-                  const isLive = m.id === recordingMeetingId;
-                  return (
-                    <div
-                      key={m.id}
-                      onClick={() => onSelectMeeting(m.id)}
-                      role="button"
-                      tabIndex={0}
-                      onKeyDown={(e) => {
-                        if (e.key === "Enter" || e.key === " ") {
-                          e.preventDefault();
-                          onSelectMeeting(m.id);
-                        }
-                      }}
-                      className="group relative px-2.5 py-2 rounded-lg cursor-pointer transition-colors"
-                      style={{
-                        backgroundColor: isActive ? "var(--bg-active)" : "transparent",
-                      }}
-                      onMouseEnter={(e) => {
-                        if (!isActive) e.currentTarget.style.backgroundColor = "var(--bg-hover)";
-                      }}
-                      onMouseLeave={(e) => {
-                        if (!isActive) e.currentTarget.style.backgroundColor = "transparent";
-                      }}
-                    >
-                      <div className="flex items-center justify-between gap-2">
-                        <div className="flex items-center gap-1.5 min-w-0">
-                          {isLive && (
-                            <span
-                              className="w-2 h-2 rounded-full shrink-0 animate-pulse"
-                              style={{ backgroundColor: "var(--recording)" }}
-                            />
-                          )}
-                          <span
-                            className="text-[13.5px] font-medium truncate"
-                            style={{
-                              color: isActive ? "var(--ink-primary)" : "var(--ink-primary)",
-                            }}
-                          >
-                            {m.title}
-                          </span>
-                        </div>
-                        <div className="flex items-center gap-1 shrink-0">
-                          {m.localOnly && (
-                            <Lock
-                              className="w-3 h-3"
-                              style={{ color: "var(--ink-muted)" }}
-                            />
-                          )}
-                          <span
-                            className="text-[11.5px]"
-                            style={{ color: "var(--ink-muted)" }}
-                          >
-                            {formatShortTime(m.createdAt, group.label === "Earlier")}
-                          </span>
-                          {!isLive && (
-                            <button
-                              type="button"
-                              aria-label="Delete meeting"
-                              onClick={(e) => {
-                                e.stopPropagation();
-                                onRequestDeleteMeeting(m);
-                              }}
-                              className="opacity-0 group-hover:opacity-100 p-0.5 rounded transition-opacity cursor-pointer"
-                              style={{ color: "var(--ink-muted)" }}
-                            >
-                              <Trash2 className="w-3.5 h-3.5" />
-                            </button>
-                          )}
-                        </div>
-                      </div>
-                      {m.preview && (
-                        <p
-                          className="text-[12px] truncate mt-0.5 m-0"
-                          style={{ color: "var(--ink-secondary)" }}
-                        >
-                          {m.preview}
-                        </p>
-                      )}
-                      {m.tags.length > 0 && (
-                        <div className="flex flex-wrap items-center gap-1 mt-1">
-                          {m.tags.slice(0, 3).map((tag) => (
-                            <span
-                              key={tag}
-                              className="text-[10.5px] px-1.5 py-0 rounded-full border truncate max-w-[96px]"
-                              style={{
-                                backgroundColor: "var(--bg-canvas)",
-                                borderColor: "var(--border-hairline)",
-                                color: "var(--ink-muted)",
-                              }}
-                            >
-                              #{tag}
-                            </span>
-                          ))}
-                          {m.tags.length > 3 && (
-                            <span className="text-[10.5px]" style={{ color: "var(--ink-muted)" }}>
-                              +{m.tags.length - 3}
-                            </span>
-                          )}
-                        </div>
-                      )}
-                    </div>
-                  );
-                })}
-              </div>
-            </div>
-          ))
-        )}
-      </div>
-
-      {/* Bottom utilities */}
-      <div
-        className="p-2.5 border-t flex items-center justify-between gap-1"
-        style={{ borderColor: "var(--border-hairline)" }}
-      >
-        <button
-          type="button"
-          onClick={onOpenModels}
-          className="flex-1 flex items-center justify-center gap-1.5 px-2 py-1.5 rounded-lg text-[13px] whitespace-nowrap transition-colors cursor-pointer"
-          style={{ color: "var(--ink-secondary)" }}
-          onMouseEnter={(e) => (e.currentTarget.style.backgroundColor = "var(--bg-hover)")}
-          onMouseLeave={(e) => (e.currentTarget.style.backgroundColor = "transparent")}
-        >
-          <Cpu className="w-3.5 h-3.5 shrink-0" />
-          Models
-        </button>
-        <button
-          type="button"
-          onClick={onOpenSettings}
-          className="flex-1 flex items-center justify-center gap-1.5 px-2 py-1.5 rounded-lg text-[13px] whitespace-nowrap transition-colors cursor-pointer"
-          style={{ color: "var(--ink-secondary)" }}
-          onMouseEnter={(e) => (e.currentTarget.style.backgroundColor = "var(--bg-hover)")}
-          onMouseLeave={(e) => (e.currentTarget.style.backgroundColor = "transparent")}
-        >
-          <Settings className="w-3.5 h-3.5 shrink-0" />
-          Settings
-        </button>
-      </div>
+      <SidebarHeader
+        strictLocalOnly={strictLocalOnly}
+        onImportAudio={onImportAudio}
+        onNewMeeting={onNewMeeting}
+        onClose={onClose}
+      />
+      <SidebarSearchAndTags
+        searchQuery={searchQuery}
+        allTags={allTags}
+        selectedTag={selectedTag}
+        onSearchChange={onSearchChange}
+        onSelectTag={onSelectTag}
+      />
+      <SidebarMeetingList
+        groups={groups}
+        hasFilter={hasFilter}
+        selectedTag={selectedTag}
+        activeMeetingId={activeMeetingId}
+        recordingMeetingId={recordingMeetingId}
+        onSelectTag={onSelectTag}
+        onSelectMeeting={onSelectMeeting}
+        onRequestDeleteMeeting={onRequestDeleteMeeting}
+      />
+      <SidebarFooter onOpenModels={onOpenModels} onOpenSettings={onOpenSettings} />
     </aside>
   );
 };

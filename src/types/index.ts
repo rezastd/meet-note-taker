@@ -61,6 +61,17 @@ export interface MeetingDetail {
   qaMessages: QaMessage[];
 }
 
+export interface MeetingPatch {
+  title?: string;
+  manualNotes?: string;
+  enhancedNotes?: string;
+  localOnly?: boolean;
+  language?: string;
+  summaryLanguage?: string;
+  templateId?: string;
+  tags?: string[];
+}
+
 export interface Template {
   id: string;
   name: string;
@@ -210,4 +221,16 @@ export interface MeetingUpdatedPayload {
   meetingId: string;
   reason: "auto-enhance" | "auto-title" | string;
   title?: string | null;
+}
+
+export interface ToastItem {
+  id: string;
+  kind: "error" | "success" | "info";
+  message: string;
+}
+
+export interface QaErrorState {
+  meetingId: string;
+  question: string;
+  message: string;
 }

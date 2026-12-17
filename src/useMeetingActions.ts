@@ -1,0 +1,243 @@
+import { useCallback } from "react";
+import { open } from "@tauri-apps/plugin-dialog";
+import type {
+  AppSettings,
+  MeetingDetail,
+  MeetingPatch,
+  MeetingSummary,
+  Speaker,
+  ToastItem,
+  TranscriptSegment,
+} from "./types";
+import { api, isTauriEnv } from "./lib";
+
+function appendSpeakerToMeeting(
+  prev: MeetingDetail | null,
+  targetId: string,
+  speaker: Speaker
+): MeetingDetail | null {
+  if (!prev || prev.id !== targetId) return prev;
+  return { ...prev, speakers: [...prev.speakers, speaker] };
+}
+
+function replaceSegmentInMeeting(
+  prev: MeetingDetail | null,
+  targetId: string,
+  updatedSeg: TranscriptSegment
+): MeetingDetail | null {
+  if (!prev || prev.id !== targetId) return prev;
+  return {
+    ...prev,
+    segments: prev.segments.map((s) => (s.id === updatedSeg.id ? updatedSeg : s)),
+  };
+}
+
+interface UseMeetingActionsParams {
+  activeMeeting: MeetingDetail | null;
+  activeMeetingIdRef: React.MutableRefObject<string | null>;
+  settings: AppSettings | null;
+  pendingDeleteMeeting: MeetingSummary | null;
+  setPendingDeleteMeeting: React.Dispatch<React.SetStateAction<MeetingSummary | null>>;
+  setActiveMeeting: React.Dispatch<React.SetStateAction<MeetingDetail | null>>;
+  setPlaybackTimeMs: React.Dispatch<React.SetStateAction<number | null>>;
+  setIsAudioPlaying: React.Dispatch<React.SetStateAction<boolean>>;
+  setIsDrawerOpen: React.Dispatch<React.SetStateAction<boolean>>;
+  setSettings: React.Dispatch<React.SetStateAction<AppSettings | null>>;
+  setLiveNotesStatusText: React.Dispatch<React.SetStateAction<string | null>>;
+  refreshMeetings: () => Promise<MeetingSummary[]>;
+  selectMeeting: (id: string) => Promise<void>;
+  pushToast: (kind: ToastItem["kind"], message: string) => void;
+}
+
+export function useMeetingActions({
+  activeMeeting,
+  activeMeetingIdRef,
+  settings,
+  pendingDeleteMeeting,
+  setPendingDeleteMeeting,
+  setActiveMeeting,
+  setPlaybackTimeMs,
+  setIsAudioPlaying,
+  setIsDrawerOpen,
+  setSettings,
+  setLiveNotesStatusText,
+  refreshMeetings,
+  selectMeeting,
+  pushToast,
+}: UseMeetingActionsParams) {
+  const handleNewMeeting = async () => {
+    try {
+      const m = await api.createMeeting();
+      await refreshMeetings();
+      setPlaybackTimeMs(null);
+      setIsAudioPlaying(false);
+      setActiveMeeting(m);
+    } catch (e) {
+      pushToast("error", String(e));
+    }
+  };
+
+  const handleImportAudio = async () => {
+    if (!isTauriEnv()) {
+      pushToast("error", "Audio file import is available in the desktop app.");
+      return;
+    }
+    try {
+      const selected = await open({
+        multiple: false,
+        filters: [
+          {
+            name: "Audio & Video",
+            extensions: ["wav", "mp3", "m4a", "flac", "ogg", "mp4", "webm"],
+          },
+        ],
+      });
+      if (typeof selected === "string") {
+        const m = await api.importAudioFile(selected);
+        await refreshMeetings();
+        setPlaybackTimeMs(null);
+        setIsAudioPlaying(false);
+        setActiveMeeting(m);
+        setIsDrawerOpen(true);
+      }
+    } catch (e) {
+      pushToast("error", String(e));
+    }
+  };
+
+  const handleConfirmDeleteMeeting = async () => {
+    const target = pendingDeleteMeeting;
+    if (!target) return;
+    setPendingDeleteMeeting(null);
+    try {
+      await api.deleteMeeting(target.id);
+      const list = await refreshMeetings();
+      if (activeMeetingIdRef.current === target.id) {
+        setPlaybackTimeMs(null);
+        setIsAudioPlaying(false);
+        if (list.length > 0) await selectMeeting(list[0].id);
+        else setActiveMeeting(null);
+      }
+      pushToast("info", `Deleted "${target.title}".`);
+    } catch (e) {
+      pushToast("error", String(e));
+    }
+  };
+
+  const handleUpdateMeeting = useCallback(
+    async (meetingId: string, patch: MeetingPatch) => {
+      try {
+        const updated = await api.updateMeeting({ id: meetingId, ...patch });
+        if (activeMeetingIdRef.current === meetingId) setActiveMeeting(updated);
+        await refreshMeetings();
+      } catch (e) {
+        pushToast("error", String(e));
+      }
+    },
+    [activeMeetingIdRef, refreshMeetings, setActiveMeeting, pushToast]
+  );
+
+  const handleRenameSpeaker = async (speakerKey: string, newName: string) => {
+    if (!activeMeeting) return;
+    const targetId = activeMeeting.id;
+    try {
+      const speakers = await api.renameSpeaker(targetId, speakerKey, newName);
+      if (activeMeetingIdRef.current === targetId) {
+        setActiveMeeting((prev) => (prev && prev.id === targetId ? { ...prev, speakers } : prev));
+      }
+    } catch (e) {
+      pushToast("error", String(e));
+    }
+  };
+
+  const handleAddSpeaker = async (displayName: string): Promise<Speaker | null> => {
+    if (!activeMeeting) return null;
+    const targetId = activeMeeting.id;
+    try {
+      const created = await api.addSpeaker(targetId, displayName);
+      if (activeMeetingIdRef.current === targetId) {
+        setActiveMeeting((prev) => appendSpeakerToMeeting(prev, targetId, created));
+      }
+      return created;
+    } catch (e) {
+      pushToast("error", String(e));
+      return null;
+    }
+  };
+
+  const handleMergeSpeakers = async (fromSpeakerKey: string, intoSpeakerKey: string) => {
+    if (!activeMeeting) return;
+    const targetId = activeMeeting.id;
+    try {
+      const updated = await api.mergeSpeakers(targetId, fromSpeakerKey, intoSpeakerKey);
+      if (activeMeetingIdRef.current === targetId) setActiveMeeting(updated);
+      await refreshMeetings();
+      pushToast("info", "Merged speaker segments.");
+    } catch (e) {
+      pushToast("error", String(e));
+    }
+  };
+
+  const handleUpdateSegment = async (
+    segmentId: string,
+    patch: { text?: string; speakerKey?: string }
+  ) => {
+    if (!activeMeeting) return;
+    const targetId = activeMeeting.id;
+    try {
+      const updatedSeg = await api.updateTranscriptSegment({
+        meetingId: targetId,
+        segmentId,
+        ...patch,
+      });
+      if (activeMeetingIdRef.current === targetId) {
+        setActiveMeeting((prev) => replaceSegmentInMeeting(prev, targetId, updatedSeg));
+      }
+      await refreshMeetings();
+    } catch (e) {
+      pushToast("error", String(e));
+    }
+  };
+
+  const handleRetranscribe = async () => {
+    if (!activeMeeting) return;
+    const targetId = activeMeeting.id;
+    try {
+      setActiveMeeting((prev) =>
+        prev && prev.id === targetId ? { ...prev, status: "transcribing" } : prev
+      );
+      await api.retranscribeMeeting(targetId);
+    } catch (e) {
+      pushToast("error", String(e));
+      if (activeMeetingIdRef.current === targetId) {
+        setActiveMeeting(await api.getMeeting(targetId));
+      }
+    }
+  };
+
+  const handleToggleLiveNotes = async () => {
+    if (!settings) return;
+    const next = !settings.liveNotesEnabled;
+    const updated = await api.updateSettings({ live_notes_enabled: String(next) });
+    setSettings(updated);
+    if (!next) setLiveNotesStatusText(null);
+  };
+
+  const completeOnboarding = async () => {
+    setSettings(await api.updateSettings({ onboarding_completed: "true" }));
+  };
+
+  return {
+    handleNewMeeting,
+    handleImportAudio,
+    handleConfirmDeleteMeeting,
+    handleUpdateMeeting,
+    handleRenameSpeaker,
+    handleAddSpeaker,
+    handleMergeSpeakers,
+    handleUpdateSegment,
+    handleRetranscribe,
+    handleToggleLiveNotes,
+    completeOnboarding,
+  };
+}
