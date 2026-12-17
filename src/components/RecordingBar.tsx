@@ -4,6 +4,7 @@ import { Mic, Moon, Pause, Play, Plus, Square, Volume2 } from "lucide-react";
 interface RecordingBarProps {
   isRecording: boolean;
   isPaused: boolean;
+  isStopping?: boolean;
   elapsedSecs: number;
   micLevel: number;
   systemLevel: number;
@@ -50,6 +51,7 @@ const LevelBars: React.FC<{ level: number; active: boolean }> = ({ level, active
 export const RecordingBar: React.FC<RecordingBarProps> = ({
   isRecording,
   isPaused,
+  isStopping = false,
   elapsedSecs,
   micLevel,
   systemLevel,
@@ -81,20 +83,22 @@ export const RecordingBar: React.FC<RecordingBarProps> = ({
             <button
               type="button"
               onClick={onStopRecording}
-              className="flex items-center gap-2 px-3.5 py-1.5 rounded-full text-[13px] font-medium whitespace-nowrap shrink-0 cursor-pointer transition-opacity hover:opacity-90"
+              disabled={isStopping}
+              className="flex items-center gap-2 px-3.5 py-1.5 rounded-full text-[13px] font-medium whitespace-nowrap shrink-0 cursor-pointer transition-opacity hover:opacity-90 disabled:opacity-60 disabled:cursor-not-allowed"
               style={{
                 backgroundColor: "var(--recording)",
                 color: "#FFFFFF",
               }}
             >
               <Square className="w-3.5 h-3.5 fill-current shrink-0" />
-              Stop
+              {isStopping ? "Stopping..." : "Stop"}
             </button>
 
             <button
               type="button"
               onClick={isPaused ? onResumeRecording : onPauseRecording}
-              className="flex items-center gap-1.5 px-3 py-1.5 rounded-full border text-[13px] font-medium whitespace-nowrap shrink-0 cursor-pointer transition-colors"
+              disabled={isStopping}
+              className="flex items-center gap-1.5 px-3 py-1.5 rounded-full border text-[13px] font-medium whitespace-nowrap shrink-0 cursor-pointer transition-colors disabled:opacity-60 disabled:cursor-not-allowed"
               style={{
                 backgroundColor: isPaused ? "var(--accent-subtle)" : "var(--bg-surface)",
                 borderColor: isPaused ? "var(--accent)" : "var(--border-strong)",

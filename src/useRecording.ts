@@ -42,6 +42,7 @@ export function useRecording({
 }: UseRecordingParams) {
   const [isRecording, setIsRecording] = useState(false);
   const [isPaused, setIsPaused] = useState(false);
+  const [isStopping, setIsStopping] = useState(false);
   const [recordingMeetingId, setRecordingMeetingId] = useState<string | null>(null);
   const [elapsedSecs, setElapsedSecs] = useState(0);
   const [micLevel, setMicLevel] = useState(0);
@@ -49,9 +50,46 @@ export function useRecording({
   const [detectedApp, setDetectedApp] = useState<string | null>(null);
 
   const isRecordingRef = useRef(false);
+  const isStoppingRef = useRef(false);
   useEffect(() => {
     isRecordingRef.current = isRecording;
   }, [isRecording]);
+
+  const resetRecordingUiState = useCallback(() => {
+    setIsRecording(false);
+    setIsPaused(false);
+    setRecordingMeetingId(null);
+    setMicLevel(0);
+    setSystemLevel(0);
+    setLiveNotesStatusText(null);
+    setLiveNotesErrorText(null);
+    setLiveNotesStreamText("");
+  }, [setLiveNotesStatusText, setLiveNotesErrorText, setLiveNotesStreamText]);
+
+  const reconcileStoppedState = useCallback(
+    async (err: unknown) => {
+      const status = await api.getRecordingStatus().catch(() => null);
+      if (status && !status.isRecording) {
+        const targetId = activeMeetingIdRef.current;
+        resetRecordingUiState();
+        await refreshMeetings();
+        if (targetId) {
+          try {
+            const fresh = await api.getMeeting(targetId);
+            if (activeMeetingIdRef.current === targetId) setActiveMeeting(fresh);
+          } catch {
+            // ignore refresh failure
+          }
+        }
+        if (!String(err).includes("No recording in progress")) {
+          pushToast("error", String(err));
+        }
+        return;
+      }
+      pushToast("error", String(err));
+    },
+    [activeMeetingIdRef, refreshMeetings, resetRecordingUiState, setActiveMeeting, pushToast]
+  );
 
   const handleStartRecording = useCallback(
     async (reuseActiveIfDraft = false) => {
@@ -128,58 +166,58 @@ export function useRecording({
   ]);
 
   const handleStopRecording = useCallback(async () => {
+    if (isStoppingRef.current) return;
+    isStoppingRef.current = true;
+    setIsStopping(true);
     try {
       const detail = await api.stopRecording(true);
-      setIsRecording(false);
-      setIsPaused(false);
-      setRecordingMeetingId(null);
-      setMicLevel(0);
-      setSystemLevel(0);
-      setLiveNotesStatusText(null);
-      setLiveNotesErrorText(null);
-      setLiveNotesStreamText("");
+      resetRecordingUiState();
       if (!activeMeetingIdRef.current || activeMeetingIdRef.current === detail.id) {
         setActiveMeeting(detail);
       }
       await refreshMeetings();
     } catch (e) {
-      pushToast("error", String(e));
+      await reconcileStoppedState(e);
+    } finally {
+      isStoppingRef.current = false;
+      setIsStopping(false);
     }
   }, [
     activeMeetingIdRef,
+    reconcileStoppedState,
     refreshMeetings,
+    resetRecordingUiState,
     setActiveMeeting,
-    setLiveNotesStatusText,
-    setLiveNotesErrorText,
-    setLiveNotesStreamText,
-    pushToast,
   ]);
 
   const handlePauseRecording = useCallback(async () => {
+    if (isStoppingRef.current) return;
     try {
       const status = await api.pauseRecording();
       setIsPaused(status.isPaused);
       setMicLevel(0);
       setSystemLevel(0);
     } catch (e) {
-      pushToast("error", String(e));
+      await reconcileStoppedState(e);
     }
-  }, [pushToast]);
+  }, [reconcileStoppedState]);
 
   const handleResumeRecording = useCallback(async () => {
+    if (isStoppingRef.current) return;
     try {
       const status = await api.resumeRecording();
       setIsPaused(status.isPaused);
     } catch (e) {
-      pushToast("error", String(e));
+      await reconcileStoppedState(e);
     }
-  }, [pushToast]);
+  }, [reconcileStoppedState]);
 
   return {
     isRecording,
     setIsRecording,
     isPaused,
     setIsPaused,
+    isStopping,
     recordingMeetingId,
     setRecordingMeetingId,
     elapsedSecs,
@@ -191,6 +229,7 @@ export function useRecording({
     detectedApp,
     setDetectedApp,
     isRecordingRef,
+    resetRecordingUiState,
     handleStartRecording,
     handleResumeMeeting,
     handleStopRecording,

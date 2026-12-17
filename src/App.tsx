@@ -275,6 +275,7 @@ export function App() {
     refreshMeetings,
     handleStartRecording: recording.handleStartRecording,
     handleStopRecording: recording.handleStopRecording,
+    onRecordingStopped: recording.resetRecordingUiState,
     pushToast,
   });
 
@@ -405,6 +406,7 @@ export function App() {
       <RecordingBar
         isRecording={recording.isRecording}
         isPaused={recording.isPaused}
+        isStopping={recording.isStopping}
         elapsedSecs={recording.elapsedSecs}
         micLevel={recording.micLevel}
         systemLevel={recording.systemLevel}

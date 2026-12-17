@@ -243,6 +243,7 @@ interface UseTauriEventsParams {
   refreshMeetings: () => Promise<MeetingSummary[]>;
   handleStartRecording: (reuseActiveIfDraft?: boolean) => Promise<void>;
   handleStopRecording: () => Promise<void>;
+  onRecordingStopped?: () => void;
   pushToast: (kind: ToastItem["kind"], message: string) => void;
 }
 
@@ -270,6 +271,7 @@ export function useTauriEvents(params: UseTauriEventsParams) {
     refreshMeetings,
     handleStartRecording,
     handleStopRecording,
+    onRecordingStopped,
     pushToast,
   } = params;
 
@@ -277,6 +279,7 @@ export function useTauriEvents(params: UseTauriEventsParams) {
     refreshMeetings,
     handleStartRecording,
     handleStopRecording,
+    onRecordingStopped,
     pushToast,
   });
 
@@ -285,9 +288,10 @@ export function useTauriEvents(params: UseTauriEventsParams) {
       refreshMeetings,
       handleStartRecording,
       handleStopRecording,
+      onRecordingStopped,
       pushToast,
     };
-  }, [refreshMeetings, handleStartRecording, handleStopRecording, pushToast]);
+  }, [refreshMeetings, handleStartRecording, handleStopRecording, onRecordingStopped, pushToast]);
 
   useEffect(() => {
     let cancelled = false;
@@ -431,6 +435,15 @@ export function useTauriEvents(params: UseTauriEventsParams) {
           callbacksRef.current.handleStartRecording,
           callbacksRef.current.handleStopRecording
         );
+      })
+    );
+
+    track(
+      listenEvent<boolean>("recording-state-changed", (recording) => {
+        if (cancelled) return;
+        if (!recording && isRecordingRef.current) {
+          callbacksRef.current.onRecordingStopped?.();
+        }
       })
     );
 

@@ -194,8 +194,149 @@ fn read_wav_as_stereo_16k_i16(path: &Path) -> AppResult<Vec<(i16, i16)>> {
     Ok(out)
 }
 
-/// Appends a 16 kHz stereo PCM `part_path` onto `base_path` safely via a temp file,
-/// upgrading mono or non-16kHz base files (such as imported audio) to 16 kHz stereo.
+struct PcmWavInfo {
+    audio_format: u16,
+    channels: u16,
+    sample_rate: u32,
+    bits_per_sample: u16,
+    data_size_offset: u64,
+    data_payload_offset: u64,
+    data_size: u32,
+    file_len: u64,
+}
+
+fn inspect_pcm_wav_info(path: &Path) -> Option<PcmWavInfo> {
+    let mut file = OpenOptions::new().read(true).open(path).ok()?;
+    let file_len = file.metadata().ok()?.len();
+    if file_len < 44 {
+        return None;
+    }
+
+    let mut riff_head = [0u8; 12];
+    file.read_exact(&mut riff_head).ok()?;
+    if &riff_head[0..4] != b"RIFF" || &riff_head[8..12] != b"WAVE" {
+        return None;
+    }
+
+    let mut audio_format: u16 = 0;
+    let mut channels: u16 = 0;
+    let mut sample_rate: u32 = 0;
+    let mut bits_per_sample: u16 = 0;
+    let mut found_fmt = false;
+
+    let mut offset: u64 = 12;
+    while offset + 8 <= file_len {
+        file.seek(SeekFrom::Start(offset)).ok()?;
+        let mut chunk_hdr = [0u8; 8];
+        file.read_exact(&mut chunk_hdr).ok()?;
+        let chunk_id = &chunk_hdr[0..4];
+        let chunk_size = u32::from_le_bytes([
+            chunk_hdr[4],
+            chunk_hdr[5],
+            chunk_hdr[6],
+            chunk_hdr[7],
+        ]);
+
+        if chunk_id == b"fmt " {
+            if (chunk_size as u64) < 16 || offset + 8 + 16 > file_len {
+                return None;
+            }
+            let mut fmt_buf = [0u8; 16];
+            file.read_exact(&mut fmt_buf).ok()?;
+            audio_format = u16::from_le_bytes([fmt_buf[0], fmt_buf[1]]);
+            channels = u16::from_le_bytes([fmt_buf[2], fmt_buf[3]]);
+            sample_rate = u32::from_le_bytes([fmt_buf[4], fmt_buf[5], fmt_buf[6], fmt_buf[7]]);
+            bits_per_sample = u16::from_le_bytes([fmt_buf[14], fmt_buf[15]]);
+            found_fmt = true;
+        } else if chunk_id == b"data" {
+            if !found_fmt {
+                return None;
+            }
+            return Some(PcmWavInfo {
+                audio_format,
+                channels,
+                sample_rate,
+                bits_per_sample,
+                data_size_offset: offset + 4,
+                data_payload_offset: offset + 8,
+                data_size: chunk_size,
+                file_len,
+            });
+        }
+
+        let padded = (chunk_size as u64) + ((chunk_size as u64) & 1);
+        offset = offset.saturating_add(8).saturating_add(padded);
+    }
+
+    None
+}
+
+fn try_fast_append_stereo_16k_wav(base_path: &Path, part_path: &Path) -> AppResult<Option<i64>> {
+    let (Some(base), Some(part)) = (
+        inspect_pcm_wav_info(base_path),
+        inspect_pcm_wav_info(part_path),
+    ) else {
+        return Ok(None);
+    };
+
+    let is_stereo_16k_pcm = |info: &PcmWavInfo| {
+        info.audio_format == 1
+            && info.channels == 2
+            && info.sample_rate == 16_000
+            && info.bits_per_sample == 16
+    };
+    if !is_stereo_16k_pcm(&base) || !is_stereo_16k_pcm(&part) {
+        return Ok(None);
+    }
+
+    let base_raw_bytes = base.file_len.saturating_sub(base.data_payload_offset);
+    let aligned_base_bytes = (base_raw_bytes / 4) * 4;
+    let base_extends_to_eof = base.data_size == 0
+        || base.data_size == u32::MAX
+        || base.data_payload_offset.saturating_add(base.data_size as u64) == base.file_len;
+    if !base_extends_to_eof {
+        return Ok(None);
+    }
+
+    let part_avail_bytes = if part.data_size == 0 || part.data_size == u32::MAX {
+        part.file_len.saturating_sub(part.data_payload_offset)
+    } else {
+        (part.data_size as u64).min(part.file_len.saturating_sub(part.data_payload_offset))
+    };
+    let aligned_part_bytes = (part_avail_bytes / 4) * 4;
+
+    let mut base_file = OpenOptions::new().read(true).write(true).open(base_path)?;
+    let target_append_offset = base.data_payload_offset.saturating_add(aligned_base_bytes);
+    if base.file_len != target_append_offset {
+        base_file.set_len(target_append_offset)?;
+    }
+    base_file.seek(SeekFrom::Start(target_append_offset))?;
+
+    if aligned_part_bytes > 0 {
+        let mut part_file = OpenOptions::new().read(true).open(part_path)?;
+        part_file.seek(SeekFrom::Start(part.data_payload_offset))?;
+        let mut limited = part_file.take(aligned_part_bytes);
+        std::io::copy(&mut limited, &mut base_file)?;
+    }
+
+    let new_data_bytes = aligned_base_bytes.saturating_add(aligned_part_bytes);
+    let new_file_len = base.data_payload_offset.saturating_add(new_data_bytes);
+    let expected_riff_size = new_file_len.saturating_sub(8).min(u32::MAX as u64) as u32;
+    let expected_data_size = new_data_bytes.min(u32::MAX as u64) as u32;
+
+    base_file.seek(SeekFrom::Start(4))?;
+    base_file.write_all(&expected_riff_size.to_le_bytes())?;
+    base_file.seek(SeekFrom::Start(base.data_size_offset))?;
+    base_file.write_all(&expected_data_size.to_le_bytes())?;
+    base_file.flush()?;
+    base_file.sync_data()?;
+
+    Ok(Some((new_data_bytes / (16_000 * 4)) as i64))
+}
+
+/// Appends a 16 kHz stereo PCM `part_path` onto `base_path` safely.
+/// Uses an O(part_size) streaming append when both files are already 16 kHz stereo PCM,
+/// falling back to a full rewrite when upgrading mono or non-16kHz base files.
 /// Leaves `part_path` intact so callers can run incremental transcription before deleting it.
 pub fn append_stereo_16k_wav(base_path: &Path, part_path: &Path) -> AppResult<i64> {
     let part_valid = std::fs::metadata(part_path)
@@ -222,6 +363,10 @@ pub fn append_stereo_16k_wav(base_path: &Path, part_path: &Path) -> AppResult<i6
         std::fs::copy(part_path, base_path)?;
         let frames = inspect_wav_frames_16k(base_path)?;
         return Ok((frames / 16_000) as i64);
+    }
+
+    if let Some(secs) = try_fast_append_stereo_16k_wav(base_path, part_path)? {
+        return Ok(secs);
     }
 
     let base_frames = read_wav_as_stereo_16k_i16(base_path)?;
@@ -444,6 +589,43 @@ mod tests {
         assert!(base_path.is_file());
         assert!(part_path.is_file());
         assert_eq!(inspect_wav_frames_16k(&base_path).unwrap(), 32_000);
+
+        let _ = std::fs::remove_dir_all(&tmp);
+    }
+
+    #[test]
+    fn fast_appends_multiple_stereo_parts_preserving_samples_and_duration() {
+        let tmp = std::env::temp_dir().join("folio_test_wav_fast_multi_append");
+        let _ = std::fs::remove_dir_all(&tmp);
+        std::fs::create_dir_all(&tmp).unwrap();
+        let base_path = tmp.join("base.wav");
+        let part1_path = tmp.join("part1.wav");
+        let part2_path = tmp.join("part2.wav");
+
+        let spec = WavSpec {
+            channels: 2,
+            sample_rate: 16_000,
+            bits_per_sample: 16,
+            sample_format: SampleFormat::Int,
+        };
+        for (path, val) in [(&base_path, 10i16), (&part1_path, 20i16), (&part2_path, 30i16)] {
+            let mut w = WavWriter::create(path, spec).unwrap();
+            for _ in 0..16_000 {
+                w.write_sample(val).unwrap();
+                w.write_sample(-val).unwrap();
+            }
+            w.finalize().unwrap();
+        }
+
+        assert_eq!(append_stereo_16k_wav(&base_path, &part1_path).unwrap(), 2);
+        assert_eq!(append_stereo_16k_wav(&base_path, &part2_path).unwrap(), 3);
+
+        let reader = WavReader::open(&base_path).unwrap();
+        assert_eq!(reader.duration(), 48_000);
+        let samples: Vec<i16> = reader.into_samples::<i16>().map(|s| s.unwrap()).collect();
+        assert_eq!((samples[0], samples[1]), (10, -10));
+        assert_eq!((samples[32_000], samples[32_001]), (20, -20));
+        assert_eq!((samples[64_000], samples[64_001]), (30, -30));
 
         let _ = std::fs::remove_dir_all(&tmp);
     }

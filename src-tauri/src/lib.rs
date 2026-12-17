@@ -471,7 +471,6 @@ async fn stop_recording(
             .ok_or_else(|| AppError::InvalidState("No recording in progress".into()))?
     };
     state.is_recording.store(false, Ordering::SeqCst);
-    let _ = app.emit("recording-state-changed", false);
 
     if let Some(tray) = app.tray_by_id("main-tray") {
         let _ = tray.set_tooltip(Some("Folio by Za-Labs — Local Meeting Notes"));
@@ -481,9 +480,19 @@ async fn stop_recording(
     let is_resume = handle.is_resume;
     let base_wav_path = handle.base_wav_path.clone();
     let resume_offset_ms = handle.resume_offset_ms;
-    let (wav_path, duration_secs) = tokio::task::spawn_blocking(move || handle.stop())
+    let stop_res = tokio::task::spawn_blocking(move || handle.stop())
         .await
-        .map_err(|e| AppError::Audio(e.to_string()))?;
+        .map_err(|e| AppError::Audio(e.to_string()));
+    let (wav_path, duration_secs) = match stop_res {
+        Ok(v) => v,
+        Err(e) => {
+            let _ = state
+                .db
+                .set_meeting_audio_and_status(&meeting_id, None, None, "ready");
+            let _ = app.emit("recording-state-changed", false);
+            return Err(e);
+        }
+    };
 
     if is_resume {
         let part_has_audio = std::fs::metadata(&wav_path)
@@ -493,9 +502,21 @@ async fn stop_recording(
         let merged_secs = if part_has_audio {
             let base_c = base_wav_path.clone();
             let part_c = wav_path.clone();
-            tokio::task::spawn_blocking(move || append_stereo_16k_wav(&base_c, &part_c))
-                .await
-                .map_err(|e| AppError::Audio(e.to_string()))??
+            let merge_res =
+                tokio::task::spawn_blocking(move || append_stereo_16k_wav(&base_c, &part_c))
+                    .await
+                    .map_err(|e| AppError::Audio(e.to_string()))
+                    .and_then(|r| r);
+            match merge_res {
+                Ok(secs) => secs,
+                Err(e) => {
+                    let _ = state
+                        .db
+                        .set_meeting_audio_and_status(&meeting_id, None, None, "ready");
+                    let _ = app.emit("recording-state-changed", false);
+                    return Err(e);
+                }
+            }
         } else {
             let _ = std::fs::remove_file(&wav_path);
             duration_secs
@@ -506,12 +527,16 @@ async fn stop_recording(
         } else {
             None
         };
-        state.db.set_meeting_audio_and_status(
+        if let Err(e) = state.db.set_meeting_audio_and_status(
             &meeting_id,
             audio_str.as_deref(),
             Some(merged_secs.max(duration_secs)),
             "ready",
-        )?;
+        ) {
+            let _ = app.emit("recording-state-changed", false);
+            return Err(e);
+        }
+        let _ = app.emit("recording-state-changed", false);
 
         if run_final_pass.unwrap_or(true) && part_has_audio {
             let app_clone = app.clone();
@@ -546,12 +571,16 @@ async fn stop_recording(
             let _ = std::fs::remove_file(&wav_path);
         }
     } else {
-        state.db.set_meeting_audio_and_status(
+        if let Err(e) = state.db.set_meeting_audio_and_status(
             &meeting_id,
             Some(&wav_path.to_string_lossy()),
             Some(duration_secs),
             "ready",
-        )?;
+        ) {
+            let _ = app.emit("recording-state-changed", false);
+            return Err(e);
+        }
+        let _ = app.emit("recording-state-changed", false);
 
         if run_final_pass.unwrap_or(true) {
             let app_clone = app.clone();
