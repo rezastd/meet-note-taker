@@ -746,7 +746,11 @@ async fn enhance_meeting_notes(
     )?;
 
     if !settings.obsidian_vault_path.trim().is_empty() {
-        let _ = sync_to_obsidian(&updated, &settings.obsidian_vault_path);
+        let _ = sync_to_obsidian_with_previous_title(
+            &updated,
+            &settings.obsidian_vault_path,
+            Some(&meeting.title),
+        );
     }
 
     Ok(updated)

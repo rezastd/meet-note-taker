@@ -26,6 +26,7 @@ pub struct LiveNotesUpdatedPayload {
     pub meeting_id: String,
     pub enhanced_notes: String,
     pub updated_at: String,
+    pub title: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -279,17 +280,20 @@ pub fn spawn_live_notes_worker(
                         continue;
                     }
 
-                    let _ = db.update_meeting_fields(
-                        &meeting_id,
-                        None,
-                        None,
-                        Some(generated.clone()),
-                        None,
-                        None,
-                        None,
-                        None,
-                        None,
-                    );
+                    let updated_title = db
+                        .update_meeting_fields(
+                            &meeting_id,
+                            None,
+                            None,
+                            Some(generated.clone()),
+                            None,
+                            None,
+                            None,
+                            None,
+                            None,
+                        )
+                        .ok()
+                        .map(|d| d.title);
                     last_written_notes = Some(generated.clone());
                     last_fingerprint = Some(fingerprint);
                     last_llm_key = Some(llm_key);
@@ -300,6 +304,7 @@ pub fn spawn_live_notes_worker(
                             meeting_id: meeting_id.clone(),
                             enhanced_notes: generated,
                             updated_at: now_iso.clone(),
+                            title: updated_title,
                         },
                     );
                     let _ = app.emit(

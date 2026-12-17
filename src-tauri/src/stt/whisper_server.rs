@@ -269,6 +269,7 @@ impl WhisperServerHandle {
         })?;
 
         let mut pieces = Vec::new();
+        let had_segments = parsed.segments.as_ref().is_some_and(|s| !s.is_empty());
         if let Some(segs) = parsed.segments {
             for s in segs {
                 if let Some(clean) = filter_whisper_hallucination(&s.text, trimmed_prompt) {
@@ -283,7 +284,7 @@ impl WhisperServerHandle {
             }
         }
 
-        if pieces.is_empty() {
+        if !had_segments {
             if let Some(full_text) = parsed.text {
                 if let Some(clean) = filter_whisper_hallucination(&full_text, trimmed_prompt) {
                     pieces.push(RawTranscriptPiece {

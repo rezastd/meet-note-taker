@@ -1,4 +1,4 @@
-import { useEffect } from "react";
+import { useEffect, useRef } from "react";
 import type {
   AudioCaptureWarningPayload,
   AudioLevelPayload,
@@ -18,11 +18,12 @@ import type {
 import { api, listenEvent } from "./lib";
 import type { StreamIdsRefValue } from "./useLlmActions";
 
-function appendLiveSegment(
+export function appendLiveSegment(
   prev: MeetingDetail | null,
   seg: TranscriptSegment
 ): MeetingDetail | null {
   if (!prev || prev.id !== seg.meetingId) return prev;
+  if (prev.segments.some((s) => s.id === seg.id)) return prev;
   const hasSpeaker = prev.speakers.some((s) => s.speakerKey === seg.speakerKey);
   const nextSpeakers = hasSpeaker
     ? prev.speakers
@@ -90,13 +91,25 @@ function applyLiveNotesUpdate(
   p: LiveNotesUpdatedPayload,
   activeId: string | null,
   setLiveNotesStreamText: React.Dispatch<React.SetStateAction<string>>,
-  setActiveMeeting: React.Dispatch<React.SetStateAction<MeetingDetail | null>>
+  setActiveMeeting: React.Dispatch<React.SetStateAction<MeetingDetail | null>>,
+  refreshMeetings: () => Promise<MeetingSummary[]>
 ) {
-  if (p.meetingId !== activeId) return;
-  setLiveNotesStreamText("");
-  setActiveMeeting((prev) =>
-    prev && prev.id === p.meetingId ? { ...prev, enhancedNotes: p.enhancedNotes } : prev
-  );
+  if (p.meetingId === activeId) {
+    setLiveNotesStreamText("");
+    setActiveMeeting((prev) =>
+      prev && prev.id === p.meetingId
+        ? {
+            ...prev,
+            enhancedNotes: p.enhancedNotes,
+            updatedAt: p.updatedAt,
+            ...(p.title ? { title: p.title } : {}),
+          }
+        : prev
+    );
+  }
+  if (p.title) {
+    void refreshMeetings();
+  }
 }
 
 function applyTranscriptionProgress(
@@ -260,14 +273,35 @@ export function useTauriEvents(params: UseTauriEventsParams) {
     pushToast,
   } = params;
 
+  const callbacksRef = useRef({
+    refreshMeetings,
+    handleStartRecording,
+    handleStopRecording,
+    pushToast,
+  });
+
   useEffect(() => {
+    callbacksRef.current = {
+      refreshMeetings,
+      handleStartRecording,
+      handleStopRecording,
+      pushToast,
+    };
+  }, [refreshMeetings, handleStartRecording, handleStopRecording, pushToast]);
+
+  useEffect(() => {
+    let cancelled = false;
     const unlisteners: Array<() => void> = [];
     const track = (p: Promise<() => void>) => {
-      void p.then((u) => unlisteners.push(u));
+      void p.then((u) => {
+        if (cancelled) u();
+        else unlisteners.push(u);
+      });
     };
 
     track(
       listenEvent<AudioLevelPayload>("audio-level", (p) => {
+        if (cancelled) return;
         setMicLevel(p.micLevel);
         setSystemLevel(p.systemLevel);
         setElapsedSecs(p.elapsedSecs);
@@ -277,12 +311,14 @@ export function useTauriEvents(params: UseTauriEventsParams) {
 
     track(
       listenEvent<AudioCaptureWarningPayload>("audio-capture-warning", (p) => {
-        pushToast("error", p.message);
+        if (cancelled) return;
+        callbacksRef.current.pushToast("error", p.message);
       })
     );
 
     track(
       listenEvent<TranscriptSegment>("transcript-segment", (seg) => {
+        if (cancelled) return;
         if (seg.meetingId === activeMeetingIdRef.current) {
           setActiveMeeting((prev) => appendLiveSegment(prev, seg));
         }
@@ -291,12 +327,14 @@ export function useTauriEvents(params: UseTauriEventsParams) {
 
     track(
       listenEvent<LiveSttStatusPayload>("live-stt-status", (p) => {
+        if (cancelled) return;
         applyLiveSttStatus(p, activeMeetingIdRef.current, setTranscriptionProgress);
       })
     );
 
     track(
       listenEvent<LiveNotesStatusPayload>("live-notes-status", (p) => {
+        if (cancelled) return;
         applyLiveNotesStatus(
           p,
           activeMeetingIdRef.current,
@@ -309,47 +347,67 @@ export function useTauriEvents(params: UseTauriEventsParams) {
 
     track(
       listenEvent<LiveNotesUpdatedPayload>("live-notes-updated", (p) => {
-        applyLiveNotesUpdate(p, activeMeetingIdRef.current, setLiveNotesStreamText, setActiveMeeting);
+        if (cancelled) return;
+        applyLiveNotesUpdate(
+          p,
+          activeMeetingIdRef.current,
+          setLiveNotesStreamText,
+          setActiveMeeting,
+          callbacksRef.current.refreshMeetings
+        );
       })
     );
 
     track(
       listenEvent<TranscriptionProgressPayload>("transcription-progress", (p) => {
-        applyTranscriptionProgress(p, setTranscriptionProgress, pushToast);
+        if (cancelled) return;
+        applyTranscriptionProgress(p, setTranscriptionProgress, callbacksRef.current.pushToast);
       })
     );
 
     track(
       listenEvent<string>("transcription-complete", async (meetingId) => {
+        if (cancelled) return;
         setTranscriptionProgress(null);
-        await refreshMeetings();
+        await callbacksRef.current.refreshMeetings();
+        if (cancelled) return;
         if (meetingId === activeMeetingIdRef.current) {
-          setActiveMeeting(await api.getMeeting(meetingId));
+          const fresh = await api.getMeeting(meetingId);
+          if (!cancelled) setActiveMeeting(fresh);
         }
       })
     );
 
     track(
       listenEvent<AutoEnhanceStatusPayload>("auto-enhance-status", (p) => {
+        if (cancelled) return;
         applyAutoEnhanceStatus(
           p,
           activeStreamIdRef,
           setEnhanceStreamId,
           setEnhancingMeetingId,
           setEnhanceStreamText,
-          pushToast
+          callbacksRef.current.pushToast
         );
       })
     );
 
     track(
       listenEvent<MeetingUpdatedPayload>("meeting-updated", (p) => {
-        void applyMeetingUpdated(p, activeMeetingIdRef.current, refreshMeetings, setActiveMeeting, pushToast);
+        if (cancelled) return;
+        void applyMeetingUpdated(
+          p,
+          activeMeetingIdRef.current,
+          callbacksRef.current.refreshMeetings,
+          setActiveMeeting,
+          callbacksRef.current.pushToast
+        );
       })
     );
 
     track(
       listenEvent<LlmStreamChunkPayload>("llm-stream-chunk", (chunk) => {
+        if (cancelled) return;
         applyLlmStreamChunk(
           chunk,
           { activeStreamIdRef, activeMeetingIdRef, enhancingMeetingIdRef, askingMeetingIdRef },
@@ -360,18 +418,25 @@ export function useTauriEvents(params: UseTauriEventsParams) {
 
     track(
       listenEvent<MeetingDetectedPayload>("meeting-detected", (p) => {
+        if (cancelled) return;
         if (!isRecordingRef.current) setDetectedApp(p.appName);
       })
     );
 
     track(
       listenEvent<string>("tray-toggle-recording", () => {
-        handleTrayToggle(isRecordingRef.current, handleStartRecording, handleStopRecording);
+        if (cancelled) return;
+        handleTrayToggle(
+          isRecordingRef.current,
+          callbacksRef.current.handleStartRecording,
+          callbacksRef.current.handleStopRecording
+        );
       })
     );
 
     return () => {
+      cancelled = true;
       unlisteners.forEach((fn) => fn());
     };
-  }, [refreshMeetings, handleStartRecording, handleStopRecording, pushToast]);
+  }, []);
 }

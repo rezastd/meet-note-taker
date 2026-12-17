@@ -130,6 +130,10 @@ const SPEAKER_COLORS: &[&str] = &[
     "#1F5E4B", "#3B6E8C", "#8C5E3B", "#6D4C7D", "#4E7A51", "#915362", "#4B6478",
 ];
 
+pub fn format_default_meeting_title(dt: DateTime<chrono::Local>) -> String {
+    format!("Meeting {}", dt.format("%b %d, %H:%M"))
+}
+
 pub fn normalize_tags(tags: Vec<String>) -> Vec<String> {
     let mut out = Vec::new();
     let mut seen = BTreeSet::new();
@@ -447,9 +451,8 @@ impl Database {
         let settings = self.get_settings()?;
         let id = Uuid::new_v4().to_string();
         let now = Utc::now().to_rfc3339();
-        let final_title = title.unwrap_or_else(|| {
-            format!("Meeting {}", chrono::Local::now().format("%b %d, %H:%M"))
-        });
+        let final_title =
+            title.unwrap_or_else(|| format_default_meeting_title(chrono::Local::now()));
         let lang = language.unwrap_or(settings.default_language);
         let sum_lang = summary_language.unwrap_or(settings.default_summary_language);
         let tpl = template_id.unwrap_or_else(|| "tpl-general".to_string());
@@ -684,7 +687,10 @@ impl Database {
         template_id: Option<String>,
         tags: Option<Vec<String>>,
     ) -> AppResult<MeetingDetail> {
-        let now = Utc::now().to_rfc3339();
+        let now_local = chrono::Local::now();
+        let now = now_local.with_timezone(&Utc).to_rfc3339();
+        let explicit_title = title.is_some();
+        let notes_updated = manual_notes.is_some() || enhanced_notes.is_some();
         {
             let conn = self.conn.lock().unwrap();
             if let Some(v) = title {
@@ -736,6 +742,26 @@ impl Database {
                     "UPDATE meetings SET tags = ?1, updated_at = ?2 WHERE id = ?3",
                     params![json, now, id],
                 )?;
+            }
+            if notes_updated && !explicit_title {
+                let current_title: Option<String> = conn
+                    .query_row(
+                        "SELECT title FROM meetings WHERE id = ?1",
+                        params![id],
+                        |r| r.get(0),
+                    )
+                    .optional()?;
+                if let Some(cur) = current_title {
+                    if crate::llm::prompts::is_default_meeting_title(&cur) {
+                        let refreshed = format_default_meeting_title(now_local);
+                        if refreshed != cur {
+                            conn.execute(
+                                "UPDATE meetings SET title = ?1, updated_at = ?2 WHERE id = ?3",
+                                params![refreshed, now, id],
+                            )?;
+                        }
+                    }
+                }
             }
             Self::rebuild_fts_conn(&conn, id)?;
         }
@@ -1991,5 +2017,142 @@ mod tests {
         assert_eq!(reader.duration(), 48_000);
 
         let _ = std::fs::remove_dir_all(&tmp);
+    }
+
+    #[test]
+    fn refreshes_default_title_timestamp_on_note_updates_only() {
+        let db = Database::open_in_memory().unwrap();
+
+        // 1. Default title refreshes on manual_notes update
+        let m1 = db
+            .create_meeting(
+                Some("Meeting Jan 01, 00:00".into()),
+                "live",
+                true,
+                None,
+                None,
+                None,
+            )
+            .unwrap();
+        let u1 = db
+            .update_meeting_fields(
+                &m1.id,
+                None,
+                Some("Updated manual note".into()),
+                None,
+                None,
+                None,
+                None,
+                None,
+                None,
+            )
+            .unwrap();
+        assert_ne!(u1.title, "Meeting Jan 01, 00:00");
+        assert!(crate::llm::prompts::is_default_meeting_title(&u1.title));
+
+        // 2. Default title refreshes on enhanced_notes update
+        let m2 = db
+            .create_meeting(
+                Some("Meeting Jan 02, 01:23".into()),
+                "live",
+                true,
+                None,
+                None,
+                None,
+            )
+            .unwrap();
+        let u2 = db
+            .update_meeting_fields(
+                &m2.id,
+                None,
+                None,
+                Some("## Overview\nUpdated summary.".into()),
+                None,
+                None,
+                None,
+                None,
+                None,
+            )
+            .unwrap();
+        assert_ne!(u2.title, "Meeting Jan 02, 01:23");
+        assert!(crate::llm::prompts::is_default_meeting_title(&u2.title));
+
+        // 3. Custom title is left untouched on manual_notes and enhanced_notes updates
+        let m3 = db
+            .create_meeting(
+                Some("Q4 Architecture Sync".into()),
+                "live",
+                true,
+                None,
+                None,
+                None,
+            )
+            .unwrap();
+        let u3 = db
+            .update_meeting_fields(
+                &m3.id,
+                None,
+                Some("Rough notes".into()),
+                Some("Enhanced notes".into()),
+                None,
+                None,
+                None,
+                None,
+                None,
+            )
+            .unwrap();
+        assert_eq!(u3.title, "Q4 Architecture Sync");
+
+        // 4. Simultaneous explicit rename + manual_notes update keeps the explicit title
+        let m4 = db
+            .create_meeting(
+                Some("Meeting Jan 03, 04:05".into()),
+                "live",
+                true,
+                None,
+                None,
+                None,
+            )
+            .unwrap();
+        let u4 = db
+            .update_meeting_fields(
+                &m4.id,
+                Some("Custom Rename".into()),
+                Some("Rough notes".into()),
+                None,
+                None,
+                None,
+                None,
+                None,
+                None,
+            )
+            .unwrap();
+        assert_eq!(u4.title, "Custom Rename");
+
+        // 5. Non-note update (tags only) leaves default title unchanged
+        let m5 = db
+            .create_meeting(
+                Some("Meeting Jan 04, 06:07".into()),
+                "live",
+                true,
+                None,
+                None,
+                None,
+            )
+            .unwrap();
+        let u5 = db
+            .update_meeting_fields(
+                &m5.id,
+                None,
+                None,
+                None,
+                None,
+                None,
+                None,
+                None,
+                Some(vec!["sync".into()]),
+            )
+            .unwrap();
+        assert_eq!(u5.title, "Meeting Jan 04, 06:07");
     }
 }

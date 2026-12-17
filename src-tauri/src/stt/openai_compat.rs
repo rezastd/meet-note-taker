@@ -1,6 +1,7 @@
 use crate::error::{AppError, AppResult};
 use crate::security::{enforce_network_policy, get_api_key};
 use crate::stt::align::RawTranscriptPiece;
+use crate::stt::local_whisper::{build_whisper_prompt, filter_whisper_hallucination};
 use hound::{SampleFormat, WavReader, WavSpec, WavWriter};
 use reqwest::multipart::{Form, Part};
 use serde::Deserialize;
@@ -167,14 +168,49 @@ pub fn split_wav_into_chunks(
     Ok(chunks)
 }
 
-fn trailing_prompt(text: &str, max_chars: usize) -> String {
-    let trimmed = text.trim();
-    let count = trimmed.chars().count();
-    if count <= max_chars {
-        trimmed.to_string()
-    } else {
-        trimmed.chars().skip(count - max_chars).collect()
+fn extract_filtered_pieces(
+    parsed: VerboseTranscription,
+    offset_ms: i64,
+    duration_ms: i64,
+    prompt_context: &str,
+) -> (Vec<RawTranscriptPiece>, String) {
+    let mut pieces = Vec::new();
+    let mut chunk_text = String::new();
+    let had_segments = parsed.segments.as_ref().is_some_and(|s| !s.is_empty());
+
+    if let Some(segs) = parsed.segments {
+        for s in segs {
+            let Some(clean) = filter_whisper_hallucination(&s.text, prompt_context) else {
+                continue;
+            };
+            if !chunk_text.is_empty() {
+                chunk_text.push(' ');
+            }
+            chunk_text.push_str(&clean);
+            let start_ms = offset_ms + (s.start.max(0.0) * 1000.0).round() as i64;
+            let end_ms = offset_ms + ((s.end.max(s.start) * 1000.0).round() as i64).max(start_ms - offset_ms + 200);
+            pieces.push(RawTranscriptPiece {
+                start_ms,
+                end_ms,
+                text: clean,
+            });
+        }
     }
+
+    if !had_segments {
+        if let Some(full_text) = parsed.text {
+            if let Some(clean) = filter_whisper_hallucination(&full_text, prompt_context) {
+                chunk_text = clean.clone();
+                pieces.push(RawTranscriptPiece {
+                    start_ms: offset_ms,
+                    end_ms: offset_ms + duration_ms,
+                    text: clean,
+                });
+            }
+        }
+    }
+
+    (pieces, chunk_text)
 }
 
 async fn send_chunk_request(
@@ -272,42 +308,12 @@ async fn transcribe_single_chunk(
         }
     };
 
-    let mut pieces = Vec::new();
-    let mut chunk_text = String::new();
-
-    if let Some(segs) = parsed.segments {
-        for s in segs {
-            let txt = s.text.trim().to_string();
-            if txt.is_empty() {
-                continue;
-            }
-            if !chunk_text.is_empty() {
-                chunk_text.push(' ');
-            }
-            chunk_text.push_str(&txt);
-            pieces.push(RawTranscriptPiece {
-                start_ms: chunk.offset_ms + (s.start * 1000.0).round() as i64,
-                end_ms: chunk.offset_ms + (s.end * 1000.0).round() as i64,
-                text: txt,
-            });
-        }
-    }
-
-    if pieces.is_empty() {
-        if let Some(full_text) = parsed.text {
-            let trimmed = full_text.trim();
-            if !trimmed.is_empty() {
-                chunk_text = trimmed.to_string();
-                pieces.push(RawTranscriptPiece {
-                    start_ms: chunk.offset_ms,
-                    end_ms: chunk.offset_ms + chunk.duration_ms,
-                    text: chunk_text.clone(),
-                });
-            }
-        }
-    }
-
-    Ok((pieces, chunk_text))
+    Ok(extract_filtered_pieces(
+        parsed,
+        chunk.offset_ms,
+        chunk.duration_ms,
+        prompt_context,
+    ))
 }
 
 pub async fn transcribe_wav_openai_compat(
@@ -402,12 +408,7 @@ pub async fn transcribe_wav_openai_compat_with_prompt(
         .await?;
         all_pieces.extend(pieces);
         if !chunk_text.is_empty() {
-            let tail = trailing_prompt(&chunk_text, 160);
-            if initial_prompt.trim().is_empty() {
-                prev_prompt = tail;
-            } else {
-                prev_prompt = trailing_prompt(&format!("{} {}", initial_prompt.trim(), tail), 220);
-            }
+            prev_prompt = build_whisper_prompt(initial_prompt, &chunk_text);
         }
     }
 
@@ -495,5 +496,54 @@ mod tests {
         assert!(chunks.is_empty());
 
         let _ = std::fs::remove_dir_all(&tmp);
+    }
+
+    #[test]
+    fn filters_prompt_echo_and_hallucination_segments_without_text_fallback() {
+        let prompt = "Masalah satu. Minta aja bilangin mereka, eh IDR ini yang ini doang. Cek sebelah dulu deh bentar. Di breakout room beda pak. Gimana sih? Oke.";
+        let parsed = VerboseTranscription {
+            text: Some(prompt.to_string()),
+            segments: Some(vec![
+                VerboseSegment {
+                    start: 0.0,
+                    end: 2.5,
+                    text: prompt.to_string(),
+                },
+                VerboseSegment {
+                    start: 2.5,
+                    end: 4.0,
+                    text: "[BLANK_AUDIO]".to_string(),
+                },
+            ]),
+        };
+
+        let (pieces, chunk_text) = extract_filtered_pieces(parsed, 10_000, 5_000, prompt);
+        assert!(pieces.is_empty());
+        assert!(chunk_text.is_empty());
+    }
+
+    #[test]
+    fn filters_plain_json_prompt_echo_and_preserves_real_segments() {
+        let prompt = "Masalah satu. Minta aja bilangin mereka, eh IDR ini yang ini doang.";
+        let plain_echo = VerboseTranscription {
+            text: Some(prompt.to_string()),
+            segments: None,
+        };
+        let (echo_pieces, _) = extract_filtered_pieces(plain_echo, 0, 3_000, prompt);
+        assert!(echo_pieces.is_empty());
+
+        let valid = VerboseTranscription {
+            text: Some("Oke lanjut ke topik berikutnya ya.".to_string()),
+            segments: Some(vec![VerboseSegment {
+                start: 1.0,
+                end: 3.5,
+                text: "Oke lanjut ke topik berikutnya ya.".to_string(),
+            }]),
+        };
+        let (valid_pieces, valid_text) = extract_filtered_pieces(valid, 5_000, 4_000, prompt);
+        assert_eq!(valid_pieces.len(), 1);
+        assert_eq!(valid_pieces[0].start_ms, 6_000);
+        assert_eq!(valid_pieces[0].end_ms, 8_500);
+        assert_eq!(valid_text, "Oke lanjut ke topik berikutnya ya.");
     }
 }

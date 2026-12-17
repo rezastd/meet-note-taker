@@ -17,8 +17,8 @@ use crate::stt::align::{
 use crate::stt::diarization::{diarize_wav_local, is_local_diarization_ready};
 use crate::stt::gemini::transcribe_wav_gemini;
 use crate::stt::local_whisper::{
-    build_whisper_prompt, encode_f32_mono_wav_bytes, split_stereo_wav_channels,
-    transcribe_wav_local_vad, transcribe_wav_local_with_prompt,
+    build_whisper_prompt, encode_f32_mono_wav_bytes, normalize_for_filter,
+    split_stereo_wav_channels, transcribe_wav_local_vad, transcribe_wav_local_with_prompt,
 };
 use crate::stt::openai_compat::transcribe_wav_openai_compat_with_prompt;
 use crate::stt::whisper_server::WhisperServerHandle;
@@ -83,6 +83,26 @@ fn write_mono_chunk_wav(path: &Path, samples: &[f32]) -> AppResult<()> {
         .finalize()
         .map_err(|e| AppError::Audio(e.to_string()))?;
     Ok(())
+}
+
+fn is_redundant_live_repeat(
+    norm_text: &str,
+    abs_start: i64,
+    prev: Option<&(i64, String)>,
+) -> bool {
+    let Some((prev_end_ms, prev_norm)) = prev else {
+        return false;
+    };
+    if norm_text.is_empty() || abs_start > *prev_end_ms + 30_000 {
+        return false;
+    }
+    let word_count = norm_text.split_whitespace().count();
+    if word_count < 4 && norm_text.len() < 20 {
+        return false;
+    }
+    norm_text == prev_norm
+        || (norm_text.contains(prev_norm.as_str()) && prev_norm.len() * 100 >= norm_text.len() * 80)
+        || (prev_norm.contains(norm_text) && norm_text.len() * 100 >= prev_norm.len() * 80)
 }
 
 fn append_tail(tail: &mut String, addition: &str) {
@@ -209,6 +229,8 @@ pub fn spawn_live_stt_worker(
         let mut last_status_tag: Option<String> = None;
         let mut prev_mic_tail = String::new();
         let mut prev_sys_tail = String::new();
+        let mut last_mic_seg: Option<(i64, String)> = None;
+        let mut last_sys_seg: Option<(i64, String)> = None;
         let mut recent_sys_pieces: VecDeque<RawTranscriptPiece> = VecDeque::with_capacity(24);
 
         loop {
@@ -480,7 +502,7 @@ pub fn spawn_live_stt_worker(
                                         &settings.stt_model,
                                         &chunk_wav,
                                         &meeting.language,
-                                        &prompt,
+                                        settings.stt_prompt.trim(),
                                         cfg.strict_local,
                                         None,
                                     )
@@ -544,8 +566,32 @@ pub fn spawn_live_stt_worker(
                                     ) {
                                         continue;
                                     }
+                                    let norm = normalize_for_filter(txt);
+                                    if is_redundant_live_repeat(
+                                        &norm,
+                                        abs_start,
+                                        last_mic_seg.as_ref(),
+                                    ) {
+                                        if let Some((ref mut prev_end, _)) = last_mic_seg {
+                                            *prev_end = (*prev_end).max(abs_end);
+                                        }
+                                        continue;
+                                    }
+                                    last_mic_seg = Some((abs_end, norm));
                                     append_tail(&mut prev_mic_tail, txt);
                                 } else {
+                                    let norm = normalize_for_filter(txt);
+                                    if is_redundant_live_repeat(
+                                        &norm,
+                                        abs_start,
+                                        last_sys_seg.as_ref(),
+                                    ) {
+                                        if let Some((ref mut prev_end, _)) = last_sys_seg {
+                                            *prev_end = (*prev_end).max(abs_end);
+                                        }
+                                        continue;
+                                    }
+                                    last_sys_seg = Some((abs_end, norm));
                                     if recent_sys_pieces.len() >= 24 {
                                         recent_sys_pieces.pop_front();
                                     }
@@ -1003,7 +1049,11 @@ async fn run_post_meeting_automation(
                         None,
                     ) {
                         if !settings.obsidian_vault_path.trim().is_empty() {
-                            let _ = sync_to_obsidian(&updated, &settings.obsidian_vault_path);
+                            let _ = sync_to_obsidian_with_previous_title(
+                                &updated,
+                                &settings.obsidian_vault_path,
+                                Some(&meeting.title),
+                            );
                         }
                         let _ = app.emit(
                             "auto-enhance-status",
@@ -1177,5 +1227,33 @@ mod tests {
         revs2.stt_api_key = 1;
         let cfg_after_key = LiveSttConfig::from_state(&settings, &meeting, revs2);
         assert_ne!(cfg_before_key, cfg_after_key);
+    }
+
+    #[test]
+    fn redundant_live_repeat_suppresses_loop_but_keeps_short_backchannels() {
+        let repeated = normalize_for_filter(
+            "Masalah satu. Minta aja bilangin mereka, eh IDR ini yang ini doang. Cek sebelah dulu deh bentar. Di breakout room beda pak. Gimana sih? Oke.",
+        );
+        let prev = (100_000, repeated.clone());
+
+        // Exact repeat within 30s is suppressed
+        assert!(is_redundant_live_repeat(&repeated, 105_000, Some(&prev)));
+
+        // Repeat > 30s later is allowed
+        assert!(!is_redundant_live_repeat(&repeated, 131_000, Some(&prev)));
+
+        // Distinct speech within 30s is allowed
+        let next_utterance = normalize_for_filter("Sekarang kita lanjut bahas deployment staging.");
+        assert!(!is_redundant_live_repeat(
+            &next_utterance,
+            105_000,
+            Some(&prev)
+        ));
+
+        // Short genuine backchannels are never suppressed
+        let short_prev = (100_000, "iya betul".to_string());
+        assert!(!is_redundant_live_repeat("iya betul", 103_000, Some(&short_prev)));
+        let oke_prev = (100_000, "oke".to_string());
+        assert!(!is_redundant_live_repeat("oke", 102_000, Some(&oke_prev)));
     }
 }

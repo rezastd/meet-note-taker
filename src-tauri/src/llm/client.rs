@@ -1,5 +1,5 @@
 use crate::error::{AppError, AppResult};
-use crate::security::{enforce_network_policy, get_api_key};
+use crate::security::{enforce_network_policy, get_api_key, normalize_api_key};
 use futures_util::StreamExt;
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
@@ -73,7 +73,7 @@ pub async fn discover_models(
     enforce_network_policy(&endpoint, strict_local_only)?;
 
     let api_key = match api_key_override {
-        Some(k) if !k.trim().is_empty() => Some(k.trim().to_string()),
+        Some(k) if !normalize_api_key(k).is_empty() => Some(normalize_api_key(k).to_string()),
         _ => get_api_key("llm_api_key")?,
     };
 

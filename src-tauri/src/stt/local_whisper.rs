@@ -93,7 +93,7 @@ pub fn split_stereo_wav_channels(
     ))
 }
 
-fn normalize_for_filter(s: &str) -> String {
+pub(crate) fn normalize_for_filter(s: &str) -> String {
     let mut out = String::with_capacity(s.len());
     let mut prev_space = true;
     for ch in s.chars() {
@@ -112,12 +112,30 @@ fn normalize_for_filter(s: &str) -> String {
 
 fn tail_char_slice(s: &str, max_chars: usize) -> String {
     let trimmed = s.trim();
-    let count = trimmed.chars().count();
-    if count <= max_chars {
-        trimmed.to_string()
-    } else {
-        trimmed.chars().skip(count - max_chars).collect()
+    if max_chars == 0 {
+        return String::new();
     }
+    let chars: Vec<char> = trimmed.chars().collect();
+    let count = chars.len();
+    if count <= max_chars {
+        return trimmed.to_string();
+    }
+
+    let mut start = count - max_chars;
+    if start > 0 && chars[start - 1].is_alphanumeric() && chars[start].is_alphanumeric() {
+        let mut word_end = start;
+        while word_end < count && chars[word_end].is_alphanumeric() {
+            word_end += 1;
+        }
+        while word_end < count && !chars[word_end].is_alphanumeric() {
+            word_end += 1;
+        }
+        if word_end < count {
+            start = word_end;
+        }
+    }
+
+    chars[start..].iter().collect::<String>().trim().to_string()
 }
 
 /// Builds a concise prompt combining user vocabulary/glossary terms with the trailing
@@ -138,6 +156,22 @@ pub fn build_whisper_prompt(user_prompt: &str, prev_tail: &str) -> String {
         (false, false) => format!("{u_part} {p_part}"),
     };
     tail_char_slice(&combined, 220)
+}
+
+fn longest_common_token_run(a: &[&str], b: &[&str]) -> usize {
+    let mut best = 0usize;
+    for i in 0..a.len() {
+        for j in 0..b.len() {
+            let mut k = 0usize;
+            while i + k < a.len() && j + k < b.len() && a[i + k] == b[j + k] {
+                k += 1;
+            }
+            if k > best {
+                best = k;
+            }
+        }
+    }
+    best
 }
 
 /// Filters out common Whisper silence hallucinations, pure non-speech tags,
@@ -162,13 +196,29 @@ pub fn filter_whisper_hallucination(text: &str, prompt_used: &str) -> Option<Str
         return None;
     }
 
+    let text_tokens: Vec<&str> = norm_text.split_whitespace().collect();
+
     // Prompt echo rejection
     let norm_prompt = normalize_for_filter(prompt_used);
-    if norm_text.len() >= 10
-        && !norm_prompt.is_empty()
-        && (norm_text == norm_prompt || norm_prompt.contains(&norm_text))
-    {
-        return None;
+    if !norm_prompt.is_empty() {
+        if norm_text.len() >= 10
+            && (norm_text == norm_prompt || norm_prompt.contains(&norm_text))
+        {
+            return None;
+        }
+        if norm_prompt.len() >= 20
+            && norm_text.contains(&norm_prompt)
+            && norm_prompt.len() * 100 >= norm_text.len() * 70
+        {
+            return None;
+        }
+        let prompt_tokens: Vec<&str> = norm_prompt.split_whitespace().collect();
+        if text_tokens.len() >= 5 && prompt_tokens.len() >= 5 {
+            let run = longest_common_token_run(&text_tokens, &prompt_tokens);
+            if run >= 5 && run * 100 >= text_tokens.len() * 70 {
+                return None;
+            }
+        }
     }
 
     // Unambiguous YouTube / subtitle outro hallucinations (EN & ID)
@@ -194,22 +244,21 @@ pub fn filter_whisper_hallucination(text: &str, prompt_used: &str) -> Option<Str
     }
 
     // Repetition loop detection: 1-4 word n-gram repeated >= 4 times consecutively covering >= 60% of tokens
-    let tokens: Vec<&str> = norm_text.split_whitespace().collect();
-    if tokens.len() >= 4 {
+    if text_tokens.len() >= 4 {
         for n in 1..=4 {
-            if tokens.len() < n * 4 {
+            if text_tokens.len() < n * 4 {
                 continue;
             }
             let mut idx = 0usize;
-            while idx + n <= tokens.len() {
-                let pat = &tokens[idx..idx + n];
+            while idx + n <= text_tokens.len() {
+                let pat = &text_tokens[idx..idx + n];
                 let mut reps = 1usize;
                 let mut cur = idx + n;
-                while cur + n <= tokens.len() && &tokens[cur..cur + n] == pat {
+                while cur + n <= text_tokens.len() && &text_tokens[cur..cur + n] == pat {
                     reps += 1;
                     cur += n;
                 }
-                if reps >= 4 && (reps * n * 100) / tokens.len() >= 60 {
+                if reps >= 4 && (reps * n * 100) / text_tokens.len() >= 60 {
                     return None;
                 }
                 idx += 1;
@@ -589,5 +638,37 @@ mod tests {
         assert!(p.contains("Folio"));
         assert!(p.contains("latency audio capture."));
         assert!(p.chars().count() <= 220);
+    }
+
+    #[test]
+    fn tail_char_slice_respects_word_boundaries() {
+        let long_text = "Pertama kita bahas integrasi pembayaran lalu cek breakout room sebelah dulu bentar sebelum lanjut ke deploy.";
+        let sliced = tail_char_slice(long_text, 45);
+        assert!(sliced.chars().count() <= 45);
+        assert!(!sliced.starts_with("ebelah"));
+        assert_eq!(sliced, "sebelah dulu bentar sebelum lanjut ke deploy.");
+
+        // Degenerate single long token with no whitespace still returns non-empty tail
+        let giant = "a".repeat(200);
+        let giant_slice = tail_char_slice(&giant, 50);
+        assert_eq!(giant_slice.len(), 50);
+    }
+
+    #[test]
+    fn rejects_prompt_echo_with_prefix_or_minor_drift() {
+        let prompt = "Masalah satu. Minta aja bilangin mereka, eh IDR ini yang ini doang. Cek sebelah dulu deh bentar. Di breakout room beda pak. Gimana sih? Oke.";
+        // Exact 140-char echo
+        assert_eq!(filter_whisper_hallucination(prompt, prompt), None);
+
+        // Whisper completes a slightly truncated leading word or appends a word
+        let truncated_prompt = "lah satu. Minta aja bilangin mereka, eh IDR ini yang ini doang. Cek sebelah dulu deh bentar. Di breakout room beda pak. Gimana sih? Oke.";
+        assert_eq!(filter_whisper_hallucination(prompt, truncated_prompt), None);
+
+        // Legitimate utterance that happens to use 1-2 user glossary words must be kept
+        let legit = "Untuk IDR ini nanti kita verifikasi lagi setelah meeting selesai.";
+        assert_eq!(
+            filter_whisper_hallucination(legit, "IDR, breakout room, KYB"),
+            Some(legit.to_string())
+        );
     }
 }

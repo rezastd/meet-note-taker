@@ -252,9 +252,11 @@ export const ModelManagerModal: React.FC<ModelManagerModalProps> = ({ isOpen, on
 
   useEffect(() => {
     if (!isOpen) return;
+    let cancelled = false;
     void load();
     let unlisten: (() => void) | undefined;
     listenEvent<ModelDownloadProgress>("model-download-progress", (p) => {
+      if (cancelled) return;
       setProgress((prev) => ({ ...prev, [p.id]: p }));
       if (p.stage === "completed") {
         void load();
@@ -262,9 +264,11 @@ export const ModelManagerModal: React.FC<ModelManagerModalProps> = ({ isOpen, on
         setErrorMsg(p.error);
       }
     }).then((fn) => {
-      unlisten = fn;
+      if (cancelled) fn();
+      else unlisten = fn;
     });
     return () => {
+      cancelled = true;
       unlisten?.();
     };
   }, [isOpen]);

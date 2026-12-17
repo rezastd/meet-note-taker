@@ -208,6 +208,7 @@ export interface LiveNotesUpdatedPayload {
   meetingId: string;
   enhancedNotes: string;
   updatedAt: string;
+  title?: string | null;
 }
 
 export interface AutoEnhanceStatusPayload {

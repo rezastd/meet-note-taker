@@ -174,8 +174,10 @@ export const OnboardingWizard: React.FC<OnboardingWizardProps> = ({
 
   useEffect(() => {
     if (!isOpen) return;
+    let cancelled = false;
     Promise.all([api.getHardwareInfo(), api.listModels()])
       .then(([hw, m]) => {
+        if (cancelled) return;
         setHardware(hw);
         setModels(m);
       })
@@ -183,11 +185,14 @@ export const OnboardingWizard: React.FC<OnboardingWizardProps> = ({
 
     let unlisten: (() => void) | undefined;
     listenEvent<ModelDownloadProgress>("model-download-progress", (p) => {
+      if (cancelled) return;
       setProgress(p);
     }).then((fn) => {
-      unlisten = fn;
+      if (cancelled) fn();
+      else unlisten = fn;
     });
     return () => {
+      cancelled = true;
       unlisten?.();
     };
   }, [isOpen]);
