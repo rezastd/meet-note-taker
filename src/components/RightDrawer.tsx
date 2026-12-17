@@ -1,13 +1,13 @@
 import React, { useEffect, useRef, useState } from "react";
-import ReactMarkdown from "react-markdown";
-import remarkGfm from "remark-gfm";
 import {
   Check,
   Edit2,
+  GitMerge,
   MessageSquare,
   PanelRightClose,
   RefreshCw,
   RotateCcw,
+  Search,
   Send,
   Sparkles,
   Square,
@@ -16,14 +16,23 @@ import {
   X,
 } from "lucide-react";
 import type { MeetingDetail, Speaker } from "../types";
+import { MarkdownWithTimestamps } from "./MarkdownWithTimestamps";
 
 interface RightDrawerProps {
   meeting: MeetingDetail;
   isOpen: boolean;
   onClose: () => void;
   onRenameSpeaker: (speakerKey: string, newName: string) => Promise<void>;
+  onAddSpeaker: (displayName: string) => Promise<Speaker | null>;
+  onMergeSpeakers: (fromSpeakerKey: string, intoSpeakerKey: string) => Promise<void>;
+  onUpdateSegment: (
+    segmentId: string,
+    patch: { text?: string; speakerKey?: string }
+  ) => Promise<void>;
   onRetranscribe: () => Promise<void>;
   onSeekAudio: (seconds: number) => void;
+  onJumpToTimestamp: (seconds: number) => void;
+  jumpRequest: { ms: number; seq: number } | null;
   onAskAi: (question: string) => Promise<void>;
   onCancelAskAi: () => void;
   onClearQa: () => Promise<void>;
@@ -44,13 +53,45 @@ function formatMs(ms: number): string {
   return `${String(m).padStart(2, "0")}:${String(s).padStart(2, "0")}`;
 }
 
+function renderHighlightedText(text: string, needle: string): React.ReactNode {
+  const q = needle.trim();
+  if (!q) return text;
+  const lowerText = text.toLowerCase();
+  const lowerQ = q.toLowerCase();
+  const nodes: React.ReactNode[] = [];
+  let cursor = 0;
+  let idx = lowerText.indexOf(lowerQ, cursor);
+  let key = 0;
+  while (idx !== -1) {
+    if (idx > cursor) {
+      nodes.push(text.slice(cursor, idx));
+    }
+    nodes.push(
+      <mark key={key++} className="folio-transcript-mark">
+        {text.slice(idx, idx + q.length)}
+      </mark>
+    );
+    cursor = idx + q.length;
+    idx = lowerText.indexOf(lowerQ, cursor);
+  }
+  if (cursor < text.length) {
+    nodes.push(text.slice(cursor));
+  }
+  return nodes.length > 0 ? nodes : text;
+}
+
 export const RightDrawer: React.FC<RightDrawerProps> = ({
   meeting,
   isOpen,
   onClose,
   onRenameSpeaker,
+  onAddSpeaker,
+  onMergeSpeakers,
+  onUpdateSegment,
   onRetranscribe,
   onSeekAudio,
+  onJumpToTimestamp,
+  jumpRequest,
   onAskAi,
   onCancelAskAi,
   onClearQa,
@@ -65,8 +106,17 @@ export const RightDrawer: React.FC<RightDrawerProps> = ({
 }) => {
   const [tab, setTab] = useState<"transcript" | "ask">("transcript");
   const [selectedSpeaker, setSelectedSpeaker] = useState<string | null>(null);
+  const [transcriptSearch, setTranscriptSearch] = useState("");
   const [editingSpeaker, setEditingSpeaker] = useState<Speaker | null>(null);
   const [speakerDraft, setSpeakerDraft] = useState("");
+  const [mergeTargetKey, setMergeTargetKey] = useState("");
+  const [editingSegmentId, setEditingSegmentId] = useState<string | null>(null);
+  const [segDraftText, setSegDraftText] = useState("");
+  const [segDraftSpeakerKey, setSegDraftSpeakerKey] = useState("");
+  const [isAddingSegSpeaker, setIsAddingSegSpeaker] = useState(false);
+  const [newSegSpeakerName, setNewSegSpeakerName] = useState("");
+  const [savingSegment, setSavingSegment] = useState(false);
+  const [highlightedSegmentId, setHighlightedSegmentId] = useState<string | null>(null);
   const [question, setQuestion] = useState("");
   const transcriptEndRef = useRef<HTMLDivElement | null>(null);
   const qaEndRef = useRef<HTMLDivElement | null>(null);
@@ -74,8 +124,74 @@ export const RightDrawer: React.FC<RightDrawerProps> = ({
 
   useEffect(() => {
     setSelectedSpeaker(null);
+    setTranscriptSearch("");
     setEditingSpeaker(null);
+    setEditingSegmentId(null);
+    setIsAddingSegSpeaker(false);
+    setNewSegSpeakerName("");
+    setHighlightedSegmentId(null);
   }, [meeting.id]);
+
+  useEffect(() => {
+    if (!editingSpeaker) {
+      setMergeTargetKey("");
+      return;
+    }
+    const firstOther = meeting.speakers.find(
+      (s) => s.speakerKey !== editingSpeaker.speakerKey
+    );
+    setMergeTargetKey(firstOther?.speakerKey ?? "");
+  }, [editingSpeaker, meeting.speakers]);
+
+  useEffect(() => {
+    if (!jumpRequest) return;
+    setTab("transcript");
+    if (meeting.segments.length === 0) return;
+
+    const exact = meeting.segments.find(
+      (s) => jumpRequest.ms >= s.startMs && jumpRequest.ms <= s.endMs
+    );
+    const target =
+      exact ??
+      meeting.segments.reduce((best, cur) =>
+        Math.abs(cur.startMs - jumpRequest.ms) < Math.abs(best.startMs - jumpRequest.ms)
+          ? cur
+          : best
+      );
+
+    if (selectedSpeaker && selectedSpeaker !== target.speakerKey) {
+      setSelectedSpeaker(null);
+    }
+    const q = transcriptSearch.trim().toLowerCase();
+    if (q) {
+      const spName =
+        meeting.speakers.find((s) => s.speakerKey === target.speakerKey)?.displayName ??
+        target.speakerKey;
+      if (
+        !target.text.toLowerCase().includes(q) &&
+        !spName.toLowerCase().includes(q)
+      ) {
+        setTranscriptSearch("");
+      }
+    }
+
+    setHighlightedSegmentId(target.id);
+    const raf = requestAnimationFrame(() => {
+      requestAnimationFrame(() => {
+        segmentRefs.current.get(target.id)?.scrollIntoView({
+          behavior: "smooth",
+          block: "center",
+        });
+      });
+    });
+    const timer = setTimeout(() => {
+      setHighlightedSegmentId((cur) => (cur === target.id ? null : cur));
+    }, 2200);
+    return () => {
+      cancelAnimationFrame(raf);
+      clearTimeout(timer);
+    };
+  }, [jumpRequest?.seq]);
 
   useEffect(() => {
     if (meeting.status === "recording" && tab === "transcript") {
@@ -90,9 +206,16 @@ export const RightDrawer: React.FC<RightDrawerProps> = ({
   }, [meeting.qaMessages.length, qaStreamingText, tab]);
 
   const speakerMap = new Map(meeting.speakers.map((s) => [s.speakerKey, s]));
-  const filteredSegments = selectedSpeaker
-    ? meeting.segments.filter((seg) => seg.speakerKey === selectedSpeaker)
-    : meeting.segments;
+  const searchNeedle = transcriptSearch.trim().toLowerCase();
+  const filteredSegments = meeting.segments.filter((seg) => {
+    if (selectedSpeaker && seg.speakerKey !== selectedSpeaker) return false;
+    if (!searchNeedle) return true;
+    const spName = speakerMap.get(seg.speakerKey)?.displayName || seg.speakerKey;
+    return (
+      seg.text.toLowerCase().includes(searchNeedle) ||
+      spName.toLowerCase().includes(searchNeedle)
+    );
+  });
 
   let activeSegmentId: string | null = null;
   if (playbackTimeMs !== null && (isAudioPlaying || playbackTimeMs > 0)) {
@@ -128,6 +251,51 @@ export const RightDrawer: React.FC<RightDrawerProps> = ({
     if (!editingSpeaker || !speakerDraft.trim()) return;
     await onRenameSpeaker(editingSpeaker.speakerKey, speakerDraft.trim());
     setEditingSpeaker(null);
+  };
+
+  const mergeTargets = editingSpeaker
+    ? meeting.speakers.filter((s) => s.speakerKey !== editingSpeaker.speakerKey)
+    : [];
+  const effectiveMergeTarget = mergeTargets.some((s) => s.speakerKey === mergeTargetKey)
+    ? mergeTargetKey
+    : mergeTargets[0]?.speakerKey ?? "";
+
+  const handleMergeSpeaker = async () => {
+    if (!editingSpeaker || !effectiveMergeTarget) return;
+    const fromKey = editingSpeaker.speakerKey;
+    await onMergeSpeakers(fromKey, effectiveMergeTarget);
+    if (selectedSpeaker === fromKey) {
+      setSelectedSpeaker(null);
+    }
+    setEditingSpeaker(null);
+  };
+
+  const handleAddInlineSpeaker = async () => {
+    const trimmed = newSegSpeakerName.trim();
+    if (!trimmed) return;
+    const created = await onAddSpeaker(trimmed);
+    if (created) {
+      setSegDraftSpeakerKey(created.speakerKey);
+      setIsAddingSegSpeaker(false);
+      setNewSegSpeakerName("");
+    }
+  };
+
+  const handleSaveSegment = async (segmentId: string) => {
+    const trimmed = segDraftText.trim();
+    if (!trimmed || savingSegment) return;
+    setSavingSegment(true);
+    try {
+      await onUpdateSegment(segmentId, {
+        text: trimmed,
+        speakerKey: segDraftSpeakerKey,
+      });
+      setEditingSegmentId(null);
+      setIsAddingSegSpeaker(false);
+      setNewSegSpeakerName("");
+    } finally {
+      setSavingSegment(false);
+    }
   };
 
   const handleAskSubmit = async (e: React.FormEvent) => {
@@ -227,6 +395,45 @@ export const RightDrawer: React.FC<RightDrawerProps> = ({
               )}
             </div>
 
+            {meeting.segments.length > 0 && (
+              <div
+                className="flex items-center gap-1.5 px-2.5 py-1 rounded-lg border"
+                style={{
+                  backgroundColor: "var(--bg-canvas)",
+                  borderColor: "var(--border-hairline)",
+                }}
+              >
+                <Search className="w-3.5 h-3.5 shrink-0" style={{ color: "var(--ink-muted)" }} />
+                <input
+                  type="text"
+                  value={transcriptSearch}
+                  onChange={(e) => setTranscriptSearch(e.target.value)}
+                  placeholder="Search transcript..."
+                  aria-label="Search transcript"
+                  className="flex-1 min-w-0 bg-transparent border-none outline-none text-[12.5px] placeholder:opacity-60"
+                />
+                {searchNeedle && (
+                  <>
+                    <span
+                      className="font-mono-time text-[11px] shrink-0"
+                      style={{ color: "var(--ink-muted)" }}
+                    >
+                      {filteredSegments.length}
+                    </span>
+                    <button
+                      type="button"
+                      onClick={() => setTranscriptSearch("")}
+                      aria-label="Clear transcript search"
+                      className="p-0.5 cursor-pointer shrink-0"
+                      style={{ color: "var(--ink-muted)" }}
+                    >
+                      <X className="w-3 h-3" />
+                    </button>
+                  </>
+                )}
+              </div>
+            )}
+
             {transcriptionProgress && (
               <div
                 className="text-[12px] px-2.5 py-1.5 rounded-md"
@@ -283,30 +490,79 @@ export const RightDrawer: React.FC<RightDrawerProps> = ({
             )}
 
             {editingSpeaker && (
-              <form onSubmit={handleSaveSpeaker} className="flex items-center gap-1.5 pt-1">
-                <input
-                  type="text"
-                  autoFocus
-                  value={speakerDraft}
-                  onChange={(e) => setSpeakerDraft(e.target.value)}
-                  placeholder="Speaker name"
-                  className="flex-1 min-w-0 px-2 py-1 text-[12.5px] rounded-md border outline-none"
-                  style={{
-                    backgroundColor: "var(--bg-canvas)",
-                    borderColor: "var(--accent)",
-                  }}
-                />
-                <button
-                  type="submit"
-                  className="p-1.5 rounded-md cursor-pointer"
-                  style={{
-                    backgroundColor: "var(--accent)",
-                    color: "var(--accent-ink)",
-                  }}
-                >
-                  <Check className="w-3.5 h-3.5" />
-                </button>
-              </form>
+              <div className="space-y-1.5 pt-1">
+                <form onSubmit={handleSaveSpeaker} className="flex items-center gap-1.5">
+                  <input
+                    type="text"
+                    autoFocus
+                    value={speakerDraft}
+                    onChange={(e) => setSpeakerDraft(e.target.value)}
+                    placeholder="Speaker name"
+                    className="flex-1 min-w-0 px-2 py-1 text-[12.5px] rounded-md border outline-none"
+                    style={{
+                      backgroundColor: "var(--bg-canvas)",
+                      borderColor: "var(--accent)",
+                    }}
+                  />
+                  <button
+                    type="submit"
+                    title="Save speaker name"
+                    className="p-1.5 rounded-md cursor-pointer"
+                    style={{
+                      backgroundColor: "var(--accent)",
+                      color: "var(--accent-ink)",
+                    }}
+                  >
+                    <Check className="w-3.5 h-3.5" />
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setEditingSpeaker(null)}
+                    title="Cancel"
+                    className="p-1.5 rounded-md cursor-pointer"
+                    style={{ color: "var(--ink-muted)" }}
+                  >
+                    <X className="w-3.5 h-3.5" />
+                  </button>
+                </form>
+
+                {mergeTargets.length > 0 && (
+                  <div className="flex items-center gap-1.5 text-[11.5px]">
+                    <span className="shrink-0" style={{ color: "var(--ink-muted)" }}>
+                      Merge into
+                    </span>
+                    <select
+                      value={effectiveMergeTarget}
+                      onChange={(e) => setMergeTargetKey(e.target.value)}
+                      aria-label="Merge speaker into"
+                      className="flex-1 min-w-0 px-2 py-1 rounded-md border text-[12px] outline-none"
+                      style={{
+                        backgroundColor: "var(--bg-canvas)",
+                        borderColor: "var(--border-hairline)",
+                      }}
+                    >
+                      {mergeTargets.map((target) => (
+                        <option key={target.speakerKey} value={target.speakerKey}>
+                          {target.displayName}
+                        </option>
+                      ))}
+                    </select>
+                    <button
+                      type="button"
+                      onClick={handleMergeSpeaker}
+                      className="inline-flex items-center gap-1 px-2 py-1 rounded-md border text-[11.5px] cursor-pointer shrink-0"
+                      style={{
+                        backgroundColor: "var(--bg-canvas)",
+                        borderColor: "var(--border-strong)",
+                        color: "var(--ink-primary)",
+                      }}
+                    >
+                      <GitMerge className="w-3 h-3" />
+                      Merge
+                    </button>
+                  </div>
+                )}
+              </div>
             )}
           </div>
 
@@ -319,6 +575,8 @@ export const RightDrawer: React.FC<RightDrawerProps> = ({
               >
                 {meeting.status === "recording"
                   ? "Listening... Live transcript lines will appear after each phrase."
+                  : searchNeedle || selectedSpeaker
+                  ? "No transcript lines match your filter."
                   : "No transcript yet. Record a meeting or import an audio/video file."}
               </div>
             ) : (
@@ -326,7 +584,8 @@ export const RightDrawer: React.FC<RightDrawerProps> = ({
                 const sp = speakerMap.get(seg.speakerKey);
                 const displayName = sp?.displayName || seg.speakerKey;
                 const color = sp?.color || "var(--accent)";
-                const isActiveSeg = seg.id === activeSegmentId;
+                const isActiveSeg = seg.id === activeSegmentId || seg.id === highlightedSegmentId;
+                const isEditingSeg = editingSegmentId === seg.id;
                 return (
                   <div
                     key={seg.id}
@@ -372,6 +631,24 @@ export const RightDrawer: React.FC<RightDrawerProps> = ({
                             Live
                           </span>
                         )}
+                        {meeting.status !== "recording" && !isEditingSeg && (
+                          <button
+                            type="button"
+                            onClick={() => {
+                              setEditingSegmentId(seg.id);
+                              setSegDraftText(seg.text);
+                              setSegDraftSpeakerKey(seg.speakerKey);
+                              setIsAddingSegSpeaker(false);
+                              setNewSegSpeakerName("");
+                            }}
+                            title="Edit transcript line or speaker"
+                            aria-label="Edit transcript line"
+                            className="opacity-0 group-hover:opacity-100 focus-visible:opacity-100 p-0.5 rounded transition-opacity cursor-pointer"
+                            style={{ color: "var(--ink-muted)" }}
+                          >
+                            <Edit2 className="w-3 h-3" />
+                          </button>
+                        )}
                         <button
                           type="button"
                           onClick={() => onSeekAudio(seg.startMs / 1000)}
@@ -383,12 +660,138 @@ export const RightDrawer: React.FC<RightDrawerProps> = ({
                         </button>
                       </div>
                     </div>
-                    <p
-                      className="text-[13.5px] leading-relaxed m-0 break-words"
-                      style={{ color: "var(--ink-primary)" }}
-                    >
-                      {seg.text}
-                    </p>
+
+                    {isEditingSeg ? (
+                      <div
+                        className="mt-1 p-2 rounded-lg border space-y-2"
+                        style={{
+                          backgroundColor: "var(--bg-canvas)",
+                          borderColor: "var(--border-strong)",
+                        }}
+                      >
+                        <div className="flex items-center gap-1.5">
+                          <select
+                            value={isAddingSegSpeaker ? "__new__" : segDraftSpeakerKey}
+                            onChange={(e) => {
+                              if (e.target.value === "__new__") {
+                                setIsAddingSegSpeaker(true);
+                              } else {
+                                setIsAddingSegSpeaker(false);
+                                setSegDraftSpeakerKey(e.target.value);
+                              }
+                            }}
+                            aria-label="Segment speaker"
+                            className="flex-1 min-w-0 px-2 py-1 rounded-md border text-[12px] outline-none"
+                            style={{
+                              backgroundColor: "var(--bg-surface)",
+                              borderColor: "var(--border-hairline)",
+                            }}
+                          >
+                            {meeting.speakers.map((s) => (
+                              <option key={s.speakerKey} value={s.speakerKey}>
+                                {s.displayName}
+                              </option>
+                            ))}
+                            <option value="__new__">+ New speaker...</option>
+                          </select>
+                        </div>
+
+                        {isAddingSegSpeaker && (
+                          <div className="flex items-center gap-1.5">
+                            <input
+                              type="text"
+                              autoFocus
+                              value={newSegSpeakerName}
+                              onChange={(e) => setNewSegSpeakerName(e.target.value)}
+                              onKeyDown={(e) => {
+                                if (e.key === "Enter") {
+                                  e.preventDefault();
+                                  void handleAddInlineSpeaker();
+                                } else if (e.key === "Escape") {
+                                  setIsAddingSegSpeaker(false);
+                                  setNewSegSpeakerName("");
+                                }
+                              }}
+                              placeholder="New speaker name..."
+                              className="flex-1 min-w-0 px-2 py-1 rounded-md border text-[12px] outline-none"
+                              style={{
+                                backgroundColor: "var(--bg-surface)",
+                                borderColor: "var(--accent)",
+                              }}
+                            />
+                            <button
+                              type="button"
+                              onClick={() => void handleAddInlineSpeaker()}
+                              disabled={!newSegSpeakerName.trim()}
+                              className="px-2 py-1 rounded-md text-[11.5px] font-medium cursor-pointer disabled:opacity-45"
+                              style={{
+                                backgroundColor: "var(--accent)",
+                                color: "var(--accent-ink)",
+                              }}
+                            >
+                              Add
+                            </button>
+                          </div>
+                        )}
+
+                        <textarea
+                          value={segDraftText}
+                          onChange={(e) => setSegDraftText(e.target.value)}
+                          onKeyDown={(e) => {
+                            if (e.key === "Escape") {
+                              setEditingSegmentId(null);
+                              setIsAddingSegSpeaker(false);
+                            } else if ((e.metaKey || e.ctrlKey) && e.key === "Enter") {
+                              e.preventDefault();
+                              void handleSaveSegment(seg.id);
+                            }
+                          }}
+                          rows={3}
+                          className="w-full px-2 py-1.5 rounded-md border text-[13px] leading-relaxed outline-none resize-y"
+                          style={{
+                            backgroundColor: "var(--bg-surface)",
+                            borderColor: "var(--border-hairline)",
+                          }}
+                        />
+
+                        <div className="flex items-center justify-end gap-1.5">
+                          <button
+                            type="button"
+                            onClick={() => {
+                              setEditingSegmentId(null);
+                              setIsAddingSegSpeaker(false);
+                              setNewSegSpeakerName("");
+                            }}
+                            className="px-2.5 py-1 rounded-md border text-[12px] cursor-pointer"
+                            style={{
+                              borderColor: "var(--border-hairline)",
+                              color: "var(--ink-secondary)",
+                            }}
+                          >
+                            Cancel
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => void handleSaveSegment(seg.id)}
+                            disabled={!segDraftText.trim() || savingSegment || isAddingSegSpeaker}
+                            className="px-2.5 py-1 rounded-md text-[12px] font-medium cursor-pointer disabled:opacity-45"
+                            style={{
+                              backgroundColor: "var(--accent)",
+                              color: "var(--accent-ink)",
+                            }}
+                          >
+                            {savingSegment ? "Saving..." : "Save"}
+                          </button>
+                        </div>
+                      </div>
+                    ) : (
+                      <p
+                        className="text-[13.5px] leading-relaxed m-0 break-words"
+                        style={{ color: "var(--ink-primary)" }}
+                      >
+                        {renderHighlightedText(seg.text, searchNeedle)}
+                      </p>
+                    )}
                   </div>
                 );
               })
@@ -445,9 +848,11 @@ export const RightDrawer: React.FC<RightDrawerProps> = ({
                     }}
                   >
                     {msg.role === "assistant" ? (
-                      <div className="folio-markdown text-[13.5px]">
-                        <ReactMarkdown remarkPlugins={[remarkGfm]}>{msg.content}</ReactMarkdown>
-                      </div>
+                      <MarkdownWithTimestamps
+                        content={msg.content}
+                        onTimestampClick={onJumpToTimestamp}
+                        className="folio-markdown text-[13.5px]"
+                      />
                     ) : (
                       <span>{msg.content}</span>
                     )}
@@ -461,9 +866,11 @@ export const RightDrawer: React.FC<RightDrawerProps> = ({
                       borderColor: "var(--border-hairline)",
                     }}
                   >
-                    <div className="folio-markdown text-[13.5px]">
-                      <ReactMarkdown remarkPlugins={[remarkGfm]}>{qaStreamingText}</ReactMarkdown>
-                    </div>
+                    <MarkdownWithTimestamps
+                      content={qaStreamingText}
+                      onTimestampClick={onJumpToTimestamp}
+                      className="folio-markdown text-[13.5px]"
+                    />
                   </div>
                 )}
                 {qaError && (

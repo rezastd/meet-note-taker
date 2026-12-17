@@ -2,7 +2,7 @@ use crate::error::{AppError, AppResult};
 use chrono::{DateTime, Duration, Utc};
 use rusqlite::{params, Connection, OptionalExtension};
 use serde::{Deserialize, Serialize};
-use std::collections::HashMap;
+use std::collections::{BTreeSet, HashMap};
 use std::path::Path;
 use std::sync::Mutex;
 use uuid::Uuid;
@@ -24,6 +24,7 @@ pub struct MeetingSummary {
     pub source_type: String,
     pub preview: String,
     pub speaker_count: i64,
+    pub tags: Vec<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -128,6 +129,32 @@ pub struct AppSettings {
 const SPEAKER_COLORS: &[&str] = &[
     "#1F5E4B", "#3B6E8C", "#8C5E3B", "#6D4C7D", "#4E7A51", "#915362", "#4B6478",
 ];
+
+pub fn normalize_tags(tags: Vec<String>) -> Vec<String> {
+    let mut out = Vec::new();
+    let mut seen = BTreeSet::new();
+    for raw in tags {
+        let stripped = raw.trim().trim_start_matches('#').trim();
+        if stripped.is_empty() {
+            continue;
+        }
+        let collapsed: String = stripped
+            .split_whitespace()
+            .collect::<Vec<_>>()
+            .join(" ")
+            .to_lowercase();
+        let truncated: String = collapsed.chars().take(32).collect();
+        let clean = truncated.trim().to_string();
+        if clean.is_empty() || !seen.insert(clean.clone()) {
+            continue;
+        }
+        out.push(clean);
+        if out.len() >= 20 {
+            break;
+        }
+    }
+    out
+}
 
 pub fn speaker_color_for_key(key: &str) -> String {
     if key == "you" {
@@ -457,7 +484,8 @@ impl Database {
         let sql_all = r#"
             SELECT m.id, m.title, m.created_at, m.updated_at, m.duration_secs, m.status, m.local_only,
                    m.source_type, m.enhanced_notes, m.manual_notes,
-                   (SELECT COUNT(*) FROM speakers s WHERE s.meeting_id = m.id) as speaker_count
+                   (SELECT COUNT(*) FROM speakers s WHERE s.meeting_id = m.id) as speaker_count,
+                   m.tags
             FROM meetings m
             ORDER BY m.created_at DESC
         "#;
@@ -495,7 +523,8 @@ impl Database {
                 let sql_fts = r#"
                     SELECT m.id, m.title, m.created_at, m.updated_at, m.duration_secs, m.status, m.local_only,
                            m.source_type, m.enhanced_notes, m.manual_notes,
-                           (SELECT COUNT(*) FROM speakers s WHERE s.meeting_id = m.id) as speaker_count
+                           (SELECT COUNT(*) FROM speakers s WHERE s.meeting_id = m.id) as speaker_count,
+                           m.tags
                     FROM meetings m
                     JOIN meetings_fts f ON f.meeting_id = m.id
                     WHERE meetings_fts MATCH ?1
@@ -530,6 +559,9 @@ impl Database {
             .take(140)
             .collect();
 
+        let tags_json: String = r.get(11)?;
+        let tags: Vec<String> = serde_json::from_str(&tags_json).unwrap_or_default();
+
         Ok(MeetingSummary {
             id: r.get(0)?,
             title: r.get(1)?,
@@ -541,6 +573,7 @@ impl Database {
             source_type: r.get(7)?,
             preview,
             speaker_count: r.get(10)?,
+            tags,
         })
     }
 
@@ -697,7 +730,8 @@ impl Database {
                 )?;
             }
             if let Some(v) = tags {
-                let json = serde_json::to_string(&v)?;
+                let normalized = normalize_tags(v);
+                let json = serde_json::to_string(&normalized)?;
                 conn.execute(
                     "UPDATE meetings SET tags = ?1, updated_at = ?2 WHERE id = ?3",
                     params![json, now, id],
@@ -834,6 +868,201 @@ impl Database {
             out.push(r?);
         }
         Ok(out)
+    }
+
+    pub fn list_all_tags(&self) -> AppResult<Vec<String>> {
+        let conn = self.conn.lock().unwrap();
+        let mut stmt = conn.prepare("SELECT tags FROM meetings")?;
+        let rows = stmt.query_map([], |r| r.get::<_, String>(0))?;
+        let mut set = BTreeSet::new();
+        for row in rows {
+            let json = row?;
+            let tags: Vec<String> = serde_json::from_str(&json).unwrap_or_default();
+            for tag in tags {
+                let trimmed = tag.trim();
+                if !trimmed.is_empty() {
+                    set.insert(trimmed.to_string());
+                }
+            }
+        }
+        Ok(set.into_iter().collect())
+    }
+
+    pub fn add_speaker(&self, meeting_id: &str, display_name: &str) -> AppResult<Speaker> {
+        let trimmed = display_name.trim();
+        if trimmed.is_empty() {
+            return Err(AppError::InvalidState(
+                "Speaker name cannot be empty".into(),
+            ));
+        }
+        let conn = self.conn.lock().unwrap();
+        let exists: Option<String> = conn
+            .query_row(
+                "SELECT id FROM meetings WHERE id = ?1",
+                params![meeting_id],
+                |r| r.get(0),
+            )
+            .optional()?;
+        if exists.is_none() {
+            return Err(AppError::NotFound(format!(
+                "Meeting {meeting_id} not found"
+            )));
+        }
+
+        let short_id = Uuid::new_v4().to_string();
+        let speaker_key = format!("custom_{}", &short_id[..8]);
+        let sp = Speaker {
+            id: Uuid::new_v4().to_string(),
+            meeting_id: meeting_id.to_string(),
+            speaker_key: speaker_key.clone(),
+            display_name: trimmed.to_string(),
+            color: speaker_color_for_key(&speaker_key),
+        };
+        conn.execute(
+            "INSERT INTO speakers (id, meeting_id, speaker_key, display_name, color) VALUES (?1, ?2, ?3, ?4, ?5)",
+            params![sp.id, sp.meeting_id, sp.speaker_key, sp.display_name, sp.color],
+        )?;
+        Ok(sp)
+    }
+
+    pub fn merge_speakers(
+        &self,
+        meeting_id: &str,
+        from_speaker_key: &str,
+        into_speaker_key: &str,
+    ) -> AppResult<MeetingDetail> {
+        if from_speaker_key == into_speaker_key {
+            return Err(AppError::InvalidState(
+                "Cannot merge a speaker into itself.".into(),
+            ));
+        }
+        let now = Utc::now().to_rfc3339();
+        {
+            let mut conn = self.conn.lock().unwrap();
+            let tx = conn.transaction()?;
+
+            let from_exists: Option<String> = tx
+                .query_row(
+                    "SELECT id FROM speakers WHERE meeting_id = ?1 AND speaker_key = ?2",
+                    params![meeting_id, from_speaker_key],
+                    |r| r.get(0),
+                )
+                .optional()?;
+            if from_exists.is_none() {
+                return Err(AppError::NotFound(format!(
+                    "Speaker {from_speaker_key} not found"
+                )));
+            }
+
+            let into_exists: Option<String> = tx
+                .query_row(
+                    "SELECT id FROM speakers WHERE meeting_id = ?1 AND speaker_key = ?2",
+                    params![meeting_id, into_speaker_key],
+                    |r| r.get(0),
+                )
+                .optional()?;
+            if into_exists.is_none() {
+                return Err(AppError::NotFound(format!(
+                    "Speaker {into_speaker_key} not found"
+                )));
+            }
+
+            tx.execute(
+                "UPDATE transcript_segments SET speaker_key = ?1 WHERE meeting_id = ?2 AND speaker_key = ?3",
+                params![into_speaker_key, meeting_id, from_speaker_key],
+            )?;
+            tx.execute(
+                "DELETE FROM speakers WHERE meeting_id = ?1 AND speaker_key = ?2",
+                params![meeting_id, from_speaker_key],
+            )?;
+            tx.execute(
+                "UPDATE meetings SET updated_at = ?1 WHERE id = ?2",
+                params![now, meeting_id],
+            )?;
+            tx.commit()?;
+        }
+        self.get_meeting(meeting_id)
+    }
+
+    pub fn update_transcript_segment(
+        &self,
+        meeting_id: &str,
+        segment_id: &str,
+        text: Option<String>,
+        speaker_key: Option<String>,
+    ) -> AppResult<TranscriptSegment> {
+        let now = Utc::now().to_rfc3339();
+        let conn = self.conn.lock().unwrap();
+        let exists: Option<String> = conn
+            .query_row(
+                "SELECT id FROM transcript_segments WHERE id = ?1 AND meeting_id = ?2",
+                params![segment_id, meeting_id],
+                |r| r.get(0),
+            )
+            .optional()?;
+        if exists.is_none() {
+            return Err(AppError::NotFound(format!(
+                "Transcript segment {segment_id} not found"
+            )));
+        }
+
+        if let Some(ref t) = text {
+            let trimmed = t.trim();
+            if trimmed.is_empty() {
+                return Err(AppError::InvalidState(
+                    "Transcript text cannot be empty.".into(),
+                ));
+            }
+            conn.execute(
+                "UPDATE transcript_segments SET text = ?1 WHERE id = ?2 AND meeting_id = ?3",
+                params![trimmed, segment_id, meeting_id],
+            )?;
+        }
+
+        if let Some(ref sk) = speaker_key {
+            let sp_exists: Option<String> = conn
+                .query_row(
+                    "SELECT id FROM speakers WHERE meeting_id = ?1 AND speaker_key = ?2",
+                    params![meeting_id, sk],
+                    |r| r.get(0),
+                )
+                .optional()?;
+            if sp_exists.is_none() {
+                return Err(AppError::NotFound(format!(
+                    "Speaker {sk} not found for meeting {meeting_id}"
+                )));
+            }
+            conn.execute(
+                "UPDATE transcript_segments SET speaker_key = ?1 WHERE id = ?2 AND meeting_id = ?3",
+                params![sk, segment_id, meeting_id],
+            )?;
+        }
+
+        conn.execute(
+            "UPDATE meetings SET updated_at = ?1 WHERE id = ?2",
+            params![now, meeting_id],
+        )?;
+        Self::rebuild_fts_conn(&conn, meeting_id)?;
+
+        let seg = conn.query_row(
+            "SELECT id, meeting_id, channel, speaker_key, start_ms, end_ms, text, is_final, pass
+             FROM transcript_segments WHERE id = ?1 AND meeting_id = ?2",
+            params![segment_id, meeting_id],
+            |r| {
+                Ok(TranscriptSegment {
+                    id: r.get(0)?,
+                    meeting_id: r.get(1)?,
+                    channel: r.get(2)?,
+                    speaker_key: r.get(3)?,
+                    start_ms: r.get(4)?,
+                    end_ms: r.get(5)?,
+                    text: r.get(6)?,
+                    is_final: r.get::<_, i64>(7)? != 0,
+                    pass: r.get(8)?,
+                })
+            },
+        )?;
+        Ok(seg)
     }
 
     pub fn append_segment(&self, seg: &TranscriptSegment) -> AppResult<()> {
@@ -1042,14 +1271,14 @@ impl Database {
             "DELETE FROM meetings_fts WHERE meeting_id = ?1",
             params![meeting_id],
         )?;
-        let row: Option<(String, String, String)> = conn
+        let row: Option<(String, String, String, String)> = conn
             .query_row(
-                "SELECT title, manual_notes, enhanced_notes FROM meetings WHERE id = ?1",
+                "SELECT title, manual_notes, enhanced_notes, tags FROM meetings WHERE id = ?1",
                 params![meeting_id],
-                |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
+                |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)),
             )
             .optional()?;
-        if let Some((title, manual, enhanced)) = row {
+        if let Some((title, manual, enhanced, tags_json)) = row {
             let mut stmt = conn.prepare(
                 "SELECT text FROM transcript_segments WHERE meeting_id = ?1 ORDER BY start_ms ASC",
             )?;
@@ -1058,10 +1287,16 @@ impl Database {
                 .filter_map(|x| x.ok())
                 .collect();
             let transcript_text = texts.join(" ");
+            let tags: Vec<String> = serde_json::from_str(&tags_json).unwrap_or_default();
+            let title_with_tags = if tags.is_empty() {
+                title
+            } else {
+                format!("{title} {}", tags.join(" "))
+            };
             conn.execute(
                 "INSERT INTO meetings_fts (meeting_id, title, manual_notes, enhanced_notes, transcript_text)
                  VALUES (?1, ?2, ?3, ?4, ?5)",
-                params![meeting_id, title, manual, enhanced, transcript_text],
+                params![meeting_id, title_with_tags, manual, enhanced, transcript_text],
             )?;
         }
         Ok(())
@@ -1321,5 +1556,147 @@ mod tests {
         assert_eq!(d_trans.status, "ready");
 
         let _ = std::fs::remove_dir_all(&tmp);
+    }
+
+    #[test]
+    fn normalizes_lists_and_searches_tags_in_fts() {
+        let db = Database::open_in_memory().unwrap();
+        let m1 = db
+            .create_meeting(Some("Sprint Review".into()), "live", true, None, None, None)
+            .unwrap();
+        let m2 = db
+            .create_meeting(Some("Design Sync".into()), "live", true, None, None, None)
+            .unwrap();
+
+        let updated = db
+            .update_meeting_fields(
+                &m1.id,
+                None,
+                None,
+                None,
+                None,
+                None,
+                None,
+                None,
+                Some(vec![
+                    " #Q4-Planning ".into(),
+                    "q4-planning".into(),
+                    "Engineering".into(),
+                    "   ".into(),
+                ]),
+            )
+            .unwrap();
+        assert_eq!(updated.tags, vec!["q4-planning", "engineering"]);
+
+        db.update_meeting_fields(
+            &m2.id,
+            None,
+            None,
+            None,
+            None,
+            None,
+            None,
+            None,
+            Some(vec!["design".into(), "engineering".into()]),
+        )
+        .unwrap();
+
+        assert_eq!(
+            db.list_all_tags().unwrap(),
+            vec!["design", "engineering", "q4-planning"]
+        );
+
+        let all = db.list_meetings(None).unwrap();
+        assert_eq!(all.len(), 2);
+        let m1_sum = all.iter().find(|m| m.id == m1.id).unwrap();
+        assert_eq!(m1_sum.tags, vec!["q4-planning", "engineering"]);
+
+        // FTS5 search matches tag
+        let matched = db.list_meetings(Some("planning")).unwrap();
+        assert_eq!(matched.len(), 1);
+        assert_eq!(matched[0].id, m1.id);
+    }
+
+    #[test]
+    fn updates_transcript_segment_and_merges_speakers() {
+        let db = Database::open_in_memory().unwrap();
+        let m = db
+            .create_meeting(Some("Sync".into()), "live", true, None, None, None)
+            .unwrap();
+
+        db.replace_final_segments(
+            &m.id,
+            &[
+                ("you".into(), "You".into()),
+                ("remote_0".into(), "Speaker 1".into()),
+                ("remote_1".into(), "Speaker 2".into()),
+            ],
+            &[
+                TranscriptSegment {
+                    id: "seg1".into(),
+                    meeting_id: m.id.clone(),
+                    channel: "system".into(),
+                    speaker_key: "remote_0".into(),
+                    start_ms: 1000,
+                    end_ms: 3000,
+                    text: "We should use FOLA packets.".into(),
+                    is_final: true,
+                    pass: "final".into(),
+                },
+                TranscriptSegment {
+                    id: "seg2".into(),
+                    meeting_id: m.id.clone(),
+                    channel: "system".into(),
+                    speaker_key: "remote_1".into(),
+                    start_ms: 4000,
+                    end_ms: 6000,
+                    text: "Agreed on the timeline.".into(),
+                    is_final: true,
+                    pass: "final".into(),
+                },
+            ],
+        )
+        .unwrap();
+
+        // Empty text rejected
+        assert!(db
+            .update_transcript_segment(&m.id, "seg1", Some("   ".into()), None)
+            .is_err());
+        // Unknown speaker rejected
+        assert!(db
+            .update_transcript_segment(&m.id, "seg1", None, Some("ghost".into()))
+            .is_err());
+
+        // Add custom speaker and reassign seg1
+        let custom = db.add_speaker(&m.id, "Alex").unwrap();
+        let edited = db
+            .update_transcript_segment(
+                &m.id,
+                "seg1",
+                Some("We should use custom framing.".into()),
+                Some(custom.speaker_key.clone()),
+            )
+            .unwrap();
+        assert_eq!(edited.text, "We should use custom framing.");
+        assert_eq!(edited.speaker_key, custom.speaker_key);
+
+        // FTS updated with edited text
+        assert_eq!(db.list_meetings(Some("framing")).unwrap().len(), 1);
+        assert_eq!(db.list_meetings(Some("FOLA")).unwrap().len(), 0);
+
+        // Self-merge rejected
+        assert!(db
+            .merge_speakers(&m.id, &custom.speaker_key, &custom.speaker_key)
+            .is_err());
+
+        // Merge remote_1 into custom speaker
+        let merged = db
+            .merge_speakers(&m.id, "remote_1", &custom.speaker_key)
+            .unwrap();
+        assert!(!merged.speakers.iter().any(|s| s.speaker_key == "remote_1"));
+        assert!(merged
+            .segments
+            .iter()
+            .all(|s| s.speaker_key == custom.speaker_key));
     }
 }

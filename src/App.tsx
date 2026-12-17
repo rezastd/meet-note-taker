@@ -15,6 +15,7 @@ import type {
   MeetingDetectedPayload,
   MeetingSummary,
   MeetingUpdatedPayload,
+  Speaker,
   Template,
   TranscriptSegment,
   TranscriptionProgressPayload,
@@ -39,10 +40,13 @@ export function App() {
   const [settings, setSettings] = useState<AppSettings | null>(null);
   const [templates, setTemplates] = useState<Template[]>([]);
   const [meetings, setMeetings] = useState<MeetingSummary[]>([]);
+  const [allTags, setAllTags] = useState<string[]>([]);
+  const [selectedTag, setSelectedTag] = useState<string | null>(null);
   const [activeMeeting, setActiveMeeting] = useState<MeetingDetail | null>(null);
   const [searchQuery, setSearchQuery] = useState("");
   const [isSidebarOpen, setIsSidebarOpen] = useState(true);
   const [isDrawerOpen, setIsDrawerOpen] = useState(true);
+  const [jumpRequest, setJumpRequest] = useState<{ ms: number; seq: number } | null>(null);
 
   const [isRecording, setIsRecording] = useState(false);
   const [isPaused, setIsPaused] = useState(false);
@@ -126,8 +130,10 @@ export function App() {
 
   const refreshMeetings = useCallback(
     async (q = searchQuery) => {
-      const list = await api.listMeetings(q);
+      const [list, tags] = await Promise.all([api.listMeetings(q), api.listAllTags()]);
       setMeetings(list);
+      setAllTags(tags);
+      setSelectedTag((cur) => (cur && !tags.includes(cur) ? null : cur));
       return list;
     },
     [searchQuery]
@@ -144,16 +150,18 @@ export function App() {
   useEffect(() => {
     (async () => {
       try {
-        const [s, tpls, list, recStatus, recovered] = await Promise.all([
+        const [s, tpls, list, tags, recStatus, recovered] = await Promise.all([
           api.getSettings(),
           api.listTemplates(),
           api.listMeetings(),
+          api.listAllTags(),
           api.getRecordingStatus(),
           api.takeRecoveredMeetings(),
         ]);
         setSettings(s);
         setTemplates(tpls);
         setMeetings(list);
+        setAllTags(tags);
         setIsRecording(recStatus.isRecording);
         setIsPaused(recStatus.isPaused);
         setRecordingMeetingId(recStatus.meetingId);
@@ -676,12 +684,113 @@ export function App() {
     }
   };
 
+  const handleExportAudio = async () => {
+    if (!activeMeeting) return;
+    if (!isTauriEnv()) {
+      pushToast("error", "Audio export is available in the desktop app.");
+      return;
+    }
+    if (!activeMeeting.audioPath || activeMeeting.status === "recording") {
+      pushToast("error", "No finished audio recording is available for this meeting.");
+      return;
+    }
+    const safeTitle =
+      activeMeeting.title.replace(/[<>:"/\\|?*]/g, "-").trim() || "meeting-recording";
+    try {
+      const target = await save({
+        defaultPath: `${safeTitle}.wav`,
+        filters: [{ name: "WAV Audio", extensions: ["wav"] }],
+      });
+      if (target) {
+        await api.exportMeetingAudio(activeMeeting.id, target);
+        pushToast("success", "Saved recording audio.");
+      }
+    } catch (e) {
+      pushToast("error", String(e));
+    }
+  };
+
   const handleSeekAudio = (seconds: number) => {
     if (audioRef.current) {
       const target = Math.max(0, seconds);
       audioRef.current.currentTime = target;
       setPlaybackTimeMs(target * 1000);
       audioRef.current.play().catch(() => {});
+    }
+  };
+
+  const handleJumpToTimestamp = (seconds: number) => {
+    const targetSecs = Math.max(0, seconds);
+    handleSeekAudio(targetSecs);
+    setPlaybackTimeMs(targetSecs * 1000);
+    setIsDrawerOpen(true);
+    setJumpRequest((prev) => ({
+      ms: targetSecs * 1000,
+      seq: (prev?.seq ?? 0) + 1,
+    }));
+  };
+
+  const handleAddSpeaker = async (displayName: string): Promise<Speaker | null> => {
+    if (!activeMeeting) return null;
+    const targetId = activeMeeting.id;
+    try {
+      const created = await api.addSpeaker(targetId, displayName);
+      if (activeMeetingIdRef.current === targetId) {
+        setActiveMeeting((prev) =>
+          prev && prev.id === targetId
+            ? { ...prev, speakers: [...prev.speakers, created] }
+            : prev
+        );
+      }
+      return created;
+    } catch (e) {
+      pushToast("error", String(e));
+      return null;
+    }
+  };
+
+  const handleMergeSpeakers = async (fromSpeakerKey: string, intoSpeakerKey: string) => {
+    if (!activeMeeting) return;
+    const targetId = activeMeeting.id;
+    try {
+      const updated = await api.mergeSpeakers(targetId, fromSpeakerKey, intoSpeakerKey);
+      if (activeMeetingIdRef.current === targetId) {
+        setActiveMeeting(updated);
+      }
+      await refreshMeetings();
+      pushToast("info", "Merged speaker segments.");
+    } catch (e) {
+      pushToast("error", String(e));
+    }
+  };
+
+  const handleUpdateSegment = async (
+    segmentId: string,
+    patch: { text?: string; speakerKey?: string }
+  ) => {
+    if (!activeMeeting) return;
+    const targetId = activeMeeting.id;
+    try {
+      const updatedSeg = await api.updateTranscriptSegment({
+        meetingId: targetId,
+        segmentId,
+        ...patch,
+      });
+      if (activeMeetingIdRef.current === targetId) {
+        setActiveMeeting((prev) =>
+          prev && prev.id === targetId
+            ? {
+                ...prev,
+                segments: prev.segments.map((s) =>
+                  s.id === updatedSeg.id ? updatedSeg : s
+                ),
+              }
+            : prev
+        );
+      }
+      await refreshMeetings();
+    } catch (e) {
+      pushToast("error", String(e));
     }
   };
 
@@ -714,6 +823,9 @@ export function App() {
     <div className="h-dvh w-full flex overflow-hidden relative">
       <Sidebar
         meetings={meetings}
+        allTags={allTags}
+        selectedTag={selectedTag}
+        onSelectTag={setSelectedTag}
         activeMeetingId={activeMeeting?.id ?? null}
         recordingMeetingId={recordingMeetingId}
         searchQuery={searchQuery}
@@ -734,6 +846,7 @@ export function App() {
           <MeetingWorkspace
             meeting={activeMeeting}
             templates={templates}
+            allTags={allTags}
             isSidebarOpen={isSidebarOpen}
             onOpenSidebar={() => setIsSidebarOpen(true)}
             isDrawerOpen={isDrawerOpen}
@@ -750,6 +863,8 @@ export function App() {
             onToggleLiveNotes={handleToggleLiveNotes}
             onCopyMarkdown={handleCopyMarkdown}
             onExportMarkdown={handleExportMarkdown}
+            onExportAudio={handleExportAudio}
+            onJumpToTimestamp={handleJumpToTimestamp}
             audioRef={audioRef}
             onPlaybackUpdate={handlePlaybackUpdate}
           />
@@ -758,8 +873,13 @@ export function App() {
             isOpen={isDrawerOpen}
             onClose={() => setIsDrawerOpen(false)}
             onRenameSpeaker={handleRenameSpeaker}
+            onAddSpeaker={handleAddSpeaker}
+            onMergeSpeakers={handleMergeSpeakers}
+            onUpdateSegment={handleUpdateSegment}
             onRetranscribe={handleRetranscribe}
             onSeekAudio={handleSeekAudio}
+            onJumpToTimestamp={handleJumpToTimestamp}
+            jumpRequest={jumpRequest}
             onAskAi={handleAskAi}
             onCancelAskAi={handleCancelAskAi}
             onClearQa={handleClearQa}

@@ -51,6 +51,7 @@ pub fn build_enhance_messages(meeting: &MeetingDetail, template: &Template) -> V
          - Treat the user's rough notes as high-signal anchors: preserve every point they jotted down, expand them with accurate context from the transcript, and organize everything cleanly.\n\
          - Ground every claim, decision, and action item strictly in the transcript or rough notes. Never invent facts, numbers, or commitments.\n\
          - Attribute speakers by their exact display names when relevant.\n\
+         - When citing key decisions, quotes, or action items from the transcript, include inline timestamps in [MM:SS] format (matching the transcript, e.g. [04:12]) where helpful.\n\
          - {lang_directive}\n\
          - Output clean Markdown only (no outer code fences).\n\
          \n\
@@ -260,6 +261,7 @@ pub fn build_live_update_messages(meeting: &MeetingDetail, template: &Template) 
          Rules:\n\
          - Keep formatting clean and scannable (Overview so far, Key Points, Decisions / Action Items).\n\
          - Ground every point strictly in the provided transcript and rough notes. Do not invent facts.\n\
+         - Cite notable decisions or quotes with [MM:SS] timestamps when helpful.\n\
          - {lang_directive}\n\
          - Output clean Markdown only (no outer code fences).\n\
          \n\

@@ -1,6 +1,4 @@
 import React, { useEffect, useRef, useState } from "react";
-import ReactMarkdown from "react-markdown";
-import remarkGfm from "remark-gfm";
 import {
   Check,
   Copy,
@@ -10,14 +8,18 @@ import {
   Lock,
   PanelLeftOpen,
   PanelRightOpen,
+  Plus,
   Sparkles,
   Square,
+  Tag,
   Unlock,
+  X,
 } from "lucide-react";
 import type { MeetingDetail, Template } from "../types";
 import { api } from "../lib/tauri";
 import { AUDIO_LANGUAGES, SUMMARY_LANGUAGES } from "../lib/languages";
 import { AudioPlayerBar } from "./AudioPlayerBar";
+import { MarkdownWithTimestamps } from "./MarkdownWithTimestamps";
 
 export interface MeetingPatch {
   title?: string;
@@ -27,11 +29,13 @@ export interface MeetingPatch {
   language?: string;
   summaryLanguage?: string;
   templateId?: string;
+  tags?: string[];
 }
 
 interface MeetingWorkspaceProps {
   meeting: MeetingDetail;
   templates: Template[];
+  allTags: string[];
   isSidebarOpen: boolean;
   onOpenSidebar: () => void;
   isDrawerOpen: boolean;
@@ -48,6 +52,8 @@ interface MeetingWorkspaceProps {
   onToggleLiveNotes: () => Promise<void>;
   onCopyMarkdown: () => Promise<void>;
   onExportMarkdown: () => Promise<void>;
+  onExportAudio: () => Promise<void>;
+  onJumpToTimestamp: (seconds: number) => void;
   audioRef: React.RefObject<HTMLAudioElement | null>;
   onPlaybackUpdate: (currentTimeMs: number, isPlaying: boolean) => void;
 }
@@ -63,6 +69,7 @@ function formatDurationHuman(secs: number): string {
 export const MeetingWorkspace: React.FC<MeetingWorkspaceProps> = ({
   meeting,
   templates,
+  allTags,
   isSidebarOpen,
   onOpenSidebar,
   isDrawerOpen,
@@ -79,6 +86,8 @@ export const MeetingWorkspace: React.FC<MeetingWorkspaceProps> = ({
   onToggleLiveNotes,
   onCopyMarkdown,
   onExportMarkdown,
+  onExportAudio,
+  onJumpToTimestamp,
   audioRef,
   onPlaybackUpdate,
 }) => {
@@ -91,6 +100,8 @@ export const MeetingWorkspace: React.FC<MeetingWorkspaceProps> = ({
   const [editingEnhanced, setEditingEnhanced] = useState(false);
   const [copied, setCopied] = useState(false);
   const [audioSrc, setAudioSrc] = useState<string | null>(null);
+  const [isAddingTag, setIsAddingTag] = useState(false);
+  const [tagDraft, setTagDraft] = useState("");
 
   const currentIdRef = useRef<string>(meeting.id);
   const titleDraftRef = useRef<string>(meeting.title);
@@ -149,6 +160,8 @@ export const MeetingWorkspace: React.FC<MeetingWorkspaceProps> = ({
     setManualNotes(meeting.manualNotes);
     setEnhancedNotes(meeting.enhancedNotes);
     setEditingEnhanced(false);
+    setIsAddingTag(false);
+    setTagDraft("");
     setViewMode(
       meeting.status === "recording"
         ? "manual"
@@ -254,6 +267,42 @@ export const MeetingWorkspace: React.FC<MeetingWorkspaceProps> = ({
     setCopied(true);
     setTimeout(() => setCopied(false), 1800);
   };
+
+  const normalizeTag = (raw: string) =>
+    raw
+      .trim()
+      .replace(/^#+/, "")
+      .replace(/\s+/g, " ")
+      .toLowerCase()
+      .slice(0, 32)
+      .trim();
+
+  const handleAddTag = (raw: string) => {
+    const clean = normalizeTag(raw);
+    if (!clean) {
+      setTagDraft("");
+      return;
+    }
+    if (!meeting.tags.includes(clean)) {
+      void onUpdateMeeting(meeting.id, { tags: [...meeting.tags, clean] });
+    }
+    setTagDraft("");
+  };
+
+  const handleRemoveTag = (tag: string) => {
+    void onUpdateMeeting(meeting.id, {
+      tags: meeting.tags.filter((t) => t !== tag),
+    });
+  };
+
+  const normalizedDraft = normalizeTag(tagDraft);
+  const tagSuggestions = allTags
+    .filter(
+      (t) =>
+        !meeting.tags.includes(t) &&
+        (!normalizedDraft || t.includes(normalizedDraft))
+    )
+    .slice(0, 6);
 
   return (
     <main className="@container/workspace flex-1 h-full flex flex-col min-w-0 overflow-hidden">
@@ -466,57 +515,164 @@ export const MeetingWorkspace: React.FC<MeetingWorkspaceProps> = ({
 
           {/* Metadata strip */}
           <div
-            className="flex flex-wrap items-center gap-x-4 gap-y-1.5 text-[13px] pb-5 mb-6 border-b"
+            className="pb-4 mb-6 border-b space-y-2.5"
             style={{
               color: "var(--ink-secondary)",
               borderColor: "var(--border-hairline)",
             }}
           >
-            <span>
-              {new Date(meeting.createdAt).toLocaleDateString(undefined, {
-                weekday: "short",
-                month: "short",
-                day: "numeric",
-                year: "numeric",
-              })}
-            </span>
-            <span>Duration {formatDurationHuman(meeting.durationSecs)}</span>
+            <div className="flex flex-wrap items-center gap-x-4 gap-y-1.5 text-[13px]">
+              <span>
+                {new Date(meeting.createdAt).toLocaleDateString(undefined, {
+                  weekday: "short",
+                  month: "short",
+                  day: "numeric",
+                  year: "numeric",
+                })}
+              </span>
+              <span>Duration {formatDurationHuman(meeting.durationSecs)}</span>
 
-            <label className="inline-flex items-center gap-1.5 max-w-full">
-              <Globe className="w-3.5 h-3.5 shrink-0" />
-              <span className="sr-only">Transcript language</span>
-              <select
-                value={meeting.language}
-                onChange={(e) => onUpdateMeeting(meeting.id, { language: e.target.value })}
-                className="bg-transparent border-none outline-none cursor-pointer text-[13px] max-w-full"
-                style={{ color: "var(--ink-secondary)" }}
-                title="Spoken language"
-              >
-                {AUDIO_LANGUAGES.map((l) => (
-                  <option key={l.code} value={l.code}>
-                    Audio: {l.label}
-                  </option>
-                ))}
-              </select>
-            </label>
+              <label className="inline-flex items-center gap-1.5 max-w-full">
+                <Globe className="w-3.5 h-3.5 shrink-0" />
+                <span className="sr-only">Transcript language</span>
+                <select
+                  value={meeting.language}
+                  onChange={(e) => onUpdateMeeting(meeting.id, { language: e.target.value })}
+                  className="bg-transparent border-none outline-none cursor-pointer text-[13px] max-w-full"
+                  style={{ color: "var(--ink-secondary)" }}
+                  title="Spoken language"
+                >
+                  {AUDIO_LANGUAGES.map((l) => (
+                    <option key={l.code} value={l.code}>
+                      Audio: {l.label}
+                    </option>
+                  ))}
+                </select>
+              </label>
 
-            <label className="inline-flex items-center gap-1.5 max-w-full">
-              <select
-                value={meeting.summaryLanguage}
-                onChange={(e) =>
-                  onUpdateMeeting(meeting.id, { summaryLanguage: e.target.value })
-                }
-                className="bg-transparent border-none outline-none cursor-pointer text-[13px] max-w-full"
-                style={{ color: "var(--ink-secondary)" }}
-                title="Summary output language"
-              >
-                {SUMMARY_LANGUAGES.map((l) => (
-                  <option key={l.code} value={l.code}>
-                    Notes: {l.label}
-                  </option>
-                ))}
-              </select>
-            </label>
+              <label className="inline-flex items-center gap-1.5 max-w-full">
+                <select
+                  value={meeting.summaryLanguage}
+                  onChange={(e) =>
+                    onUpdateMeeting(meeting.id, { summaryLanguage: e.target.value })
+                  }
+                  className="bg-transparent border-none outline-none cursor-pointer text-[13px] max-w-full"
+                  style={{ color: "var(--ink-secondary)" }}
+                  title="Summary output language"
+                >
+                  {SUMMARY_LANGUAGES.map((l) => (
+                    <option key={l.code} value={l.code}>
+                      Notes: {l.label}
+                    </option>
+                  ))}
+                </select>
+              </label>
+            </div>
+
+            {/* Tags row */}
+            <div className="flex flex-wrap items-center gap-1.5 text-[12px]">
+              {meeting.tags.map((tag) => (
+                <span
+                  key={tag}
+                  className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full border"
+                  style={{
+                    backgroundColor: "var(--bg-sidebar)",
+                    borderColor: "var(--border-hairline)",
+                    color: "var(--ink-primary)",
+                  }}
+                >
+                  <span>#{tag}</span>
+                  <button
+                    type="button"
+                    onClick={() => handleRemoveTag(tag)}
+                    aria-label={`Remove tag ${tag}`}
+                    className="p-0.5 rounded-full opacity-60 hover:opacity-100 cursor-pointer"
+                    style={{ color: "var(--ink-secondary)" }}
+                  >
+                    <X className="w-2.5 h-2.5" />
+                  </button>
+                </span>
+              ))}
+
+              {isAddingTag ? (
+                <div className="inline-flex flex-wrap items-center gap-1.5">
+                  <div
+                    className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full border"
+                    style={{
+                      backgroundColor: "var(--bg-surface)",
+                      borderColor: "var(--accent)",
+                    }}
+                  >
+                    <Tag className="w-3 h-3 shrink-0" style={{ color: "var(--accent)" }} />
+                    <input
+                      type="text"
+                      autoFocus
+                      value={tagDraft}
+                      onChange={(e) => {
+                        const val = e.target.value;
+                        if (val.endsWith(",")) {
+                          handleAddTag(val.slice(0, -1));
+                        } else {
+                          setTagDraft(val);
+                        }
+                      }}
+                      onKeyDown={(e) => {
+                        if (e.key === "Enter") {
+                          e.preventDefault();
+                          handleAddTag(tagDraft);
+                        } else if (e.key === "Escape") {
+                          setIsAddingTag(false);
+                          setTagDraft("");
+                        }
+                      }}
+                      placeholder="Add tag..."
+                      className="w-28 bg-transparent border-none outline-none text-[12px]"
+                      style={{ color: "var(--ink-primary)" }}
+                    />
+                    <button
+                      type="button"
+                      onClick={() => {
+                        if (tagDraft.trim()) handleAddTag(tagDraft);
+                        setIsAddingTag(false);
+                      }}
+                      aria-label="Done adding tags"
+                      className="p-0.5 cursor-pointer"
+                      style={{ color: "var(--ink-muted)" }}
+                    >
+                      <Check className="w-3 h-3" />
+                    </button>
+                  </div>
+                  {tagSuggestions.map((sug) => (
+                    <button
+                      key={sug}
+                      type="button"
+                      onClick={() => handleAddTag(sug)}
+                      className="px-2 py-0.5 rounded-full border text-[11.5px] cursor-pointer transition-colors"
+                      style={{
+                        backgroundColor: "transparent",
+                        borderColor: "var(--border-hairline)",
+                        color: "var(--ink-secondary)",
+                      }}
+                    >
+                      + #{sug}
+                    </button>
+                  ))}
+                </div>
+              ) : (
+                <button
+                  type="button"
+                  onClick={() => setIsAddingTag(true)}
+                  className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full border text-[11.5px] cursor-pointer transition-colors"
+                  style={{
+                    borderColor: "var(--border-hairline)",
+                    color: "var(--ink-muted)",
+                  }}
+                >
+                  <Plus className="w-3 h-3" />
+                  Tag
+                </button>
+              )}
+            </div>
           </div>
 
           {/* Audio Playback Bar */}
@@ -526,6 +682,7 @@ export const MeetingWorkspace: React.FC<MeetingWorkspaceProps> = ({
               audioSrc={audioSrc}
               fallbackDurationSecs={meeting.durationSecs}
               onPlaybackUpdate={onPlaybackUpdate}
+              onExportAudio={onExportAudio}
             />
           )}
 
@@ -625,11 +782,11 @@ export const MeetingWorkspace: React.FC<MeetingWorkspaceProps> = ({
                       }}
                     />
                   ) : (
-                    <div className="folio-markdown">
-                      <ReactMarkdown remarkPlugins={[remarkGfm]}>
-                        {renderedEnhanced}
-                      </ReactMarkdown>
-                    </div>
+                    <MarkdownWithTimestamps
+                      content={renderedEnhanced}
+                      onTimestampClick={onJumpToTimestamp}
+                      className="folio-markdown"
+                    />
                   )}
                 </div>
               )}
@@ -667,11 +824,11 @@ export const MeetingWorkspace: React.FC<MeetingWorkspaceProps> = ({
                   Enhanced notes
                 </div>
                 {renderedEnhanced.trim() ? (
-                  <div className="folio-markdown text-[14.5px]">
-                    <ReactMarkdown remarkPlugins={[remarkGfm]}>
-                      {renderedEnhanced}
-                    </ReactMarkdown>
-                  </div>
+                  <MarkdownWithTimestamps
+                    content={renderedEnhanced}
+                    onTimestampClick={onJumpToTimestamp}
+                    className="folio-markdown text-[14.5px]"
+                  />
                 ) : (
                   <p className="text-[13.5px]" style={{ color: "var(--ink-muted)" }}>
                     Click Enhance notes to synthesize your rough notes and transcript.

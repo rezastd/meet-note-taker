@@ -1,11 +1,12 @@
 import React, { useEffect, useState } from "react";
-import { Pause, Play, RotateCcw, RotateCw } from "lucide-react";
+import { Download, Pause, Play, RotateCcw, RotateCw } from "lucide-react";
 
 interface AudioPlayerBarProps {
   audioRef: React.RefObject<HTMLAudioElement | null>;
   audioSrc: string;
   fallbackDurationSecs: number;
   onPlaybackUpdate: (currentTimeMs: number, isPlaying: boolean) => void;
+  onExportAudio?: () => void;
 }
 
 const SPEED_OPTIONS = [1, 1.25, 1.5, 2, 0.75];
@@ -38,6 +39,7 @@ export const AudioPlayerBar: React.FC<AudioPlayerBarProps> = ({
   audioSrc,
   fallbackDurationSecs,
   onPlaybackUpdate,
+  onExportAudio,
 }) => {
   const [isPlaying, setIsPlaying] = useState(false);
   const [currentSecs, setCurrentSecs] = useState(0);
@@ -224,6 +226,23 @@ export const AudioPlayerBar: React.FC<AudioPlayerBarProps> = ({
       >
         {playbackRate}x
       </button>
+
+      {onExportAudio && (
+        <button
+          type="button"
+          onClick={onExportAudio}
+          title="Download recording audio (.wav)"
+          aria-label="Download recording audio"
+          className="p-1.5 rounded-md border shrink-0 cursor-pointer transition-colors"
+          style={{
+            backgroundColor: "var(--bg-surface)",
+            borderColor: "var(--border-hairline)",
+            color: "var(--ink-secondary)",
+          }}
+        >
+          <Download className="w-3.5 h-3.5" />
+        </button>
+      )}
     </div>
   );
 };

@@ -9,6 +9,7 @@ export interface MeetingSummary {
   sourceType: string;
   preview: string;
   speakerCount: number;
+  tags: string[];
 }
 
 export interface Speaker {

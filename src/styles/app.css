@@ -135,6 +135,33 @@ textarea {
   border-radius: 4px;
 }
 
+.folio-ts-chip {
+  display: inline-flex;
+  align-items: center;
+  vertical-align: baseline;
+  background: var(--accent-subtle);
+  color: var(--accent);
+  border: 1px solid transparent;
+  font-size: 0.8em;
+  line-height: 1.35;
+  padding: 0.05em 0.45em;
+  border-radius: 999px;
+  cursor: pointer;
+  margin: 0 0.1em;
+  transition: border-color 120ms ease, background-color 120ms ease;
+}
+
+.folio-ts-chip:hover {
+  border-color: var(--accent);
+}
+
+.folio-transcript-mark {
+  background: var(--warning-subtle);
+  color: var(--ink-primary);
+  border-radius: 3px;
+  padding: 0 2px;
+}
+
 @media (prefers-reduced-motion: reduce) {
   *,
   *::before,

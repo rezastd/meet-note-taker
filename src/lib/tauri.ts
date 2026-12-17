@@ -84,7 +84,7 @@ const mockMeeting: MeetingDetail = {
   manualNotes:
     "- Check RTX 4050 VRAM budget for turbo model\n- Need speaker renaming right in transcript\n- Strict local-only toggle per meeting",
   enhancedNotes:
-    "## Overview\nThe team aligned on shipping Folio with bundled local transcription (`whisper.cpp`) and ONNX multi-speaker diarization (`sherpa-onnx`) on day one, keeping OpenAI-compatible APIs optional.\n\n## Key Decisions\n- **Audio Capture:** Record 16 kHz stereo WAV with Left = Mic (`You`) and Right = System Loopback (`Remote`).\n- **Privacy:** Enforce Strict Local-Only Mode in Rust so external endpoints are hard-blocked.\n\n## Action Items\n- **Alex:** Verify WASAPI loopback silence padding.\n- **Elena:** Finalize template prompts for 1:1s and Design Reviews.",
+    "## Overview\nThe team aligned on shipping Folio with bundled local transcription (`whisper.cpp`) and ONNX multi-speaker diarization (`sherpa-onnx`) on day one [00:12], keeping OpenAI-compatible APIs optional.\n\n## Key Decisions\n- **Audio Capture:** Record 16 kHz stereo WAV with Left = Mic (`You`) and Right = System Loopback (`Remote`) [00:19].\n- **Privacy:** Enforce Strict Local-Only Mode in Rust so external endpoints are hard-blocked [00:26].\n\n## Action Items\n- **Alex:** Verify WASAPI loopback silence padding.\n- **Elena:** Finalize template prompts for 1:1s and Design Reviews.",
   sourceType: "live",
   tags: ["engineering"],
   speakers: [
@@ -154,6 +154,7 @@ export const api = {
             sourceType: mockMeeting.sourceType,
             preview: "The team aligned on shipping Folio with bundled local transcription...",
             speakerCount: 3,
+            tags: mockMeeting.tags,
           },
         ]),
 
@@ -195,6 +196,42 @@ export const api = {
     isTauriEnv()
       ? invoke("rename_speaker", { meetingId, speakerKey, newName })
       : Promise.resolve(mockMeeting.speakers),
+
+  listAllTags: (): Promise<string[]> =>
+    isTauriEnv() ? invoke("list_all_tags") : Promise.resolve([...mockMeeting.tags]),
+
+  addSpeaker: (meetingId: string, displayName: string): Promise<Speaker> =>
+    isTauriEnv()
+      ? invoke("add_speaker", { meetingId, displayName })
+      : Promise.resolve({
+          id: `sp-${Date.now()}`,
+          meetingId,
+          speakerKey: `custom_${Date.now()}`,
+          displayName,
+          color: "#4E7A51",
+        }),
+
+  mergeSpeakers: (
+    meetingId: string,
+    fromSpeakerKey: string,
+    intoSpeakerKey: string
+  ): Promise<MeetingDetail> =>
+    isTauriEnv()
+      ? invoke("merge_speakers", { meetingId, fromSpeakerKey, intoSpeakerKey })
+      : Promise.resolve(mockMeeting),
+
+  updateTranscriptSegment: (params: {
+    meetingId: string;
+    segmentId: string;
+    text?: string;
+    speakerKey?: string;
+  }): Promise<import("../types").TranscriptSegment> =>
+    invoke("update_transcript_segment", {
+      meetingId: params.meetingId,
+      segmentId: params.segmentId,
+      text: params.text ?? null,
+      speakerKey: params.speakerKey ?? null,
+    }),
 
   listTemplates: (): Promise<Template[]> =>
     isTauriEnv()
@@ -286,6 +323,9 @@ export const api = {
       meetingId,
       targetPath: targetPath ?? null,
     }),
+
+  exportMeetingAudio: (meetingId: string, targetPath: string): Promise<void> =>
+    invoke("export_meeting_audio", { meetingId, targetPath }),
 
   getHardwareInfo: (): Promise<HardwareInfo> =>
     isTauriEnv()

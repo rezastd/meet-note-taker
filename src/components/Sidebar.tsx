@@ -13,6 +13,9 @@ import type { MeetingSummary } from "../types";
 
 interface SidebarProps {
   meetings: MeetingSummary[];
+  allTags: string[];
+  selectedTag: string | null;
+  onSelectTag: (tag: string | null) => void;
   activeMeetingId: string | null;
   recordingMeetingId: string | null;
   searchQuery: string;
@@ -61,6 +64,9 @@ function formatShortTime(iso: string, isEarlier: boolean): string {
 
 export const Sidebar: React.FC<SidebarProps> = ({
   meetings,
+  allTags,
+  selectedTag,
+  onSelectTag,
   activeMeetingId,
   recordingMeetingId,
   searchQuery,
@@ -77,7 +83,10 @@ export const Sidebar: React.FC<SidebarProps> = ({
 }) => {
   if (!isOpen) return null;
 
-  const groups = groupMeetings(meetings);
+  const visibleMeetings = selectedTag
+    ? meetings.filter((m) => m.tags.includes(selectedTag))
+    : meetings;
+  const groups = groupMeetings(visibleMeetings);
 
   return (
     <aside
@@ -157,8 +166,8 @@ export const Sidebar: React.FC<SidebarProps> = ({
         </div>
       </div>
 
-      {/* Instant FTS5 Search */}
-      <div className="px-3 pb-3">
+      {/* Instant FTS5 Search & Tag Filters */}
+      <div className="px-3 pb-3 space-y-2">
         <div
           className="flex items-center gap-2 px-2.5 py-1.5 rounded-lg border"
           style={{
@@ -175,15 +184,61 @@ export const Sidebar: React.FC<SidebarProps> = ({
             className="w-full min-w-0 bg-transparent text-[13px] border-none outline-none placeholder:opacity-60"
           />
         </div>
+        {allTags.length > 0 && (
+          <div className="flex flex-wrap items-center gap-1 max-h-[64px] overflow-y-auto">
+            <button
+              type="button"
+              onClick={() => onSelectTag(null)}
+              className="px-2 py-0.5 rounded-full text-[11px] border cursor-pointer transition-colors"
+              style={{
+                backgroundColor: selectedTag === null ? "var(--bg-active)" : "transparent",
+                borderColor: selectedTag === null ? "var(--accent)" : "var(--border-hairline)",
+                color: selectedTag === null ? "var(--accent)" : "var(--ink-secondary)",
+              }}
+            >
+              All
+            </button>
+            {allTags.map((tag) => {
+              const active = selectedTag === tag;
+              return (
+                <button
+                  key={tag}
+                  type="button"
+                  onClick={() => onSelectTag(active ? null : tag)}
+                  className="px-2 py-0.5 rounded-full text-[11px] border cursor-pointer transition-colors truncate max-w-[120px]"
+                  style={{
+                    backgroundColor: active ? "var(--bg-active)" : "transparent",
+                    borderColor: active ? "var(--accent)" : "var(--border-hairline)",
+                    color: active ? "var(--accent)" : "var(--ink-secondary)",
+                  }}
+                >
+                  #{tag}
+                </button>
+              );
+            })}
+          </div>
+        )}
       </div>
 
       {/* Meeting List */}
       <div className="flex-1 overflow-y-auto px-2 space-y-4 pb-4">
         {groups.length === 0 ? (
-          <div className="px-3 py-8 text-center text-[13px]" style={{ color: "var(--ink-muted)" }}>
-            {searchQuery.trim()
-              ? "No meetings match your search."
-              : "No meetings yet. Start recording or import a file."}
+          <div className="px-3 py-8 text-center text-[13px] space-y-2" style={{ color: "var(--ink-muted)" }}>
+            <div>
+              {searchQuery.trim() || selectedTag
+                ? "No meetings match your search or tag filter."
+                : "No meetings yet. Start recording or import a file."}
+            </div>
+            {selectedTag && (
+              <button
+                type="button"
+                onClick={() => onSelectTag(null)}
+                className="text-[12px] underline cursor-pointer"
+                style={{ color: "var(--accent)" }}
+              >
+                Clear tag filter
+              </button>
+            )}
           </div>
         ) : (
           groups.map((group) => (
@@ -274,6 +329,28 @@ export const Sidebar: React.FC<SidebarProps> = ({
                         >
                           {m.preview}
                         </p>
+                      )}
+                      {m.tags.length > 0 && (
+                        <div className="flex flex-wrap items-center gap-1 mt-1">
+                          {m.tags.slice(0, 3).map((tag) => (
+                            <span
+                              key={tag}
+                              className="text-[10.5px] px-1.5 py-0 rounded-full border truncate max-w-[96px]"
+                              style={{
+                                backgroundColor: "var(--bg-canvas)",
+                                borderColor: "var(--border-hairline)",
+                                color: "var(--ink-muted)",
+                              }}
+                            >
+                              #{tag}
+                            </span>
+                          ))}
+                          {m.tags.length > 3 && (
+                            <span className="text-[10.5px]" style={{ color: "var(--ink-muted)" }}>
+                              +{m.tags.length - 3}
+                            </span>
+                          )}
+                        </div>
                       )}
                     </div>
                   );

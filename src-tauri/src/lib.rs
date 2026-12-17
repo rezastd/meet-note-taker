@@ -13,6 +13,7 @@ use crate::audio::meeting_detect::spawn_meeting_detector;
 use crate::audio::server::{start_audio_server, AudioServerInfo};
 use crate::db::{
     AppSettings, Database, MeetingDetail, MeetingSummary, QaMessage, Speaker, Template,
+    TranscriptSegment,
 };
 use crate::error::{AppError, AppResult};
 use crate::export::{
@@ -175,6 +176,59 @@ fn rename_speaker(
         }
     }
     Ok(speakers)
+}
+
+#[tauri::command]
+fn list_all_tags(state: State<'_, AppState>) -> AppResult<Vec<String>> {
+    state.db.list_all_tags()
+}
+
+#[tauri::command]
+fn add_speaker(
+    state: State<'_, AppState>,
+    meeting_id: String,
+    display_name: String,
+) -> AppResult<Speaker> {
+    state.db.add_speaker(&meeting_id, &display_name)
+}
+
+#[tauri::command]
+fn merge_speakers(
+    state: State<'_, AppState>,
+    meeting_id: String,
+    from_speaker_key: String,
+    into_speaker_key: String,
+) -> AppResult<MeetingDetail> {
+    let detail = state
+        .db
+        .merge_speakers(&meeting_id, &from_speaker_key, &into_speaker_key)?;
+    if let Ok(settings) = state.db.get_settings() {
+        if !settings.obsidian_vault_path.trim().is_empty() {
+            let _ = sync_to_obsidian(&detail, &settings.obsidian_vault_path);
+        }
+    }
+    Ok(detail)
+}
+
+#[tauri::command]
+fn update_transcript_segment(
+    state: State<'_, AppState>,
+    meeting_id: String,
+    segment_id: String,
+    text: Option<String>,
+    speaker_key: Option<String>,
+) -> AppResult<TranscriptSegment> {
+    let seg = state
+        .db
+        .update_transcript_segment(&meeting_id, &segment_id, text, speaker_key)?;
+    if let Ok(settings) = state.db.get_settings() {
+        if !settings.obsidian_vault_path.trim().is_empty() {
+            if let Ok(detail) = state.db.get_meeting(&meeting_id) {
+                let _ = sync_to_obsidian(&detail, &settings.obsidian_vault_path);
+            }
+        }
+    }
+    Ok(seg)
 }
 
 #[tauri::command]
@@ -628,6 +682,52 @@ fn export_meeting_markdown(
 }
 
 #[tauri::command]
+fn export_meeting_audio(
+    state: State<'_, AppState>,
+    meeting_id: String,
+    target_path: String,
+) -> AppResult<()> {
+    let meeting = state.db.get_meeting(&meeting_id)?;
+    if meeting.status == "recording" {
+        return Err(AppError::InvalidState(
+            "Stop recording before exporting audio.".into(),
+        ));
+    }
+    let Some(path_str) = meeting.audio_path else {
+        return Err(AppError::NotFound(
+            "No audio recording available for this meeting.".into(),
+        ));
+    };
+    let src = PathBuf::from(&path_str);
+    let Ok(meta) = std::fs::metadata(&src) else {
+        return Err(AppError::NotFound(
+            "No audio recording available for this meeting.".into(),
+        ));
+    };
+    if !meta.is_file() || meta.len() <= 44 {
+        return Err(AppError::NotFound(
+            "No audio recording available for this meeting.".into(),
+        ));
+    }
+
+    let dest = PathBuf::from(&target_path);
+    if dest.exists() {
+        if let (Ok(c_src), Ok(c_dest)) = (src.canonicalize(), dest.canonicalize()) {
+            if c_src == c_dest {
+                return Ok(());
+            }
+        }
+    }
+    if let Some(parent) = dest.parent() {
+        if !parent.as_os_str().is_empty() {
+            std::fs::create_dir_all(parent)?;
+        }
+    }
+    std::fs::copy(&src, &dest)?;
+    Ok(())
+}
+
+#[tauri::command]
 fn get_hardware_info() -> HardwareInfo {
     detect_hardware()
 }
@@ -814,6 +914,10 @@ pub fn run() {
             update_meeting,
             delete_meeting,
             rename_speaker,
+            list_all_tags,
+            add_speaker,
+            merge_speakers,
+            update_transcript_segment,
             list_templates,
             upsert_template,
             delete_template,
@@ -832,6 +936,7 @@ pub fn run() {
             take_recovered_meetings,
             clear_meeting_qa,
             export_meeting_markdown,
+            export_meeting_audio,
             get_hardware_info,
             list_models,
             download_model,
