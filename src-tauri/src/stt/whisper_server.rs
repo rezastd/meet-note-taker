@@ -115,6 +115,17 @@ fn spawn_server_process(
         .map_err(|e| AppError::Stt(format!("Failed to start whisper-server: {e}")))
 }
 
+struct ChildDropGuard(Option<Child>);
+
+impl Drop for ChildDropGuard {
+    fn drop(&mut self) {
+        if let Some(mut child) = self.0.take() {
+            let _ = child.kill();
+            let _ = child.wait();
+        }
+    }
+}
+
 impl WhisperServerHandle {
     pub async fn start(app_data_dir: &Path, model_id: &str) -> AppResult<Self> {
         let bin = resolve_whisper_server(app_data_dir).ok_or_else(|| {
@@ -138,13 +149,14 @@ impl WhisperServerHandle {
         let mut last_err = String::new();
         for (no_gpu, tuned_flags) in attempts {
             let port = pick_free_port()?;
-            let mut child = match spawn_server_process(&bin, &model, port, no_gpu, tuned_flags) {
+            let child = match spawn_server_process(&bin, &model, port, no_gpu, tuned_flags) {
                 Ok(c) => c,
                 Err(e) => {
                     last_err = e.to_string();
                     continue;
                 }
             };
+            let mut child_guard = ChildDropGuard(Some(child));
 
             let health_url = format!("http://127.0.0.1:{port}/health");
             let root_url = format!("http://127.0.0.1:{port}/");
@@ -152,9 +164,11 @@ impl WhisperServerHandle {
             let mut ready = false;
 
             while Instant::now() < deadline {
-                if let Ok(Some(status)) = child.try_wait() {
-                    last_err = format!("whisper-server exited early ({status})");
-                    break;
+                if let Some(ref mut child) = child_guard.0 {
+                    if let Ok(Some(status)) = child.try_wait() {
+                        last_err = format!("whisper-server exited early ({status})");
+                        break;
+                    }
                 }
 
                 if let Ok(resp) = client.get(&health_url).send().await {
@@ -178,7 +192,7 @@ impl WhisperServerHandle {
 
             if ready {
                 return Ok(Self {
-                    child,
+                    child: child_guard.0.take().unwrap(),
                     port,
                     model_id: model_id.to_string(),
                     using_gpu: !no_gpu && has_gpu_runtime,
@@ -186,8 +200,7 @@ impl WhisperServerHandle {
                 });
             }
 
-            let _ = child.kill();
-            let _ = child.wait();
+            drop(child_guard);
             if last_err.is_empty() {
                 last_err = "whisper-server timed out waiting for readiness".to_string();
             }

@@ -142,7 +142,9 @@ pub async fn stream_chat_completion_cancelable(
     enforce_network_policy(&endpoint, strict_local_only)?;
 
     let api_key = get_api_key("llm_api_key")?;
-    let client = reqwest::Client::new();
+    let client = reqwest::Client::builder()
+        .connect_timeout(std::time::Duration::from_secs(10))
+        .build()?;
 
     let body = serde_json::json!({
         "model": model,

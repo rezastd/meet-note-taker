@@ -10,7 +10,9 @@ interface UseRecordingParams {
   setPlaybackTimeMs: React.Dispatch<React.SetStateAction<number | null>>;
   setIsAudioPlaying: React.Dispatch<React.SetStateAction<boolean>>;
   setIsDrawerOpen: React.Dispatch<React.SetStateAction<boolean>>;
+  setTranscriptionProgress: React.Dispatch<React.SetStateAction<string | null>>;
   setLiveNotesStatusText: React.Dispatch<React.SetStateAction<string | null>>;
+  setLiveNotesErrorText: React.Dispatch<React.SetStateAction<string | null>>;
   setLiveNotesStreamText: React.Dispatch<React.SetStateAction<string>>;
   pushToast: (kind: ToastItem["kind"], message: string) => void;
 }
@@ -32,7 +34,9 @@ export function useRecording({
   setPlaybackTimeMs,
   setIsAudioPlaying,
   setIsDrawerOpen,
+  setTranscriptionProgress,
   setLiveNotesStatusText,
+  setLiveNotesErrorText,
   setLiveNotesStreamText,
   pushToast,
 }: UseRecordingParams) {
@@ -61,6 +65,10 @@ export function useRecording({
         setElapsedSecs(0);
         setPlaybackTimeMs(null);
         setIsAudioPlaying(false);
+        setTranscriptionProgress(null);
+        setLiveNotesStatusText(null);
+        setLiveNotesErrorText(null);
+        setLiveNotesStreamText("");
         setActiveMeeting(detail);
         setIsDrawerOpen(true);
         await refreshMeetings();
@@ -75,9 +83,49 @@ export function useRecording({
       setPlaybackTimeMs,
       setIsAudioPlaying,
       setIsDrawerOpen,
+      setTranscriptionProgress,
+      setLiveNotesStatusText,
+      setLiveNotesErrorText,
+      setLiveNotesStreamText,
       pushToast,
     ]
   );
+
+  const handleResumeMeeting = useCallback(async () => {
+    if (!activeMeeting || isRecording || activeMeeting.status !== "ready") return;
+    setDetectedApp(null);
+    try {
+      const detail = await api.startRecording(activeMeeting.id);
+      setIsRecording(true);
+      setIsPaused(false);
+      setRecordingMeetingId(detail.id);
+      setElapsedSecs(detail.durationSecs);
+      setPlaybackTimeMs(null);
+      setIsAudioPlaying(false);
+      setTranscriptionProgress(null);
+      setLiveNotesStatusText(null);
+      setLiveNotesErrorText(null);
+      setLiveNotesStreamText("");
+      setActiveMeeting(detail);
+      setIsDrawerOpen(true);
+      await refreshMeetings();
+    } catch (e) {
+      pushToast("error", String(e));
+    }
+  }, [
+    activeMeeting,
+    isRecording,
+    refreshMeetings,
+    setActiveMeeting,
+    setPlaybackTimeMs,
+    setIsAudioPlaying,
+    setIsDrawerOpen,
+    setTranscriptionProgress,
+    setLiveNotesStatusText,
+    setLiveNotesErrorText,
+    setLiveNotesStreamText,
+    pushToast,
+  ]);
 
   const handleStopRecording = useCallback(async () => {
     try {
@@ -88,6 +136,7 @@ export function useRecording({
       setMicLevel(0);
       setSystemLevel(0);
       setLiveNotesStatusText(null);
+      setLiveNotesErrorText(null);
       setLiveNotesStreamText("");
       if (!activeMeetingIdRef.current || activeMeetingIdRef.current === detail.id) {
         setActiveMeeting(detail);
@@ -101,6 +150,7 @@ export function useRecording({
     refreshMeetings,
     setActiveMeeting,
     setLiveNotesStatusText,
+    setLiveNotesErrorText,
     setLiveNotesStreamText,
     pushToast,
   ]);
@@ -142,6 +192,7 @@ export function useRecording({
     setDetectedApp,
     isRecordingRef,
     handleStartRecording,
+    handleResumeMeeting,
     handleStopRecording,
     handlePauseRecording,
     handleResumeRecording,

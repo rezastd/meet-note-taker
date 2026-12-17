@@ -1,5 +1,5 @@
 import React from "react";
-import { Mic, Moon, Pause, Play, Square, Volume2 } from "lucide-react";
+import { Mic, Moon, Pause, Play, Plus, Square, Volume2 } from "lucide-react";
 
 interface RecordingBarProps {
   isRecording: boolean;
@@ -9,7 +9,9 @@ interface RecordingBarProps {
   systemLevel: number;
   transcriptionMessage: string | null;
   liveNotesBadge: string | null;
+  canResumeMeeting?: boolean;
   onStartRecording: () => void;
+  onResumeMeeting?: () => void;
   onStopRecording: () => void;
   onPauseRecording: () => void;
   onResumeRecording: () => void;
@@ -53,7 +55,9 @@ export const RecordingBar: React.FC<RecordingBarProps> = ({
   systemLevel,
   transcriptionMessage,
   liveNotesBadge,
+  canResumeMeeting = false,
   onStartRecording,
+  onResumeMeeting,
   onStopRecording,
   onPauseRecording,
   onResumeRecording,
@@ -154,6 +158,44 @@ export const RecordingBar: React.FC<RecordingBarProps> = ({
                 <span className="truncate">{liveNotesBadge ? liveNotesBadge : "Awake"}</span>
               </span>
             </div>
+          </>
+        ) : canResumeMeeting && onResumeMeeting ? (
+          <>
+            <button
+              type="button"
+              onClick={onResumeMeeting}
+              title="Continue recording into this meeting"
+              className="flex items-center gap-2 px-4 py-1.5 rounded-full text-[13px] font-medium whitespace-nowrap shrink-0 cursor-pointer transition-colors"
+              style={{
+                backgroundColor: "var(--accent)",
+                color: "var(--accent-ink)",
+              }}
+            >
+              <Mic className="w-3.5 h-3.5 shrink-0" />
+              Resume meeting
+            </button>
+            <button
+              type="button"
+              onClick={onStartRecording}
+              title="Start a brand-new meeting recording"
+              className="flex items-center gap-1.5 px-3.5 py-1.5 rounded-full border text-[13px] font-medium whitespace-nowrap shrink-0 cursor-pointer transition-colors"
+              style={{
+                backgroundColor: "var(--bg-surface)",
+                borderColor: "var(--border-strong)",
+                color: "var(--ink-primary)",
+              }}
+            >
+              <Plus className="w-3.5 h-3.5 shrink-0" />
+              New recording
+            </button>
+            {transcriptionMessage && (
+              <span
+                className="hidden sm:inline text-[12.5px] pr-1 truncate max-w-[220px] lg:max-w-[300px]"
+                style={{ color: "var(--ink-secondary)" }}
+              >
+                {transcriptionMessage}
+              </span>
+            )}
           </>
         ) : (
           <>

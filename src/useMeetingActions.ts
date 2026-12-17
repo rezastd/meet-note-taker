@@ -44,6 +44,7 @@ interface UseMeetingActionsParams {
   setIsDrawerOpen: React.Dispatch<React.SetStateAction<boolean>>;
   setSettings: React.Dispatch<React.SetStateAction<AppSettings | null>>;
   setLiveNotesStatusText: React.Dispatch<React.SetStateAction<string | null>>;
+  setLiveNotesErrorText: React.Dispatch<React.SetStateAction<string | null>>;
   refreshMeetings: () => Promise<MeetingSummary[]>;
   selectMeeting: (id: string) => Promise<void>;
   pushToast: (kind: ToastItem["kind"], message: string) => void;
@@ -61,6 +62,7 @@ export function useMeetingActions({
   setIsDrawerOpen,
   setSettings,
   setLiveNotesStatusText,
+  setLiveNotesErrorText,
   refreshMeetings,
   selectMeeting,
   pushToast,
@@ -220,7 +222,10 @@ export function useMeetingActions({
     const next = !settings.liveNotesEnabled;
     const updated = await api.updateSettings({ live_notes_enabled: String(next) });
     setSettings(updated);
-    if (!next) setLiveNotesStatusText(null);
+    if (!next) {
+      setLiveNotesStatusText(null);
+      setLiveNotesErrorText(null);
+    }
   };
 
   const completeOnboarding = async () => {

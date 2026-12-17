@@ -57,6 +57,7 @@ function AppOverlays({
   templates,
   showSettings,
   showModels,
+  activeRecordingLocalOnly,
   onStartRecordingFromBanner,
   onDismissBanner,
   onDismissToast,
@@ -76,6 +77,7 @@ function AppOverlays({
   templates: Template[];
   showSettings: boolean;
   showModels: boolean;
+  activeRecordingLocalOnly: boolean;
   onStartRecordingFromBanner: () => void;
   onDismissBanner: () => void;
   onDismissToast: (id: string) => void;
@@ -121,6 +123,7 @@ function AppOverlays({
             onClose={onCloseSettings}
             settings={settings}
             templates={templates}
+            activeRecordingLocalOnly={activeRecordingLocalOnly}
             onSettingsUpdated={onSettingsUpdated}
             onTemplatesUpdated={onTemplatesUpdated}
           />
@@ -151,6 +154,7 @@ export function App() {
 
   const [transcriptionProgress, setTranscriptionProgress] = useState<string | null>(null);
   const [liveNotesStatusText, setLiveNotesStatusText] = useState<string | null>(null);
+  const [liveNotesErrorText, setLiveNotesErrorText] = useState<string | null>(null);
   const [liveNotesStreamText, setLiveNotesStreamText] = useState("");
 
   const [playbackTimeMs, setPlaybackTimeMs] = useState<number | null>(null);
@@ -184,6 +188,10 @@ export function App() {
   const selectMeeting = useCallback(async (id: string) => {
     setPlaybackTimeMs(null);
     setIsAudioPlaying(false);
+    setTranscriptionProgress(null);
+    setLiveNotesStatusText(null);
+    setLiveNotesErrorText(null);
+    setLiveNotesStreamText("");
     setActiveMeeting(await api.getMeeting(id));
   }, []);
 
@@ -195,7 +203,9 @@ export function App() {
     setPlaybackTimeMs,
     setIsAudioPlaying,
     setIsDrawerOpen,
+    setTranscriptionProgress,
     setLiveNotesStatusText,
+    setLiveNotesErrorText,
     setLiveNotesStreamText,
     pushToast,
   });
@@ -222,6 +232,7 @@ export function App() {
     setIsDrawerOpen,
     setSettings,
     setLiveNotesStatusText,
+    setLiveNotesErrorText,
     refreshMeetings,
     selectMeeting,
     pushToast,
@@ -254,6 +265,7 @@ export function App() {
     setIsPaused: recording.setIsPaused,
     setTranscriptionProgress,
     setLiveNotesStatusText,
+    setLiveNotesErrorText,
     setLiveNotesStreamText,
     setEnhanceStreamId: llm.setEnhanceStreamId,
     setEnhancingMeetingId: llm.setEnhancingMeetingId,
@@ -294,6 +306,14 @@ export function App() {
     llm.qaError
   );
   const prefs = resolveAppPrefs(settings);
+  const canResumeMeeting =
+    !recording.isRecording && activeMeeting !== null && activeMeeting.status === "ready";
+  const activeRecordingLocalOnly =
+    recording.isRecording && recording.recordingMeetingId
+      ? activeMeeting?.id === recording.recordingMeetingId
+        ? activeMeeting.localOnly
+        : meetings.find((m) => m.id === recording.recordingMeetingId)?.localOnly ?? false
+      : false;
 
   return (
     <div className="h-dvh w-full flex overflow-hidden relative">
@@ -335,6 +355,7 @@ export function App() {
             liveNotesEnabled={prefs.liveNotesEnabled}
             liveNotesIntervalSecs={prefs.liveNotesIntervalSecs}
             liveNotesStatusText={liveNotesStatusText}
+            liveNotesErrorText={liveNotesErrorText}
             liveNotesStreamText={liveNotesStreamText}
             onToggleLiveNotes={meetingActions.handleToggleLiveNotes}
             onCopyMarkdown={exports.handleCopyMarkdown}
@@ -389,7 +410,9 @@ export function App() {
         systemLevel={recording.systemLevel}
         transcriptionMessage={transcriptionProgress}
         liveNotesBadge={liveNotesStatusText}
+        canResumeMeeting={canResumeMeeting}
         onStartRecording={() => void recording.handleStartRecording(true)}
+        onResumeMeeting={() => void recording.handleResumeMeeting()}
         onStopRecording={recording.handleStopRecording}
         onPauseRecording={recording.handlePauseRecording}
         onResumeRecording={recording.handleResumeRecording}
@@ -403,6 +426,7 @@ export function App() {
         templates={templates}
         showSettings={showSettings}
         showModels={showModels}
+        activeRecordingLocalOnly={activeRecordingLocalOnly}
         onStartRecordingFromBanner={() => void recording.handleStartRecording(true)}
         onDismissBanner={() => recording.setDetectedApp(null)}
         onDismissToast={dismissToast}

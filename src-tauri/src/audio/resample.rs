@@ -256,6 +256,10 @@ pub struct VadChunk {
 
 impl VadChunker {
     pub fn new(sample_rate: u32) -> Self {
+        Self::with_initial_samples(sample_rate, 0)
+    }
+
+    pub fn with_initial_samples(sample_rate: u32, initial_samples: u64) -> Self {
         let sr = sample_rate as usize;
         let pre_roll_samples = (sr * 300) / 1000;
         Self {
@@ -273,8 +277,8 @@ impl VadChunker {
             in_speech: false,
             silence_counter: 0,
             speech_samples: 0,
-            total_samples_seen: 0,
-            chunk_start_sample: 0,
+            total_samples_seen: initial_samples,
+            chunk_start_sample: initial_samples,
         }
     }
 
@@ -636,5 +640,24 @@ mod tests {
             "unexpected second span offset: {}ms",
             spans[1].0
         );
+    }
+
+    #[test]
+    fn vad_with_initial_samples_offsets_chunk_timestamps() {
+        let mut vad = VadChunker::with_initial_samples(16_000, 16_000 * 60);
+        let tone: Vec<f32> = (0..32_000)
+            .map(|i| 0.25 * (i as f32 * 0.05).sin())
+            .collect();
+        assert!(vad.push("mic", &tone).is_empty());
+
+        let silence = vec![0.0f32; 16_000];
+        let chunks = vad.push("mic", &silence);
+        assert_eq!(chunks.len(), 1);
+        assert!(
+            chunks[0].start_ms >= 60_000,
+            "expected chunk start >= 60000ms, got {}ms",
+            chunks[0].start_ms
+        );
+        assert!(chunks[0].end_ms > chunks[0].start_ms);
     }
 }

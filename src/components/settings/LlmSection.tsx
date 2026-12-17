@@ -11,6 +11,7 @@ interface LlmSectionProps {
   onChangeForm: React.Dispatch<React.SetStateAction<AppSettings>>;
   onChangeLlmApiKey: (value: string) => void;
   onFetchModels: () => void;
+  onResetDiscoveredModels: () => void;
 }
 
 function LlmModelField({
@@ -151,6 +152,7 @@ export const LlmSection: React.FC<LlmSectionProps> = ({
   onChangeForm,
   onChangeLlmApiKey,
   onFetchModels,
+  onResetDiscoveredModels,
 }) => {
   const savedLabel = form.llmHasApiKey ? " — saved" : "";
   const apiKeyPlaceholder = form.llmHasApiKey
@@ -168,11 +170,12 @@ export const LlmSection: React.FC<LlmSectionProps> = ({
             onChange={(e) => {
               const nextProvider = e.target.value;
               const preset = LLM_PRESETS.find((p) => p.id === nextProvider);
+              onResetDiscoveredModels();
               onChangeForm((f) => ({
                 ...f,
                 llmProvider: nextProvider,
                 llmBaseUrl: preset?.baseUrl || f.llmBaseUrl,
-                llmModel: nextProvider === "gemini" ? "gemini-2.5-flash" : f.llmModel,
+                llmModel: preset?.defaultModel || f.llmModel,
               }));
             }}
             className="w-full px-3 py-2 rounded-lg border outline-none"

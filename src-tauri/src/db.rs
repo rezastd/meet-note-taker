@@ -352,7 +352,7 @@ impl Database {
             ("mic_device_id", ""),
             ("loopback_device_id", ""),
             ("diarization_enabled", "true"),
-            ("live_stt_use_local", "true"),
+            ("live_stt_use_local", "false"),
             ("live_notes_enabled", "true"),
             ("live_notes_interval_secs", "60"),
             ("auto_enhance_after_transcription", "true"),
@@ -406,7 +406,7 @@ impl Database {
             mic_device_id: get("mic_device_id", ""),
             loopback_device_id: get("loopback_device_id", ""),
             diarization_enabled: get_bool("diarization_enabled", true),
-            live_stt_use_local: get_bool("live_stt_use_local", true),
+            live_stt_use_local: get_bool("live_stt_use_local", false),
             live_notes_enabled: get_bool("live_notes_enabled", true),
             live_notes_interval_secs: get("live_notes_interval_secs", "60")
                 .parse::<i64>()
@@ -1161,6 +1161,58 @@ impl Database {
         Ok(())
     }
 
+    /// Replaces only temporary `pass = 'live'` segments from a resumed session while preserving
+    /// prior finalized segments and speaker names, then appends the newly finalized segments.
+    pub fn append_final_segments(
+        &self,
+        meeting_id: &str,
+        speakers: &[(String, String)],
+        segments: &[TranscriptSegment],
+    ) -> AppResult<()> {
+        let mut conn = self.conn.lock().unwrap();
+        let tx = conn.transaction()?;
+
+        tx.execute(
+            "DELETE FROM transcript_segments WHERE meeting_id = ?1 AND pass = 'live'",
+            params![meeting_id],
+        )?;
+
+        for (key, default_name) in speakers {
+            tx.execute(
+                "INSERT OR IGNORE INTO speakers (id, meeting_id, speaker_key, display_name, color) VALUES (?1, ?2, ?3, ?4, ?5)",
+                params![
+                    Uuid::new_v4().to_string(),
+                    meeting_id,
+                    key,
+                    default_name,
+                    speaker_color_for_key(key)
+                ],
+            )?;
+        }
+
+        for seg in segments {
+            tx.execute(
+                "INSERT INTO transcript_segments (id, meeting_id, channel, speaker_key, start_ms, end_ms, text, is_final, pass)
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9)",
+                params![
+                    seg.id,
+                    meeting_id,
+                    seg.channel,
+                    seg.speaker_key,
+                    seg.start_ms,
+                    seg.end_ms,
+                    seg.text,
+                    if seg.is_final { 1 } else { 0 },
+                    seg.pass
+                ],
+            )?;
+        }
+
+        tx.commit()?;
+        Self::rebuild_fts_conn(&conn, meeting_id)?;
+        Ok(())
+    }
+
     pub fn add_qa_message(&self, meeting_id: &str, role: &str, content: &str) -> AppResult<QaMessage> {
         let msg = QaMessage {
             id: Uuid::new_v4().to_string(),
@@ -1340,8 +1392,16 @@ impl Database {
     }
 
     /// Recovers meetings left in `recording` or `transcribing` states after an unclean shutdown,
-    /// repairing any unfinalized WAV headers on disk and returning recovered meeting titles.
+    /// repairing any unfinalized WAV headers (and merging any interrupted resume part files) on disk
+    /// and returning recovered meeting titles.
     pub fn recover_interrupted_meetings(&self) -> AppResult<Vec<String>> {
+        self.recover_interrupted_meetings_in(None)
+    }
+
+    pub fn recover_interrupted_meetings_in(
+        &self,
+        recordings_dir: Option<&Path>,
+    ) -> AppResult<Vec<String>> {
         let stuck: Vec<(String, String, String, Option<String>)> = {
             let conn = self.conn.lock().unwrap();
             let mut stmt = conn.prepare(
@@ -1354,23 +1414,109 @@ impl Database {
         let mut recovered = Vec::new();
         for (id, title, status, audio_path) in stuck {
             if status == "recording" {
-                let valid_audio = audio_path.as_deref().and_then(|p| {
-                    let path = Path::new(p);
-                    let meta = std::fs::metadata(path).ok()?;
-                    if meta.is_file() && meta.len() > 44 {
-                        Some(p.to_string())
-                    } else {
-                        None
-                    }
+                let search_dir = recordings_dir.map(|p| p.to_path_buf()).or_else(|| {
+                    audio_path
+                        .as_deref()
+                        .and_then(|p| Path::new(p).parent().map(|d| d.to_path_buf()))
                 });
 
-                if let Some(wav) = valid_audio {
-                    let repaired_secs =
-                        crate::audio::wav_repair::repair_unfinalized_wav(Path::new(&wav)).ok();
-                    self.set_meeting_audio_and_status(&id, None, repaired_secs, "ready")?;
+                let mut resume_parts = Vec::new();
+                if let Some(ref dir) = search_dir {
+                    let prefix = format!("{id}.resume-");
+                    if let Ok(entries) = std::fs::read_dir(dir) {
+                        for entry in entries.flatten() {
+                            let path = entry.path();
+                            if let Some(name) = path.file_name().and_then(|s| s.to_str()) {
+                                if name.starts_with(&prefix) && name.ends_with(".wav") {
+                                    resume_parts.push(path);
+                                }
+                            }
+                        }
+                    }
+                    resume_parts.sort();
+                }
+
+                let has_segments = {
+                    let conn = self.conn.lock().unwrap();
+                    conn.query_row(
+                        "SELECT EXISTS(SELECT 1 FROM transcript_segments WHERE meeting_id = ?1)",
+                        params![id],
+                        |r| r.get::<_, i64>(0),
+                    )
+                    .unwrap_or(0)
+                        != 0
+                };
+
+                if !resume_parts.is_empty() {
+                    let base_path = audio_path
+                        .as_deref()
+                        .map(std::path::PathBuf::from)
+                        .unwrap_or_else(|| {
+                            search_dir
+                                .as_ref()
+                                .unwrap()
+                                .join(format!("{id}.wav"))
+                        });
+                    let mut total_secs: Option<i64> = None;
+
+                    for part_path in resume_parts {
+                        let valid_part = std::fs::metadata(&part_path)
+                            .map(|m| m.is_file() && m.len() > 44)
+                            .unwrap_or(false);
+                        if valid_part {
+                            let _ = crate::audio::wav_repair::repair_unfinalized_wav(&part_path);
+                            if let Ok(secs) =
+                                crate::audio::wav_repair::append_stereo_16k_wav(&base_path, &part_path)
+                            {
+                                total_secs = Some(secs);
+                            }
+                        }
+                        let _ = std::fs::remove_file(&part_path);
+                    }
+
+                    let base_valid = std::fs::metadata(&base_path)
+                        .map(|m| m.is_file() && m.len() > 44)
+                        .unwrap_or(false);
+                    if base_valid {
+                        if total_secs.is_none() {
+                            total_secs = crate::audio::wav_repair::inspect_wav_frames_16k(&base_path)
+                                .ok()
+                                .map(|f| (f / 16_000) as i64);
+                        }
+                        self.set_meeting_audio_and_status(
+                            &id,
+                            Some(&base_path.to_string_lossy()),
+                            total_secs,
+                            "ready",
+                        )?;
+                    } else if has_segments {
+                        self.set_meeting_audio_and_status(&id, None, None, "ready")?;
+                    } else {
+                        self.clear_meeting_audio(&id)?;
+                        self.set_meeting_audio_and_status(&id, None, None, "draft")?;
+                    }
                 } else {
-                    self.clear_meeting_audio(&id)?;
-                    self.set_meeting_audio_and_status(&id, None, None, "draft")?;
+                    let valid_audio = audio_path.as_deref().and_then(|p| {
+                        let path = Path::new(p);
+                        let meta = std::fs::metadata(path).ok()?;
+                        if meta.is_file() && meta.len() > 44 {
+                            Some(p.to_string())
+                        } else {
+                            None
+                        }
+                    });
+
+                    if let Some(wav) = valid_audio {
+                        let repaired_secs =
+                            crate::audio::wav_repair::repair_unfinalized_wav(Path::new(&wav)).ok();
+                        self.set_meeting_audio_and_status(&id, None, repaired_secs, "ready")?;
+                    } else if has_segments {
+                        self.clear_meeting_audio(&id)?;
+                        self.set_meeting_audio_and_status(&id, None, None, "ready")?;
+                    } else {
+                        self.clear_meeting_audio(&id)?;
+                        self.set_meeting_audio_and_status(&id, None, None, "draft")?;
+                    }
                 }
             } else {
                 // status == "transcribing"
@@ -1698,5 +1844,152 @@ mod tests {
             .segments
             .iter()
             .all(|s| s.speaker_key == custom.speaker_key));
+    }
+
+    #[test]
+    fn default_live_stt_use_local_is_false() {
+        let db = Database::open_in_memory().unwrap();
+        let settings = db.get_settings().unwrap();
+        assert!(!settings.live_stt_use_local);
+    }
+
+    #[test]
+    fn append_final_segments_preserves_prior_final_segments_and_speaker_names() {
+        let db = Database::open_in_memory().unwrap();
+        let m = db
+            .create_meeting(Some("Resumed Sync".into()), "live", true, None, None, None)
+            .unwrap();
+
+        db.replace_final_segments(
+            &m.id,
+            &[("you".into(), "You".into()), ("remote_0".into(), "Remote".into())],
+            &[TranscriptSegment {
+                id: "seg-old".into(),
+                meeting_id: m.id.clone(),
+                channel: "system".into(),
+                speaker_key: "remote_0".into(),
+                start_ms: 1000,
+                end_ms: 4000,
+                text: "First session baseline.".into(),
+                is_final: true,
+                pass: "final".into(),
+            }],
+        )
+        .unwrap();
+        db.rename_speaker(&m.id, "remote_0", "Alice").unwrap();
+
+        // Add temporary live segment from resumed session
+        db.append_segment(&TranscriptSegment {
+            id: "seg-live".into(),
+            meeting_id: m.id.clone(),
+            channel: "mic".into(),
+            speaker_key: "you".into(),
+            start_ms: 10_000,
+            end_ms: 12_000,
+            text: "Temporary live caption.".into(),
+            is_final: false,
+            pass: "live".into(),
+        })
+        .unwrap();
+
+        db.append_final_segments(
+            &m.id,
+            &[("you".into(), "You".into()), ("remote_0".into(), "Speaker 1".into()), ("remote_1".into(), "Speaker 2".into())],
+            &[TranscriptSegment {
+                id: "seg-new".into(),
+                meeting_id: m.id.clone(),
+                channel: "system".into(),
+                speaker_key: "remote_1".into(),
+                start_ms: 10_000,
+                end_ms: 13_500,
+                text: "Second session follow-up.".into(),
+                is_final: true,
+                pass: "final".into(),
+            }],
+        )
+        .unwrap();
+
+        let detail = db.get_meeting(&m.id).unwrap();
+        assert_eq!(detail.segments.len(), 2);
+        assert_eq!(detail.segments[0].id, "seg-old");
+        assert_eq!(detail.segments[1].id, "seg-new");
+        // Renamed speaker preserved; new speaker added
+        assert_eq!(
+            detail.speakers.iter().find(|s| s.speaker_key == "remote_0").unwrap().display_name,
+            "Alice"
+        );
+        assert_eq!(
+            detail.speakers.iter().find(|s| s.speaker_key == "remote_1").unwrap().display_name,
+            "Speaker 2"
+        );
+        // FTS updated: old live text removed, new final text searchable
+        assert_eq!(db.list_meetings(Some("baseline")).unwrap().len(), 1);
+        assert_eq!(db.list_meetings(Some("Second")).unwrap().len(), 1);
+        assert_eq!(db.list_meetings(Some("Temporary")).unwrap().len(), 0);
+    }
+
+    #[test]
+    fn recovers_interrupted_resumed_recording_by_merging_part_wav() {
+        use hound::{SampleFormat, WavReader, WavSpec, WavWriter};
+        use std::io::{Seek, SeekFrom, Write};
+
+        let tmp = std::env::temp_dir().join("folio_test_resume_recovery");
+        let _ = std::fs::remove_dir_all(&tmp);
+        std::fs::create_dir_all(&tmp).unwrap();
+
+        let db = Database::open_in_memory().unwrap();
+        let m = db
+            .create_meeting(Some("Interrupted Resume".into()), "live", true, None, None, None)
+            .unwrap();
+
+        let base_wav = tmp.join(format!("{}.wav", m.id));
+        let part_wav = tmp.join(format!("{}.resume-part1.wav", m.id));
+
+        let spec = WavSpec {
+            channels: 2,
+            sample_rate: 16_000,
+            bits_per_sample: 16,
+            sample_format: SampleFormat::Int,
+        };
+        {
+            let mut w = WavWriter::create(&base_wav, spec).unwrap();
+            for _ in 0..16_000 {
+                w.write_sample(100i16).unwrap();
+                w.write_sample(-100i16).unwrap();
+            }
+            w.finalize().unwrap();
+        }
+        {
+            let mut w = WavWriter::create(&part_wav, spec).unwrap();
+            for _ in 0..32_000 {
+                w.write_sample(200i16).unwrap();
+                w.write_sample(-200i16).unwrap();
+            }
+            w.finalize().unwrap();
+        }
+        // Corrupt part WAV header as if killed mid-recording
+        {
+            let mut f = std::fs::OpenOptions::new().read(true).write(true).open(&part_wav).unwrap();
+            f.seek(SeekFrom::Start(4)).unwrap();
+            f.write_all(&0u32.to_le_bytes()).unwrap();
+            f.seek(SeekFrom::Start(40)).unwrap();
+            f.write_all(&0u32.to_le_bytes()).unwrap();
+            f.flush().unwrap();
+        }
+
+        db.set_meeting_audio_and_status(&m.id, Some(&base_wav.to_string_lossy()), Some(1), "recording")
+            .unwrap();
+
+        let recovered = db.recover_interrupted_meetings_in(Some(&tmp)).unwrap();
+        assert_eq!(recovered.len(), 1);
+        assert!(!part_wav.exists());
+
+        let detail = db.get_meeting(&m.id).unwrap();
+        assert_eq!(detail.status, "ready");
+        assert_eq!(detail.duration_secs, 3);
+        let reader = WavReader::open(&base_wav).unwrap();
+        assert_eq!(reader.duration(), 48_000);
+
+        let _ = std::fs::remove_dir_all(&tmp);
     }
 }

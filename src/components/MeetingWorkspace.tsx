@@ -25,6 +25,7 @@ interface MeetingWorkspaceProps {
   liveNotesEnabled: boolean;
   liveNotesIntervalSecs: number;
   liveNotesStatusText: string | null;
+  liveNotesErrorText: string | null;
   liveNotesStreamText: string;
   onToggleLiveNotes: () => Promise<void>;
   onCopyMarkdown: () => Promise<void>;
@@ -51,6 +52,7 @@ export const MeetingWorkspace: React.FC<MeetingWorkspaceProps> = ({
   liveNotesEnabled,
   liveNotesIntervalSecs,
   liveNotesStatusText,
+  liveNotesErrorText,
   liveNotesStreamText,
   onToggleLiveNotes,
   onCopyMarkdown,
@@ -107,6 +109,7 @@ export const MeetingWorkspace: React.FC<MeetingWorkspaceProps> = ({
         liveNotesEnabled={liveNotesEnabled}
         liveNotesIntervalSecs={liveNotesIntervalSecs}
         liveNotesStatusText={liveNotesStatusText}
+        liveNotesErrorText={liveNotesErrorText}
         onOpenSidebar={onOpenSidebar}
         onOpenDrawer={onOpenDrawer}
         onChangeViewMode={drafts.setViewMode}

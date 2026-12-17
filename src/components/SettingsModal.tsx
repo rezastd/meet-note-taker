@@ -15,6 +15,7 @@ interface SettingsModalProps {
   onClose: () => void;
   settings: AppSettings;
   templates: Template[];
+  activeRecordingLocalOnly?: boolean;
   onSettingsUpdated: (s: AppSettings) => void;
   onTemplatesUpdated: (t: Template[]) => void;
 }
@@ -24,6 +25,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
   onClose,
   settings,
   templates,
+  activeRecordingLocalOnly = false,
   onSettingsUpdated,
   onTemplatesUpdated,
 }) => {
@@ -36,13 +38,16 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
   const [devices, setDevices] = useState<AudioDeviceInfo[]>([]);
   const [localModels, setLocalModels] = useState<ModelStatus[]>([]);
   const [saving, setSaving] = useState(false);
+  const [saveError, setSaveError] = useState<string | null>(null);
 
   useEffect(() => {
     if (!isOpen) return;
     setForm(settings);
     setSttApiKey("");
     setLlmApiKey("");
+    setDiscoveredModels([]);
     setDiscoverStatus(null);
+    setSaveError(null);
     api.getAudioDevices().then(setDevices).catch(() => {});
     api.listModels().then(setLocalModels).catch(() => {});
   }, [isOpen, settings]);
@@ -51,11 +56,14 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
 
   const handleSave = async () => {
     setSaving(true);
+    setSaveError(null);
     try {
       const patch = buildSettingsPatch(form, sttApiKey, llmApiKey);
       const updated = await api.updateSettings(patch);
       onSettingsUpdated(updated);
       onClose();
+    } catch (e) {
+      setSaveError(String(e));
     } finally {
       setSaving(false);
     }
@@ -168,7 +176,38 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                 onChangeForm={setForm}
                 onChangeLlmApiKey={setLlmApiKey}
                 onFetchModels={() => void handleFetchModels()}
+                onResetDiscoveredModels={() => {
+                  setDiscoveredModels([]);
+                  setDiscoverStatus(null);
+                }}
               />
+              {(form.sttProvider !== "local" || !form.llmProvider.startsWith("local_")) &&
+                (form.strictLocalOnly ? (
+                  <div
+                    className="p-3 rounded-xl border text-[12.5px]"
+                    style={{
+                      backgroundColor: "var(--warning-subtle)",
+                      borderColor: "var(--warning)",
+                      color: "var(--warning)",
+                    }}
+                  >
+                    Global Strict Local-Only Mode is enabled in Privacy &amp; Export and will block
+                    external 3rd-party API calls until turned off.
+                  </div>
+                ) : activeRecordingLocalOnly ? (
+                  <div
+                    className="p-3 rounded-xl border text-[12.5px]"
+                    style={{
+                      backgroundColor: "var(--warning-subtle)",
+                      borderColor: "var(--warning)",
+                      color: "var(--warning)",
+                    }}
+                  >
+                    The active recording has its per-meeting Local-only lock enabled. Unlock
+                    &ldquo;Local only&rdquo; in the meeting toolbar to allow 3rd-party API calls
+                    for this call.
+                  </div>
+                ) : null)}
             </>
           )}
 
@@ -192,6 +231,19 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
             />
           )}
         </div>
+
+        {saveError && (
+          <div
+            className="mx-6 mb-3 px-3 py-2 rounded-lg border text-[12.5px]"
+            style={{
+              backgroundColor: "var(--recording-subtle)",
+              borderColor: "var(--recording)",
+              color: "var(--recording)",
+            }}
+          >
+            {saveError}
+          </div>
+        )}
 
         <div
           className="px-6 py-3.5 border-t flex items-center justify-end gap-2"

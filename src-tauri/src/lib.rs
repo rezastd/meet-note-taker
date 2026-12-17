@@ -11,6 +11,7 @@ use crate::audio::capture::{list_audio_devices, start_dual_capture, AudioDeviceI
 use crate::audio::import::decode_audio_to_16k_mono_wav;
 use crate::audio::meeting_detect::spawn_meeting_detector;
 use crate::audio::server::{start_audio_server, AudioServerInfo};
+use crate::audio::wav_repair::{append_stereo_16k_wav, inspect_wav_frames_16k};
 use crate::db::{
     AppSettings, Database, MeetingDetail, MeetingSummary, QaMessage, Speaker, Template,
     TranscriptSegment,
@@ -26,10 +27,12 @@ use crate::llm::live_notes::spawn_live_notes_worker;
 use crate::llm::prompts::{build_enhance_messages, build_qa_messages};
 use crate::models::catalog::{detect_hardware, HardwareInfo, ModelStatus};
 use crate::models::manager::{delete_artifact, download_artifact, list_model_statuses};
-use crate::stt::pipeline::{run_post_meeting_transcription, spawn_live_stt_worker};
+use crate::stt::pipeline::{
+    run_post_meeting_transcription, run_post_meeting_transcription_slice, spawn_live_stt_worker,
+};
 use serde::Serialize;
 use std::collections::HashMap;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use tauri::menu::{Menu, MenuItem};
@@ -37,6 +40,14 @@ use tauri::tray::{MouseButton, MouseButtonState, TrayIconBuilder, TrayIconEvent}
 use tauri::{AppHandle, Emitter, Manager, State};
 use tokio::sync::mpsc;
 use uuid::Uuid;
+
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct ConfigRevisions {
+    pub settings: u64,
+    pub stt_api_key: u64,
+    pub llm_api_key: u64,
+    pub meeting: u64,
+}
 
 pub struct AppState {
     pub db: Arc<Database>,
@@ -46,6 +57,7 @@ pub struct AppState {
     pub audio_server: AudioServerInfo,
     pub active_streams: StreamRegistry,
     pub recovered_meetings: Mutex<Vec<String>>,
+    pub config_tx: tokio::sync::watch::Sender<ConfigRevisions>,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -66,7 +78,19 @@ fn update_settings(
     state: State<'_, AppState>,
     patch: HashMap<String, String>,
 ) -> AppResult<AppSettings> {
-    state.db.update_settings(patch)
+    let has_stt_key = patch.contains_key("stt_api_key");
+    let has_llm_key = patch.contains_key("llm_api_key");
+    let updated = state.db.update_settings(patch)?;
+    state.config_tx.send_modify(|rev| {
+        rev.settings = rev.settings.wrapping_add(1);
+        if has_stt_key {
+            rev.stt_api_key = rev.stt_api_key.wrapping_add(1);
+        }
+        if has_llm_key {
+            rev.llm_api_key = rev.llm_api_key.wrapping_add(1);
+        }
+    });
+    Ok(updated)
 }
 
 #[tauri::command]
@@ -115,6 +139,10 @@ fn update_meeting(
     template_id: Option<String>,
     tags: Option<Vec<String>>,
 ) -> AppResult<MeetingDetail> {
+    let live_cfg_changed = local_only.is_some()
+        || language.is_some()
+        || summary_language.is_some()
+        || template_id.is_some();
     let prev_title = state.db.get_meeting(&id).ok().map(|m| m.title);
     let detail = state.db.update_meeting_fields(
         &id,
@@ -127,6 +155,12 @@ fn update_meeting(
         template_id,
         tags,
     )?;
+
+    if live_cfg_changed {
+        state
+            .config_tx
+            .send_modify(|rev| rev.meeting = rev.meeting.wrapping_add(1));
+    }
 
     if let Ok(settings) = state.db.get_settings() {
         if !settings.obsidian_vault_path.trim().is_empty() {
@@ -318,7 +352,16 @@ async fn start_recording(
 
     let settings = state.db.get_settings()?;
     let meeting = match meeting_id {
-        Some(id) => state.db.get_meeting(&id)?,
+        Some(id) => {
+            let m = state.db.get_meeting(&id)?;
+            if m.status == "transcribing" || m.status == "recording" {
+                return Err(AppError::InvalidState(
+                    "Wait for the current transcription or recording to finish before resuming."
+                        .into(),
+                ));
+            }
+            m
+        }
         None => state
             .db
             .create_meeting(None, "live", settings.strict_local_only, None, None, None)?,
@@ -326,14 +369,49 @@ async fn start_recording(
 
     let recordings_dir = state.app_data_dir.join("recordings");
     std::fs::create_dir_all(&recordings_dir)?;
-    let wav_path = recordings_dir.join(format!("{}.wav", meeting.id));
 
-    state.db.set_meeting_audio_and_status(
-        &meeting.id,
-        Some(&wav_path.to_string_lossy()),
-        None,
-        "recording",
-    )?;
+    let is_resume = meeting.status == "ready"
+        || meeting.duration_secs > 0
+        || !meeting.segments.is_empty()
+        || meeting
+            .audio_path
+            .as_deref()
+            .is_some_and(|p| Path::new(p).is_file());
+
+    let (capture_wav_path, base_wav_path, initial_frames) = if is_resume {
+        let base_path = meeting
+            .audio_path
+            .as_deref()
+            .map(PathBuf::from)
+            .unwrap_or_else(|| recordings_dir.join(format!("{}.wav", meeting.id)));
+
+        let base_has_audio = base_path.is_file()
+            && std::fs::metadata(&base_path)
+                .map(|m| m.len() > 44)
+                .unwrap_or(false);
+        let init_frames = if base_has_audio {
+            inspect_wav_frames_16k(&base_path)
+                .unwrap_or_else(|_| (meeting.duration_secs.max(0) as u64) * 16_000)
+        } else {
+            let max_seg_ms = meeting.segments.iter().map(|s| s.end_ms).max().unwrap_or(0);
+            let prev_ms = (meeting.duration_secs.max(0) * 1000).max(max_seg_ms);
+            (prev_ms as u64) * 16
+        };
+        let part_path = recordings_dir.join(format!("{}.resume-{}.wav", meeting.id, Uuid::new_v4()));
+        state
+            .db
+            .set_meeting_audio_and_status(&meeting.id, None, None, "recording")?;
+        (part_path, base_path, init_frames)
+    } else {
+        let wav_path = recordings_dir.join(format!("{}.wav", meeting.id));
+        state.db.set_meeting_audio_and_status(
+            &meeting.id,
+            Some(&wav_path.to_string_lossy()),
+            None,
+            "recording",
+        )?;
+        (wav_path.clone(), wav_path, 0)
+    };
 
     let (vad_tx, vad_rx) = mpsc::unbounded_channel();
     spawn_live_stt_worker(
@@ -342,12 +420,16 @@ async fn start_recording(
         state.app_data_dir.clone(),
         meeting.id.clone(),
         vad_rx,
+        state.config_tx.subscribe(),
     );
 
     let handle = start_dual_capture(
         app.clone(),
         meeting.id.clone(),
-        wav_path,
+        capture_wav_path,
+        base_wav_path,
+        is_resume,
+        initial_frames,
         settings.mic_device_id,
         settings.loopback_device_id,
         vad_tx,
@@ -359,6 +441,7 @@ async fn start_recording(
         meeting.id.clone(),
         handle.stop_flag(),
         handle.pause_flag(),
+        state.config_tx.subscribe(),
     );
 
     {
@@ -395,45 +478,110 @@ async fn stop_recording(
     }
 
     let meeting_id = handle.meeting_id.clone();
+    let is_resume = handle.is_resume;
+    let base_wav_path = handle.base_wav_path.clone();
+    let resume_offset_ms = handle.resume_offset_ms;
     let (wav_path, duration_secs) = tokio::task::spawn_blocking(move || handle.stop())
         .await
         .map_err(|e| AppError::Audio(e.to_string()))?;
 
-    state.db.set_meeting_audio_and_status(
-        &meeting_id,
-        Some(&wav_path.to_string_lossy()),
-        Some(duration_secs),
-        "ready",
-    )?;
+    if is_resume {
+        let part_has_audio = std::fs::metadata(&wav_path)
+            .map(|m| m.is_file() && m.len() > 44)
+            .unwrap_or(false);
 
-    if run_final_pass.unwrap_or(true) {
-        let app_clone = app.clone();
-        let db_clone = state.db.clone();
-        let data_dir = state.app_data_dir.clone();
-        let streams_clone = state.active_streams.clone();
-        let mid = meeting_id.clone();
-        tauri::async_runtime::spawn(async move {
-            if let Err(e) = run_post_meeting_transcription(
-                &app_clone,
-                &db_clone,
-                &data_dir,
-                &mid,
-                Some(streams_clone),
-                true,
-            )
-            .await
-            {
-                let _ = db_clone.set_meeting_audio_and_status(&mid, None, None, "ready");
-                let _ = app_clone.emit(
-                    "transcription-progress",
-                    serde_json::json!({
-                        "meetingId": mid,
-                        "stage": "error",
-                        "message": e.to_string()
-                    }),
-                );
-            }
-        });
+        let merged_secs = if part_has_audio {
+            let base_c = base_wav_path.clone();
+            let part_c = wav_path.clone();
+            tokio::task::spawn_blocking(move || append_stereo_16k_wav(&base_c, &part_c))
+                .await
+                .map_err(|e| AppError::Audio(e.to_string()))??
+        } else {
+            let _ = std::fs::remove_file(&wav_path);
+            duration_secs
+        };
+
+        let audio_str = if base_wav_path.is_file() {
+            Some(base_wav_path.to_string_lossy().into_owned())
+        } else {
+            None
+        };
+        state.db.set_meeting_audio_and_status(
+            &meeting_id,
+            audio_str.as_deref(),
+            Some(merged_secs.max(duration_secs)),
+            "ready",
+        )?;
+
+        if run_final_pass.unwrap_or(true) && part_has_audio {
+            let app_clone = app.clone();
+            let db_clone = state.db.clone();
+            let data_dir = state.app_data_dir.clone();
+            let streams_clone = state.active_streams.clone();
+            let mid = meeting_id.clone();
+            tauri::async_runtime::spawn(async move {
+                if let Err(e) = run_post_meeting_transcription_slice(
+                    &app_clone,
+                    &db_clone,
+                    &data_dir,
+                    &mid,
+                    Some(streams_clone),
+                    true,
+                    Some((wav_path, resume_offset_ms)),
+                )
+                .await
+                {
+                    let _ = db_clone.set_meeting_audio_and_status(&mid, None, None, "ready");
+                    let _ = app_clone.emit(
+                        "transcription-progress",
+                        serde_json::json!({
+                            "meetingId": mid,
+                            "stage": "error",
+                            "message": e.to_string()
+                        }),
+                    );
+                }
+            });
+        } else if part_has_audio {
+            let _ = std::fs::remove_file(&wav_path);
+        }
+    } else {
+        state.db.set_meeting_audio_and_status(
+            &meeting_id,
+            Some(&wav_path.to_string_lossy()),
+            Some(duration_secs),
+            "ready",
+        )?;
+
+        if run_final_pass.unwrap_or(true) {
+            let app_clone = app.clone();
+            let db_clone = state.db.clone();
+            let data_dir = state.app_data_dir.clone();
+            let streams_clone = state.active_streams.clone();
+            let mid = meeting_id.clone();
+            tauri::async_runtime::spawn(async move {
+                if let Err(e) = run_post_meeting_transcription(
+                    &app_clone,
+                    &db_clone,
+                    &data_dir,
+                    &mid,
+                    Some(streams_clone),
+                    true,
+                )
+                .await
+                {
+                    let _ = db_clone.set_meeting_audio_and_status(&mid, None, None, "ready");
+                    let _ = app_clone.emit(
+                        "transcription-progress",
+                        serde_json::json!({
+                            "meetingId": mid,
+                            "stage": "error",
+                            "message": e.to_string()
+                        }),
+                    );
+                }
+            });
+        }
     }
 
     state.db.get_meeting(&meeting_id)
@@ -817,13 +965,38 @@ fn setup_tray(app: &AppHandle) -> tauri::Result<()> {
                 if let Some(handle) = maybe_handle {
                     state.is_recording.store(false, Ordering::SeqCst);
                     let mid = handle.meeting_id.clone();
+                    let is_resume = handle.is_resume;
+                    let base_wav_path = handle.base_wav_path.clone();
                     let (wav_path, duration_secs) = handle.stop();
-                    let _ = state.db.set_meeting_audio_and_status(
-                        &mid,
-                        Some(&wav_path.to_string_lossy()),
-                        Some(duration_secs),
-                        "ready",
-                    );
+                    if is_resume {
+                        let part_has_audio = std::fs::metadata(&wav_path)
+                            .map(|m| m.is_file() && m.len() > 44)
+                            .unwrap_or(false);
+                        let merged_secs = if part_has_audio {
+                            append_stereo_16k_wav(&base_wav_path, &wav_path).unwrap_or(duration_secs)
+                        } else {
+                            duration_secs
+                        };
+                        let _ = std::fs::remove_file(&wav_path);
+                        let audio_str = if base_wav_path.is_file() {
+                            Some(base_wav_path.to_string_lossy().into_owned())
+                        } else {
+                            None
+                        };
+                        let _ = state.db.set_meeting_audio_and_status(
+                            &mid,
+                            audio_str.as_deref(),
+                            Some(merged_secs.max(duration_secs)),
+                            "ready",
+                        );
+                    } else {
+                        let _ = state.db.set_meeting_audio_and_status(
+                            &mid,
+                            Some(&wav_path.to_string_lossy()),
+                            Some(duration_secs),
+                            "ready",
+                        );
+                    }
                 }
                 app.exit(0);
             }
@@ -873,13 +1046,17 @@ pub fn run() {
                 Database::open(&db_path)
                     .map_err(|e| std::io::Error::other(e.to_string()))?,
             );
-            let recovered_meetings = db.recover_interrupted_meetings().unwrap_or_default();
+            let recovered_meetings = db
+                .recover_interrupted_meetings_in(Some(&app_data_dir.join("recordings")))
+                .unwrap_or_default();
             let _ = db.apply_audio_retention();
 
             let is_recording = Arc::new(AtomicBool::new(false));
             spawn_meeting_detector(app.handle().clone(), db.clone(), is_recording.clone());
             let audio_server = start_audio_server(db.clone())
                 .map_err(|e| std::io::Error::other(e.to_string()))?;
+
+            let (config_tx, _) = tokio::sync::watch::channel(ConfigRevisions::default());
 
             app.manage(AppState {
                 db,
@@ -889,6 +1066,7 @@ pub fn run() {
                 audio_server,
                 active_streams: Arc::new(Mutex::new(HashMap::new())),
                 recovered_meetings: Mutex::new(recovered_meetings),
+                config_tx,
             });
 
             let _ = setup_tray(app.handle());

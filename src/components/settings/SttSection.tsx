@@ -163,6 +163,7 @@ export const SttSection: React.FC<SttSectionProps> = ({
                 ...f,
                 sttProvider: providerId,
                 sttBaseUrl: p?.baseUrl || f.sttBaseUrl,
+                liveSttUseLocal: providerId === "local" ? f.liveSttUseLocal : false,
                 sttModel: DEFAULT_STT_MODEL_BY_PROVIDER[providerId] ?? f.sttModel,
               }));
             }}
@@ -214,16 +215,18 @@ export const SttSection: React.FC<SttSectionProps> = ({
         </span>
       </label>
 
-      <label className="flex items-center gap-2 pt-1 text-[13px] cursor-pointer">
-        <input
-          type="checkbox"
-          checked={form.liveSttUseLocal}
-          onChange={(e) =>
-            onChangeForm((f) => ({ ...f, liveSttUseLocal: e.target.checked }))
-          }
-        />
-        Always use local Whisper for real-time live captions while recording
-      </label>
+      {!isLocal && (
+        <label className="flex items-center gap-2 pt-1 text-[13px] cursor-pointer">
+          <input
+            type="checkbox"
+            checked={form.liveSttUseLocal}
+            onChange={(e) =>
+              onChangeForm((f) => ({ ...f, liveSttUseLocal: e.target.checked }))
+            }
+          />
+          Use local Whisper for live captions while recording (cloud API used for final pass only)
+        </label>
+      )}
     </section>
   );
 };

@@ -9,19 +9,25 @@ export const SETTINGS_TABS: ReadonlyArray<{ id: SettingsTabId; label: string }> 
   { id: "privacy", label: "Privacy & Export" },
 ];
 
-export const LLM_PRESETS = [
-  { id: "local_ollama", label: "Ollama (Local)", baseUrl: "http://localhost:11434/v1" },
+export const LLM_PRESETS: ReadonlyArray<{
+  id: string;
+  label: string;
+  baseUrl: string;
+  defaultModel?: string;
+}> = [
+  { id: "local_ollama", label: "Ollama (Local)", baseUrl: "http://localhost:11434/v1", defaultModel: "llama3.2" },
   { id: "local_lmstudio", label: "LM Studio (Local)", baseUrl: "http://localhost:1234/v1" },
   { id: "local_llamacpp", label: "llama-server (Local)", baseUrl: "http://localhost:8080/v1" },
-  { id: "openai", label: "OpenAI", baseUrl: "https://api.openai.com/v1" },
+  { id: "openai", label: "OpenAI", baseUrl: "https://api.openai.com/v1", defaultModel: "gpt-4o-mini" },
   {
     id: "gemini",
     label: "Google Gemini",
     baseUrl: "https://generativelanguage.googleapis.com/v1beta/openai",
+    defaultModel: "gemini-2.5-flash",
   },
-  { id: "openrouter", label: "OpenRouter", baseUrl: "https://openrouter.ai/api/v1" },
-  { id: "groq", label: "Groq", baseUrl: "https://api.groq.com/openai/v1" },
-  { id: "deepseek", label: "DeepSeek", baseUrl: "https://api.deepseek.com/v1" },
+  { id: "openrouter", label: "OpenRouter", baseUrl: "https://openrouter.ai/api/v1", defaultModel: "openai/gpt-4o-mini" },
+  { id: "groq", label: "Groq", baseUrl: "https://api.groq.com/openai/v1", defaultModel: "llama-3.3-70b-versatile" },
+  { id: "deepseek", label: "DeepSeek", baseUrl: "https://api.deepseek.com/v1", defaultModel: "deepseek-chat" },
   { id: "custom", label: "Custom OpenAI-Compatible", baseUrl: "" },
 ];
 

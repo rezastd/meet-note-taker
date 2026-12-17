@@ -101,6 +101,9 @@ impl DynamicResampler {
 pub struct RecordingHandle {
     pub meeting_id: String,
     pub wav_path: PathBuf,
+    pub base_wav_path: PathBuf,
+    pub is_resume: bool,
+    pub resume_offset_ms: i64,
     stop_flag: Arc<AtomicBool>,
     pause_flag: Arc<AtomicBool>,
     recorded_frames: Arc<AtomicU64>,
@@ -148,6 +151,7 @@ fn spawn_stereo_mixer(
     stop_flag: Arc<AtomicBool>,
     pause_flag: Arc<AtomicBool>,
     recorded_frames: Arc<AtomicU64>,
+    initial_frames: u64,
     vad_tx: mpsc::UnboundedSender<VadChunk>,
 ) -> JoinHandle<()> {
     std::thread::spawn(move || {
@@ -161,8 +165,8 @@ fn spawn_stereo_mixer(
             return;
         };
 
-        let mut mic_vad = VadChunker::new(16_000);
-        let mut sys_vad = VadChunker::new(16_000);
+        let mut mic_vad = VadChunker::with_initial_samples(16_000, initial_frames);
+        let mut sys_vad = VadChunker::with_initial_samples(16_000, initial_frames);
         let mut last_emit = Instant::now();
         let mut last_mic_activity = Instant::now();
         let mut last_sys_activity = Instant::now();
@@ -687,10 +691,14 @@ mod platform {
         })
     }
 
+    #[allow(clippy::too_many_arguments)]
     pub fn start_dual_capture(
         app: AppHandle,
         meeting_id: String,
         wav_path: PathBuf,
+        base_wav_path: PathBuf,
+        is_resume: bool,
+        initial_frames: u64,
         mic_device_id: String,
         loopback_device_id: String,
         vad_tx: mpsc::UnboundedSender<VadChunk>,
@@ -701,7 +709,8 @@ mod platform {
 
         let stop_flag = Arc::new(AtomicBool::new(false));
         let pause_flag = Arc::new(AtomicBool::new(false));
-        let recorded_frames = Arc::new(AtomicU64::new(0));
+        let recorded_frames = Arc::new(AtomicU64::new(initial_frames));
+        let resume_offset_ms = ((initial_frames.saturating_mul(1000)) / 16_000) as i64;
         let mic_buf = Arc::new(Mutex::new(VecDeque::<f32>::new()));
         let sys_buf = Arc::new(Mutex::new(VecDeque::<f32>::new()));
         let mic_lvl = Arc::new(Mutex::new(0.0f32));
@@ -739,12 +748,16 @@ mod platform {
             stop_flag.clone(),
             pause_flag.clone(),
             recorded_frames.clone(),
+            initial_frames,
             vad_tx,
         );
 
         Ok(RecordingHandle {
             meeting_id,
             wav_path,
+            base_wav_path,
+            is_resume,
+            resume_offset_ms,
             stop_flag,
             pause_flag,
             recorded_frames,
@@ -1238,10 +1251,14 @@ mod platform {
         })
     }
 
+    #[allow(clippy::too_many_arguments)]
     pub fn start_dual_capture(
         app: AppHandle,
         meeting_id: String,
         wav_path: PathBuf,
+        base_wav_path: PathBuf,
+        is_resume: bool,
+        initial_frames: u64,
         mic_device_id: String,
         loopback_device_id: String,
         vad_tx: mpsc::UnboundedSender<VadChunk>,
@@ -1252,7 +1269,8 @@ mod platform {
 
         let stop_flag = Arc::new(AtomicBool::new(false));
         let pause_flag = Arc::new(AtomicBool::new(false));
-        let recorded_frames = Arc::new(AtomicU64::new(0));
+        let recorded_frames = Arc::new(AtomicU64::new(initial_frames));
+        let resume_offset_ms = ((initial_frames.saturating_mul(1000)) / 16_000) as i64;
         let mic_buf = Arc::new(Mutex::new(VecDeque::<f32>::new()));
         let sys_buf = Arc::new(Mutex::new(VecDeque::<f32>::new()));
         let mic_lvl = Arc::new(Mutex::new(0.0f32));
@@ -1304,12 +1322,16 @@ mod platform {
             stop_flag.clone(),
             pause_flag.clone(),
             recorded_frames.clone(),
+            initial_frames,
             vad_tx,
         );
 
         Ok(RecordingHandle {
             meeting_id,
             wav_path,
+            base_wav_path,
+            is_resume,
+            resume_offset_ms,
             stop_flag,
             pause_flag,
             recorded_frames,
@@ -1340,10 +1362,14 @@ mod platform {
         ]
     }
 
+    #[allow(clippy::too_many_arguments)]
     pub fn start_dual_capture(
         _app: AppHandle,
         _meeting_id: String,
         _wav_path: PathBuf,
+        _base_wav_path: PathBuf,
+        _is_resume: bool,
+        _initial_frames: u64,
         _mic_device_id: String,
         _loopback_device_id: String,
         _vad_tx: mpsc::UnboundedSender<VadChunk>,
@@ -1358,10 +1384,14 @@ pub fn list_audio_devices() -> Vec<AudioDeviceInfo> {
     platform::list_devices()
 }
 
+#[allow(clippy::too_many_arguments)]
 pub fn start_dual_capture(
     app: AppHandle,
     meeting_id: String,
     wav_path: PathBuf,
+    base_wav_path: PathBuf,
+    is_resume: bool,
+    initial_frames: u64,
     mic_device_id: String,
     loopback_device_id: String,
     vad_tx: mpsc::UnboundedSender<VadChunk>,
@@ -1370,6 +1400,9 @@ pub fn start_dual_capture(
         app,
         meeting_id,
         wav_path,
+        base_wav_path,
+        is_resume,
+        initial_frames,
         mic_device_id,
         loopback_device_id,
         vad_tx,

@@ -1,4 +1,6 @@
+use crate::audio::resample::{f32_to_i16, resample_mono_f32};
 use crate::error::{AppError, AppResult};
+use hound::{SampleFormat, WavReader, WavSpec, WavWriter};
 use std::fs::OpenOptions;
 use std::io::{Read, Seek, SeekFrom, Write};
 use std::path::Path;
@@ -106,6 +108,165 @@ pub fn repair_unfinalized_wav(path: &Path) -> AppResult<i64> {
     Ok((aligned_data_bytes / bytes_per_sec) as i64)
 }
 
+/// Returns the number of per-channel frames in a WAV file normalized to 16 kHz.
+pub fn inspect_wav_frames_16k(path: &Path) -> AppResult<u64> {
+    let reader = WavReader::open(path).map_err(|e| AppError::Audio(e.to_string()))?;
+    let spec = reader.spec();
+    let frames = reader.duration() as u64;
+    let sr = spec.sample_rate.max(1) as u64;
+    Ok((frames.saturating_mul(16_000)) / sr)
+}
+
+fn read_wav_as_stereo_16k_i16(path: &Path) -> AppResult<Vec<(i16, i16)>> {
+    let mut reader = WavReader::open(path).map_err(|e| AppError::Audio(e.to_string()))?;
+    let spec = reader.spec();
+    let channels = spec.channels.max(1) as usize;
+    let sample_rate = spec.sample_rate.max(1);
+
+    if spec.sample_format == SampleFormat::Int && sample_rate == 16_000 && channels == 2 {
+        let mut out = Vec::with_capacity(reader.duration() as usize);
+        let mut samples = reader.samples::<i16>();
+        while let (Some(l), Some(r)) = (samples.next(), samples.next()) {
+            out.push((l.unwrap_or(0), r.unwrap_or(0)));
+        }
+        return Ok(out);
+    }
+
+    let (mut left_f32, mut right_f32) = match spec.sample_format {
+        SampleFormat::Int => {
+            let max_val = match spec.bits_per_sample {
+                8 => 127.0f32,
+                24 => 8_388_607.0f32,
+                32 => 2_147_483_647.0f32,
+                _ => i16::MAX as f32,
+            };
+            let raw: Vec<i32> = reader
+                .samples::<i32>()
+                .map(|s| s.unwrap_or(0))
+                .collect();
+            let frames = raw.len() / channels;
+            let mut left = Vec::with_capacity(frames);
+            let mut right = Vec::with_capacity(frames);
+            for frame in raw.chunks_exact(channels) {
+                let l = (frame[0] as f32 / max_val).clamp(-1.0, 1.0);
+                let r = if channels >= 2 {
+                    (frame[1] as f32 / max_val).clamp(-1.0, 1.0)
+                } else {
+                    l
+                };
+                left.push(l);
+                right.push(r);
+            }
+            (left, right)
+        }
+        SampleFormat::Float => {
+            let raw: Vec<f32> = reader
+                .samples::<f32>()
+                .map(|s| s.unwrap_or(0.0))
+                .collect();
+            let frames = raw.len() / channels;
+            let mut left = Vec::with_capacity(frames);
+            let mut right = Vec::with_capacity(frames);
+            for frame in raw.chunks_exact(channels) {
+                let l = frame[0].clamp(-1.0, 1.0);
+                let r = if channels >= 2 {
+                    frame[1].clamp(-1.0, 1.0)
+                } else {
+                    l
+                };
+                left.push(l);
+                right.push(r);
+            }
+            (left, right)
+        }
+    };
+
+    if sample_rate != 16_000 {
+        left_f32 = resample_mono_f32(&left_f32, sample_rate, 16_000);
+        right_f32 = resample_mono_f32(&right_f32, sample_rate, 16_000);
+    }
+
+    let len = left_f32.len().min(right_f32.len());
+    let mut out = Vec::with_capacity(len);
+    for i in 0..len {
+        out.push((f32_to_i16(left_f32[i]), f32_to_i16(right_f32[i])));
+    }
+    Ok(out)
+}
+
+/// Appends a 16 kHz stereo PCM `part_path` onto `base_path` safely via a temp file,
+/// upgrading mono or non-16kHz base files (such as imported audio) to 16 kHz stereo.
+/// Leaves `part_path` intact so callers can run incremental transcription before deleting it.
+pub fn append_stereo_16k_wav(base_path: &Path, part_path: &Path) -> AppResult<i64> {
+    let part_valid = std::fs::metadata(part_path)
+        .map(|m| m.is_file() && m.len() > 44)
+        .unwrap_or(false);
+    let base_valid = std::fs::metadata(base_path)
+        .map(|m| m.is_file() && m.len() > 44)
+        .unwrap_or(false);
+
+    if !part_valid {
+        if base_valid {
+            let frames = inspect_wav_frames_16k(base_path)?;
+            return Ok((frames / 16_000) as i64);
+        }
+        return Ok(0);
+    }
+
+    if !base_valid {
+        if let Some(parent) = base_path.parent() {
+            if !parent.as_os_str().is_empty() {
+                std::fs::create_dir_all(parent)?;
+            }
+        }
+        std::fs::copy(part_path, base_path)?;
+        let frames = inspect_wav_frames_16k(base_path)?;
+        return Ok((frames / 16_000) as i64);
+    }
+
+    let base_frames = read_wav_as_stereo_16k_i16(base_path)?;
+    let part_frames = read_wav_as_stereo_16k_i16(part_path)?;
+    let total_frames = (base_frames.len() + part_frames.len()) as u64;
+
+    let tmp_path = base_path.with_extension("wav.merging");
+    let spec = WavSpec {
+        channels: 2,
+        sample_rate: 16_000,
+        bits_per_sample: 16,
+        sample_format: SampleFormat::Int,
+    };
+    {
+        let mut writer =
+            WavWriter::create(&tmp_path, spec).map_err(|e| AppError::Audio(e.to_string()))?;
+        for (l, r) in base_frames {
+            writer
+                .write_sample(l)
+                .map_err(|e| AppError::Audio(e.to_string()))?;
+            writer
+                .write_sample(r)
+                .map_err(|e| AppError::Audio(e.to_string()))?;
+        }
+        for (l, r) in part_frames {
+            writer
+                .write_sample(l)
+                .map_err(|e| AppError::Audio(e.to_string()))?;
+            writer
+                .write_sample(r)
+                .map_err(|e| AppError::Audio(e.to_string()))?;
+        }
+        writer
+            .finalize()
+            .map_err(|e| AppError::Audio(e.to_string()))?;
+    }
+
+    if std::fs::rename(&tmp_path, base_path).is_err() {
+        let _ = std::fs::remove_file(base_path);
+        std::fs::rename(&tmp_path, base_path)?;
+    }
+
+    Ok((total_frames / 16_000) as i64)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -157,6 +318,132 @@ mod tests {
         assert_eq!(samples[0], 0);
         assert_eq!(samples[2], 1);
         assert_eq!(samples[3], -1);
+
+        let _ = std::fs::remove_dir_all(&tmp);
+    }
+
+    #[test]
+    fn appends_stereo_part_onto_stereo_wav() {
+        let tmp = std::env::temp_dir().join("folio_test_wav_append_stereo");
+        let _ = std::fs::remove_dir_all(&tmp);
+        std::fs::create_dir_all(&tmp).unwrap();
+        let base_path = tmp.join("base.wav");
+        let part_path = tmp.join("part.wav");
+
+        let spec = WavSpec {
+            channels: 2,
+            sample_rate: 16_000,
+            bits_per_sample: 16,
+            sample_format: SampleFormat::Int,
+        };
+        {
+            let mut w = WavWriter::create(&base_path, spec).unwrap();
+            for _ in 0..16_000 {
+                w.write_sample(100i16).unwrap();
+                w.write_sample(-100i16).unwrap();
+            }
+            w.finalize().unwrap();
+        }
+        {
+            let mut w = WavWriter::create(&part_path, spec).unwrap();
+            for _ in 0..32_000 {
+                w.write_sample(200i16).unwrap();
+                w.write_sample(-200i16).unwrap();
+            }
+            w.finalize().unwrap();
+        }
+
+        let secs = append_stereo_16k_wav(&base_path, &part_path).unwrap();
+        assert_eq!(secs, 3);
+        assert!(part_path.is_file());
+
+        let reader = WavReader::open(&base_path).unwrap();
+        assert_eq!(reader.spec().channels, 2);
+        assert_eq!(reader.duration(), 48_000);
+        let samples: Vec<i16> = reader.into_samples::<i16>().map(|s| s.unwrap()).collect();
+        assert_eq!((samples[0], samples[1]), (100, -100));
+        assert_eq!((samples[32_000], samples[32_001]), (200, -200));
+
+        let _ = std::fs::remove_dir_all(&tmp);
+    }
+
+    #[test]
+    fn appends_stereo_part_onto_mono_imported_wav() {
+        let tmp = std::env::temp_dir().join("folio_test_wav_append_mono");
+        let _ = std::fs::remove_dir_all(&tmp);
+        std::fs::create_dir_all(&tmp).unwrap();
+        let base_path = tmp.join("mono.wav");
+        let part_path = tmp.join("part.wav");
+
+        let mono_spec = WavSpec {
+            channels: 1,
+            sample_rate: 16_000,
+            bits_per_sample: 16,
+            sample_format: SampleFormat::Int,
+        };
+        {
+            let mut w = WavWriter::create(&base_path, mono_spec).unwrap();
+            for _ in 0..16_000 {
+                w.write_sample(333i16).unwrap();
+            }
+            w.finalize().unwrap();
+        }
+        let stereo_spec = WavSpec {
+            channels: 2,
+            sample_rate: 16_000,
+            bits_per_sample: 16,
+            sample_format: SampleFormat::Int,
+        };
+        {
+            let mut w = WavWriter::create(&part_path, stereo_spec).unwrap();
+            for _ in 0..16_000 {
+                w.write_sample(444i16).unwrap();
+                w.write_sample(-444i16).unwrap();
+            }
+            w.finalize().unwrap();
+        }
+
+        let secs = append_stereo_16k_wav(&base_path, &part_path).unwrap();
+        assert_eq!(secs, 2);
+
+        let reader = WavReader::open(&base_path).unwrap();
+        assert_eq!(reader.spec().channels, 2);
+        assert_eq!(reader.duration(), 32_000);
+        let samples: Vec<i16> = reader.into_samples::<i16>().map(|s| s.unwrap()).collect();
+        assert_eq!((samples[0], samples[1]), (333, 333));
+        assert_eq!((samples[32_000], samples[32_001]), (444, -444));
+
+        let _ = std::fs::remove_dir_all(&tmp);
+    }
+
+    #[test]
+    fn appends_onto_missing_base_wav_and_keeps_part_readable() {
+        let tmp = std::env::temp_dir().join("folio_test_wav_append_missing");
+        let _ = std::fs::remove_dir_all(&tmp);
+        std::fs::create_dir_all(&tmp).unwrap();
+        let base_path = tmp.join("missing.wav");
+        let part_path = tmp.join("part.wav");
+
+        let spec = WavSpec {
+            channels: 2,
+            sample_rate: 16_000,
+            bits_per_sample: 16,
+            sample_format: SampleFormat::Int,
+        };
+        {
+            let mut w = WavWriter::create(&part_path, spec).unwrap();
+            for _ in 0..32_000 {
+                w.write_sample(555i16).unwrap();
+                w.write_sample(-555i16).unwrap();
+            }
+            w.finalize().unwrap();
+        }
+
+        let secs = append_stereo_16k_wav(&base_path, &part_path).unwrap();
+        assert_eq!(secs, 2);
+        assert!(base_path.is_file());
+        assert!(part_path.is_file());
+        assert_eq!(inspect_wav_frames_16k(&base_path).unwrap(), 32_000);
 
         let _ = std::fs::remove_dir_all(&tmp);
     }

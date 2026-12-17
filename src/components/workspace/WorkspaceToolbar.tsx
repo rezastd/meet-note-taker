@@ -65,16 +65,24 @@ function LiveAutoNotesButton({
   enabled,
   intervalSecs,
   statusText,
+  errorText,
   onToggle,
 }: {
   enabled: boolean;
   intervalSecs: number;
   statusText: string | null;
+  errorText: string | null;
   onToggle: () => void;
 }) {
   const defaultLabel = enabled ? `Auto-notes (${intervalSecs}s)` : "Auto-notes off";
   const label = statusText ?? defaultLabel;
-  const pillStyle = enabled
+  const pillStyle = errorText
+    ? {
+        backgroundColor: "var(--recording-subtle)",
+        borderColor: "var(--recording)",
+        color: "var(--recording)",
+      }
+    : enabled
     ? {
         backgroundColor: "var(--accent-subtle)",
         borderColor: "var(--accent)",
@@ -90,7 +98,11 @@ function LiveAutoNotesButton({
     <button
       type="button"
       onClick={onToggle}
-      title="Toggle near-realtime automatic note updates while recording"
+      title={
+        errorText
+          ? `${errorText} (click to toggle auto-notes)`
+          : "Toggle near-realtime automatic note updates while recording"
+      }
       className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full text-[12px] border cursor-pointer transition-colors whitespace-nowrap shrink-0 max-w-[190px]"
       style={pillStyle}
     >
@@ -107,6 +119,7 @@ function WorkspaceModeControls({
   liveNotesEnabled,
   liveNotesIntervalSecs,
   liveNotesStatusText,
+  liveNotesErrorText,
   onOpenSidebar,
   onChangeViewMode,
   onToggleLocalOnly,
@@ -118,6 +131,7 @@ function WorkspaceModeControls({
   liveNotesEnabled: boolean;
   liveNotesIntervalSecs: number;
   liveNotesStatusText: string | null;
+  liveNotesErrorText: string | null;
   onOpenSidebar: () => void;
   onChangeViewMode: (mode: WorkspaceViewMode) => void;
   onToggleLocalOnly: () => void;
@@ -171,6 +185,7 @@ function WorkspaceModeControls({
           enabled={liveNotesEnabled}
           intervalSecs={liveNotesIntervalSecs}
           statusText={liveNotesStatusText}
+          errorText={liveNotesErrorText}
           onToggle={onToggleLiveNotes}
         />
       )}
@@ -307,6 +322,7 @@ interface WorkspaceToolbarProps {
   liveNotesEnabled: boolean;
   liveNotesIntervalSecs: number;
   liveNotesStatusText: string | null;
+  liveNotesErrorText: string | null;
   onOpenSidebar: () => void;
   onOpenDrawer: () => void;
   onChangeViewMode: (mode: WorkspaceViewMode) => void;
@@ -329,6 +345,7 @@ export const WorkspaceToolbar: React.FC<WorkspaceToolbarProps> = ({
   liveNotesEnabled,
   liveNotesIntervalSecs,
   liveNotesStatusText,
+  liveNotesErrorText,
   onOpenSidebar,
   onOpenDrawer,
   onChangeViewMode,
@@ -351,6 +368,7 @@ export const WorkspaceToolbar: React.FC<WorkspaceToolbarProps> = ({
         liveNotesEnabled={liveNotesEnabled}
         liveNotesIntervalSecs={liveNotesIntervalSecs}
         liveNotesStatusText={liveNotesStatusText}
+        liveNotesErrorText={liveNotesErrorText}
         onOpenSidebar={onOpenSidebar}
         onChangeViewMode={onChangeViewMode}
         onToggleLocalOnly={() => void onUpdateMeeting(meeting.id, { localOnly: !meeting.localOnly })}

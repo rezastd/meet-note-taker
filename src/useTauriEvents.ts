@@ -49,7 +49,7 @@ function resolveLiveNotesLabel(p: LiveNotesStatusPayload): string | null {
     return `Updated ${timeStr}`;
   }
   if (p.status === "paused") return p.message || "Paused (manual edits)";
-  if (p.status === "error") return "Auto-notes paused";
+  if (p.status === "error") return "Auto-notes error";
   return null;
 }
 
@@ -67,13 +67,23 @@ function applyLiveNotesStatus(
   p: LiveNotesStatusPayload,
   activeId: string | null,
   setLiveNotesStreamText: React.Dispatch<React.SetStateAction<string>>,
-  setLiveNotesStatusText: React.Dispatch<React.SetStateAction<string | null>>
+  setLiveNotesStatusText: React.Dispatch<React.SetStateAction<string | null>>,
+  setLiveNotesErrorText: React.Dispatch<React.SetStateAction<string | null>>
 ) {
   if (p.meetingId !== activeId) return;
+  if (p.status === "idle") {
+    setLiveNotesStreamText("");
+    setLiveNotesStatusText(null);
+    setLiveNotesErrorText(null);
+    return;
+  }
   const label = resolveLiveNotesLabel(p);
   if (label === null) return;
   setLiveNotesStreamText("");
   setLiveNotesStatusText(label);
+  setLiveNotesErrorText(
+    p.status === "error" ? p.message || "Failed to update live notes" : null
+  );
 }
 
 function applyLiveNotesUpdate(
@@ -210,6 +220,7 @@ interface UseTauriEventsParams {
   setIsPaused: React.Dispatch<React.SetStateAction<boolean>>;
   setTranscriptionProgress: React.Dispatch<React.SetStateAction<string | null>>;
   setLiveNotesStatusText: React.Dispatch<React.SetStateAction<string | null>>;
+  setLiveNotesErrorText: React.Dispatch<React.SetStateAction<string | null>>;
   setLiveNotesStreamText: React.Dispatch<React.SetStateAction<string>>;
   setEnhanceStreamId: React.Dispatch<React.SetStateAction<string | null>>;
   setEnhancingMeetingId: React.Dispatch<React.SetStateAction<string | null>>;
@@ -236,6 +247,7 @@ export function useTauriEvents(params: UseTauriEventsParams) {
     setIsPaused,
     setTranscriptionProgress,
     setLiveNotesStatusText,
+    setLiveNotesErrorText,
     setLiveNotesStreamText,
     setEnhanceStreamId,
     setEnhancingMeetingId,
@@ -285,7 +297,13 @@ export function useTauriEvents(params: UseTauriEventsParams) {
 
     track(
       listenEvent<LiveNotesStatusPayload>("live-notes-status", (p) => {
-        applyLiveNotesStatus(p, activeMeetingIdRef.current, setLiveNotesStreamText, setLiveNotesStatusText);
+        applyLiveNotesStatus(
+          p,
+          activeMeetingIdRef.current,
+          setLiveNotesStreamText,
+          setLiveNotesStatusText,
+          setLiveNotesErrorText
+        );
       })
     );
 
