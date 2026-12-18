@@ -102,8 +102,7 @@ export const SyncPopover: React.FC<SyncPopoverProps> = ({
       ? "Synced — click to view or re-sync"
       : "Sync to Notion or Webhook";
 
-  const canSyncContent =
-    meeting.status !== "recording" && meeting.enhancedNotes.trim().length > 0;
+  const canSyncContent = meeting.enhancedNotes.trim().length > 0;
 
   return (
     <div ref={containerRef} className="relative shrink-0">
@@ -165,7 +164,7 @@ export const SyncPopover: React.FC<SyncPopoverProps> = ({
             </button>
           </div>
 
-          {!canSyncContent && (
+          {!canSyncContent ? (
             <div
               className="px-2.5 py-2 rounded-lg text-[11.5px]"
               style={{
@@ -177,6 +176,19 @@ export const SyncPopover: React.FC<SyncPopoverProps> = ({
                 ? "Auto-sync runs once recording and enhancement finish."
                 : "Generate Enhanced Notes first to enable syncing."}
             </div>
+          ) : (
+            meeting.status === "recording" && (
+              <div
+                className="px-2.5 py-2 rounded-lg text-[11.5px]"
+                style={{
+                  backgroundColor: "var(--bg-sidebar)",
+                  color: "var(--ink-secondary)",
+                }}
+              >
+                Recording in progress — sync live notes manually now, or wait for auto-sync when
+                recording stops.
+              </div>
+            )
           )}
 
           {syncTargets.length === 0 ? (

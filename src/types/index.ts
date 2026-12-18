@@ -312,3 +312,12 @@ export interface MeetingSyncUpdatedPayload {
   targetId: string;
   state: MeetingSyncState | null;
 }
+
+export interface SyncBatchSummary {
+  total: number;
+  synced: number;
+  alreadyUpToDate: number;
+  skipped: number;
+  failed: number;
+  firstError: string | null;
+}

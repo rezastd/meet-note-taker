@@ -81,6 +81,37 @@ fn apply_notion_headers(req: reqwest::RequestBuilder, token: &str) -> reqwest::R
         .header("Content-Type", "application/json")
 }
 
+async fn send_notion_request<F>(
+    mut build: F,
+) -> Result<(reqwest::StatusCode, String), SyncAttemptError>
+where
+    F: FnMut() -> reqwest::RequestBuilder,
+{
+    const MAX_RATE_LIMIT_RETRIES: usize = 3;
+    for attempt in 0..=MAX_RATE_LIMIT_RETRIES {
+        let resp = build().send().await.map_err(|e| SyncAttemptError {
+            message: e.to_string(),
+            retryable: true,
+        })?;
+        let status = resp.status();
+        if status == reqwest::StatusCode::TOO_MANY_REQUESTS && attempt < MAX_RATE_LIMIT_RETRIES {
+            let delay_secs = resp
+                .headers()
+                .get(reqwest::header::RETRY_AFTER)
+                .and_then(|v| v.to_str().ok())
+                .and_then(|s| s.trim().parse::<u64>().ok())
+                .unwrap_or(1)
+                .clamp(1, 10);
+            let _ = resp.text().await;
+            tokio::time::sleep(Duration::from_secs(delay_secs)).await;
+            continue;
+        }
+        let text = resp.text().await.unwrap_or_default();
+        return Ok((status, text));
+    }
+    unreachable!()
+}
+
 fn extract_rich_text_plain(arr: Option<&Vec<Value>>) -> String {
     let Some(items) = arr else {
         return String::new();
@@ -260,15 +291,8 @@ async fn resolve_target(
 
     // 1. Try Database
     let db_url = format!("{NOTION_API_BASE}/databases/{target_id}");
-    let db_resp = apply_notion_headers(client.get(&db_url), token)
-        .send()
-        .await
-        .map_err(|e| SyncAttemptError {
-            message: e.to_string(),
-            retryable: true,
-        })?;
-    let db_status = db_resp.status();
-    let db_text = db_resp.text().await.unwrap_or_default();
+    let (db_status, db_text) =
+        send_notion_request(|| apply_notion_headers(client.get(&db_url), token)).await?;
     if db_status.is_success() {
         let val: Value = serde_json::from_str(&db_text).map_err(|e| SyncAttemptError {
             message: e.to_string(),
@@ -305,15 +329,8 @@ async fn resolve_target(
 
     // 2. Fallback to Page
     let page_url = format!("{NOTION_API_BASE}/pages/{target_id}");
-    let page_resp = apply_notion_headers(client.get(&page_url), token)
-        .send()
-        .await
-        .map_err(|e| SyncAttemptError {
-            message: e.to_string(),
-            retryable: true,
-        })?;
-    let page_status = page_resp.status();
-    let page_text = page_resp.text().await.unwrap_or_default();
+    let (page_status, page_text) =
+        send_notion_request(|| apply_notion_headers(client.get(&page_url), token)).await?;
     if !page_status.is_success() {
         return Err(classify_http_error(page_status, &page_text));
     }
@@ -416,6 +433,11 @@ pub fn build_database_properties(
 ) -> (Value, bool) {
     let mut out = Map::new();
     let mut mapped_extra = false;
+    let effective_title = if payload.title.trim().is_empty() {
+        "Untitled Meeting"
+    } else {
+        payload.title.trim()
+    };
 
     for (prop_name, prop_def) in schema_props {
         let Some(prop_type) = prop_def.get("type").and_then(|v| v.as_str()) else {
@@ -426,7 +448,7 @@ pub fn build_database_properties(
         if prop_type == "title" {
             out.insert(
                 prop_name.clone(),
-                json!({ "title": parse_inline_rich_text(&payload.title) }),
+                json!({ "title": parse_inline_rich_text(effective_title) }),
             );
             continue;
         }
@@ -502,7 +524,7 @@ pub fn build_database_properties(
     if !out.values().any(|v| v.get("title").is_some()) {
         out.insert(
             "Name".into(),
-            json!({ "title": parse_inline_rich_text(&payload.title) }),
+            json!({ "title": parse_inline_rich_text(effective_title) }),
         );
     }
 
@@ -546,16 +568,11 @@ async fn append_block_chunks(
     }
     let endpoint = format!("{NOTION_API_BASE}/blocks/{page_id}/children");
     for chunk in blocks.chunks(MAX_BLOCKS_PER_REQUEST) {
-        let resp = apply_notion_headers(client.patch(&endpoint), token)
-            .json(&json!({ "children": chunk }))
-            .send()
-            .await
-            .map_err(|e| SyncAttemptError {
-                message: e.to_string(),
-                retryable: true,
-            })?;
-        let status = resp.status();
-        let text = resp.text().await.unwrap_or_default();
+        let body = json!({ "children": chunk });
+        let (status, text) = send_notion_request(|| {
+            apply_notion_headers(client.patch(&endpoint), token).json(&body)
+        })
+        .await?;
         if !status.is_success() {
             return Err(classify_http_error(status, &text));
         }
@@ -576,15 +593,8 @@ async fn list_child_block_ids(
         if let Some(ref c) = cursor {
             endpoint.push_str(&format!("&start_cursor={c}"));
         }
-        let resp = apply_notion_headers(client.get(&endpoint), token)
-            .send()
-            .await
-            .map_err(|e| SyncAttemptError {
-                message: e.to_string(),
-                retryable: true,
-            })?;
-        let status = resp.status();
-        let text = resp.text().await.unwrap_or_default();
+        let (status, text) =
+            send_notion_request(|| apply_notion_headers(client.get(&endpoint), token)).await?;
         if !status.is_success() {
             return Err(classify_http_error(status, &text));
         }
@@ -620,19 +630,12 @@ async fn delete_child_blocks(
 ) -> Result<(), SyncAttemptError> {
     for block_id in block_ids {
         let endpoint = format!("{NOTION_API_BASE}/blocks/{block_id}");
-        let resp = apply_notion_headers(client.delete(&endpoint), token)
-            .send()
-            .await
-            .map_err(|e| SyncAttemptError {
-                message: e.to_string(),
-                retryable: true,
-            })?;
-        let status = resp.status();
+        let (status, text) =
+            send_notion_request(|| apply_notion_headers(client.delete(&endpoint), token)).await?;
         if status == reqwest::StatusCode::NOT_FOUND {
             continue;
         }
         if !status.is_success() {
-            let text = resp.text().await.unwrap_or_default();
             if is_not_found_or_archived(status, &text) {
                 continue;
             }
@@ -650,16 +653,11 @@ async fn update_existing_page(
     blocks: &[Value],
 ) -> Result<Option<SyncOutcome>, SyncAttemptError> {
     let endpoint = format!("{NOTION_API_BASE}/pages/{page_id}");
-    let resp = apply_notion_headers(client.patch(&endpoint), token)
-        .json(&json!({ "properties": properties }))
-        .send()
-        .await
-        .map_err(|e| SyncAttemptError {
-            message: e.to_string(),
-            retryable: true,
-        })?;
-    let status = resp.status();
-    let text = resp.text().await.unwrap_or_default();
+    let body = json!({ "properties": properties });
+    let (status, text) = send_notion_request(|| {
+        apply_notion_headers(client.patch(&endpoint), token).json(&body)
+    })
+    .await?;
 
     if !status.is_success() {
         if is_not_found_or_archived(status, &text) {
@@ -713,16 +711,10 @@ async fn create_new_page(
         "children": first_chunk,
     });
 
-    let resp = apply_notion_headers(client.post(&endpoint), token)
-        .json(&body)
-        .send()
-        .await
-        .map_err(|e| SyncAttemptError {
-            message: e.to_string(),
-            retryable: true,
-        })?;
-    let status = resp.status();
-    let text = resp.text().await.unwrap_or_default();
+    let (status, text) = send_notion_request(|| {
+        apply_notion_headers(client.post(&endpoint), token).json(&body)
+    })
+    .await?;
     if !status.is_success() {
         return Err(classify_http_error(status, &text));
     }
@@ -792,15 +784,22 @@ pub async fn sync_meeting(
             let (props, mapped_extra) = build_database_properties(&schema, payload);
             (json!({ "database_id": id }), props, !mapped_extra)
         }
-        ResolvedNotionTarget::Page { id, .. } => (
-            json!({ "page_id": id }),
-            json!({
-                "title": {
-                    "title": parse_inline_rich_text(&payload.title)
-                }
-            }),
-            true,
-        ),
+        ResolvedNotionTarget::Page { id, .. } => {
+            let effective_title = if payload.title.trim().is_empty() {
+                "Untitled Meeting"
+            } else {
+                payload.title.trim()
+            };
+            (
+                json!({ "page_id": id }),
+                json!({
+                    "title": {
+                        "title": parse_inline_rich_text(effective_title)
+                    }
+                }),
+                true,
+            )
+        }
     };
 
     let blocks = build_page_blocks(payload, include_callout);

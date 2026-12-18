@@ -70,6 +70,17 @@ pub struct MeetingSyncUpdatedPayload {
     pub state: Option<MeetingSyncState>,
 }
 
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SyncBatchSummary {
+    pub total: usize,
+    pub synced: usize,
+    pub already_up_to_date: usize,
+    pub skipped: usize,
+    pub failed: usize,
+    pub first_error: Option<String>,
+}
+
 pub fn target_matches_meeting_tags(filter_tags: &[String], meeting_tags: &[String]) -> bool {
     if filter_tags.is_empty() {
         return true;
@@ -247,15 +258,13 @@ impl SyncManager {
         target_id: Option<&str>,
     ) -> AppResult<Vec<MeetingSyncState>> {
         let meeting = db.get_meeting(meeting_id)?;
-        if meeting.status == "recording" {
-            return Err(AppError::InvalidState(
-                "Finish recording before syncing this meeting.".into(),
-            ));
-        }
         if meeting.enhanced_notes.trim().is_empty() {
-            return Err(AppError::InvalidState(
-                "Generate enhanced notes first before syncing.".into(),
-            ));
+            let msg = if meeting.status == "recording" {
+                "Wait for live notes or finish recording and generate enhanced notes before syncing."
+            } else {
+                "Generate enhanced notes first before syncing."
+            };
+            return Err(AppError::InvalidState(msg.into()));
         }
 
         if let Some(tid) = target_id {
@@ -287,6 +296,81 @@ impl SyncManager {
         }
 
         db.list_meeting_sync_states(meeting_id)
+    }
+
+    pub async fn sync_all_meetings_for_target(
+        self: &Arc<Self>,
+        app: &AppHandle,
+        db: &Database,
+        target_id: &str,
+        force: bool,
+    ) -> AppResult<SyncBatchSummary> {
+        let target = db.get_sync_target(target_id)?;
+        if !target.enabled {
+            return Err(AppError::InvalidState(format!(
+                "Sync destination \"{}\" is disabled.",
+                target.name
+            )));
+        }
+
+        let ids = db.list_syncable_meeting_ids()?;
+        let mut summary = SyncBatchSummary {
+            total: 0,
+            synced: 0,
+            already_up_to_date: 0,
+            skipped: 0,
+            failed: 0,
+            first_error: None,
+        };
+
+        for meeting_id in ids {
+            let Ok(meeting) = db.get_meeting(&meeting_id) else {
+                continue;
+            };
+            if !target_matches_meeting_tags(&target.filter_tags, &meeting.tags) {
+                continue;
+            }
+            summary.total += 1;
+
+            if !force {
+                let payload = build_sync_payload(db, &meeting);
+                let hash = compute_content_hash(&payload, &target);
+                if let Ok(Some(existing)) = db.get_meeting_sync_state(&meeting_id, target_id) {
+                    if existing.status == "synced"
+                        && existing.content_hash.as_deref() == Some(hash.as_str())
+                    {
+                        summary.already_up_to_date += 1;
+                        continue;
+                    }
+                }
+            }
+
+            match self
+                .sync_meeting_to_target(app, db, &meeting_id, target_id, force)
+                .await
+            {
+                Ok(Some(st)) => match st.status.as_str() {
+                    "synced" => summary.synced += 1,
+                    "skipped_local" => summary.skipped += 1,
+                    "error" => {
+                        summary.failed += 1;
+                        if summary.first_error.is_none() {
+                            summary.first_error = st.last_error;
+                        }
+                    }
+                    _ => {}
+                },
+                Ok(None) => {}
+                Err(e) => {
+                    summary.failed += 1;
+                    if summary.first_error.is_none() {
+                        summary.first_error = Some(e.to_string());
+                    }
+                }
+            }
+        }
+
+        Ok(summary)
     }
 
     pub async fn sync_meeting_to_target(
@@ -323,7 +407,7 @@ impl SyncManager {
         force: bool,
     ) -> AppResult<Option<MeetingSyncState>> {
         let meeting = db.get_meeting(meeting_id)?;
-        if meeting.status == "recording" || meeting.enhanced_notes.trim().is_empty() {
+        if (!force && meeting.status == "recording") || meeting.enhanced_notes.trim().is_empty() {
             return Ok(None);
         }
 
@@ -385,39 +469,43 @@ impl SyncManager {
         )?;
         emit_sync_updated(app, meeting_id, target_id, Some(syncing_state));
 
-        let secret = get_api_key(&sync_secret_slot(target_id))?;
-
-        let outcome_res = match target.kind.as_str() {
-            "notion" => {
-                let token = secret.unwrap_or_default();
-                notion::sync_meeting(
-                    &token,
-                    &target.config,
-                    &payload,
-                    prev_remote_id.as_deref(),
-                    strict_local,
-                )
-                .await
-            }
-            "webhook" => {
-                let is_update = prev_remote_id.is_some()
-                    || existing
-                        .as_ref()
-                        .and_then(|s| s.last_synced_at.as_ref())
-                        .is_some();
-                webhook::sync_meeting(
-                    &target.config,
-                    secret.as_deref(),
-                    &payload,
-                    is_update,
-                    strict_local,
-                )
-                .await
-            }
-            other => Err(SyncAttemptError {
-                message: format!("Unsupported sync target kind '{other}'"),
+        let outcome_res = match get_api_key(&sync_secret_slot(target_id)) {
+            Err(e) => Err(SyncAttemptError {
+                message: format!("Keychain error reading sync credentials: {e}"),
                 retryable: false,
             }),
+            Ok(secret) => match target.kind.as_str() {
+                "notion" => {
+                    let token = secret.unwrap_or_default();
+                    notion::sync_meeting(
+                        &token,
+                        &target.config,
+                        &payload,
+                        prev_remote_id.as_deref(),
+                        strict_local,
+                    )
+                    .await
+                }
+                "webhook" => {
+                    let is_update = prev_remote_id.is_some()
+                        || existing
+                            .as_ref()
+                            .and_then(|s| s.last_synced_at.as_ref())
+                            .is_some();
+                    webhook::sync_meeting(
+                        &target.config,
+                        secret.as_deref(),
+                        &payload,
+                        is_update,
+                        strict_local,
+                    )
+                    .await
+                }
+                other => Err(SyncAttemptError {
+                    message: format!("Unsupported sync target kind '{other}'"),
+                    retryable: false,
+                }),
+            },
         };
 
         match outcome_res {

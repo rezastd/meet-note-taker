@@ -12,6 +12,7 @@ import type {
   QaMessage,
   RecordingStatus,
   Speaker,
+  SyncBatchSummary,
   SyncTarget,
   SyncTargetInput,
   SyncTestResult,
@@ -417,6 +418,18 @@ export const api = {
     isTauriEnv()
       ? invoke("sync_meeting_now", { meetingId, targetId: targetId ?? null })
       : Promise.resolve([]),
+
+  syncTargetAllMeetings: (targetId: string, force = false): Promise<SyncBatchSummary> =>
+    isTauriEnv()
+      ? invoke("sync_target_all_meetings", { targetId, force })
+      : Promise.resolve({
+          total: 0,
+          synced: 0,
+          alreadyUpToDate: 0,
+          skipped: 0,
+          failed: 0,
+          firstError: null,
+        }),
 
   openExternalUrl: (url: string): Promise<void> =>
     isTauriEnv()

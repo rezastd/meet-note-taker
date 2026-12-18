@@ -153,6 +153,7 @@ fn parse_inline_into(input: &str, style: &InlineStyle, out: &mut Vec<Value>) {
                         let url = after_paren[..close_paren].trim();
                         if !label.is_empty()
                             && (url.starts_with("https://") || url.starts_with("http://"))
+                            && url::Url::parse(url).is_ok()
                         {
                             flush_plain(&mut plain_buf, out);
                             let mut link_style = style.clone();
@@ -274,6 +275,64 @@ fn parse_checkbox_item(trimmed: &str) -> Option<(bool, &str)> {
         }
     }
     None
+}
+
+fn split_table_cells(line: &str) -> Vec<String> {
+    let mut trimmed = line.trim();
+    if let Some(rest) = trimmed.strip_prefix('|') {
+        trimmed = rest;
+    }
+    if let Some(rest) = trimmed.strip_suffix('|') {
+        if !rest.ends_with('\\') {
+            trimmed = rest;
+        }
+    }
+    let mut cells = Vec::new();
+    let mut cur = String::new();
+    let mut chars = trimmed.chars().peekable();
+    while let Some(ch) = chars.next() {
+        if ch == '\\' && chars.peek() == Some(&'|') {
+            chars.next();
+            cur.push('|');
+        } else if ch == '|' {
+            cells.push(cur.trim().to_string());
+            cur.clear();
+        } else {
+            cur.push(ch);
+        }
+    }
+    cells.push(cur.trim().to_string());
+    cells
+}
+
+fn is_table_separator_row(line: &str) -> bool {
+    let trimmed = line.trim();
+    if !trimmed.contains('|') || !trimmed.contains('-') {
+        return false;
+    }
+    let cells = split_table_cells(trimmed);
+    !cells.is_empty()
+        && cells.iter().all(|cell| {
+            let c = cell.trim();
+            !c.is_empty()
+                && c.chars().any(|ch| ch == '-')
+                && c.chars().all(|ch| matches!(ch, '-' | ':'))
+        })
+}
+
+fn is_table_start(lines: &[&str], idx: usize) -> bool {
+    if idx + 1 >= lines.len() {
+        return false;
+    }
+    let header = lines[idx].trim();
+    if !header.contains('|') {
+        return false;
+    }
+    let header_cells = split_table_cells(header);
+    if header_cells.is_empty() || header_cells.iter().all(|c| c.is_empty()) {
+        return false;
+    }
+    is_table_separator_row(lines[idx + 1])
 }
 
 pub fn markdown_to_notion_blocks(md: &str) -> Vec<Value> {
@@ -428,6 +487,53 @@ pub fn markdown_to_notion_blocks(md: &str) -> Vec<Value> {
             continue;
         }
 
+        // Markdown pipe table
+        if is_table_start(&lines, i) {
+            let mut raw_rows: Vec<Vec<String>> = vec![split_table_cells(lines[i])];
+            i += 2; // Skip header + separator row
+            while i < lines.len() {
+                let row_trimmed = lines[i].trim();
+                if row_trimmed.is_empty() || !row_trimmed.contains('|') {
+                    break;
+                }
+                if !is_table_separator_row(row_trimmed) {
+                    raw_rows.push(split_table_cells(row_trimmed));
+                }
+                i += 1;
+            }
+            let max_cols = raw_rows.iter().map(|r| r.len()).max().unwrap_or(1);
+            let table_width = max_cols.clamp(1, 100);
+            let table_rows: Vec<Value> = raw_rows
+                .into_iter()
+                .map(|mut row| {
+                    row.resize(table_width, String::new());
+                    row.truncate(table_width);
+                    let cells: Vec<Vec<Value>> = row
+                        .iter()
+                        .map(|cell| parse_inline_rich_text(cell))
+                        .collect();
+                    json!({
+                        "object": "block",
+                        "type": "table_row",
+                        "table_row": { "cells": cells }
+                    })
+                })
+                .collect();
+            for (chunk_idx, chunk) in table_rows.chunks(100).enumerate() {
+                blocks.push(json!({
+                    "object": "block",
+                    "type": "table",
+                    "table": {
+                        "table_width": table_width,
+                        "has_column_header": chunk_idx == 0,
+                        "has_row_header": false,
+                        "children": chunk
+                    }
+                }));
+            }
+            continue;
+        }
+
         // Paragraph: collect contiguous plain lines
         let mut para_lines = vec![trimmed];
         i += 1;
@@ -441,6 +547,7 @@ pub fn markdown_to_notion_blocks(md: &str) -> Vec<Value> {
                 || next_trimmed.starts_with("> ")
                 || is_horizontal_rule(next_trimmed)
                 || parse_numbered_item(next_trimmed).is_some()
+                || is_table_start(&lines, i)
             {
                 break;
             }
@@ -549,5 +656,60 @@ fn main() {}
             let content = item["text"]["content"].as_str().unwrap();
             assert!(content.chars().count() <= 1900);
         }
+    }
+
+    #[test]
+    fn renders_invalid_markdown_link_urls_as_plain_text() {
+        let rt = parse_inline_rich_text("Check [bad link](https://exa mple.com/path) and [good](https://example.com).");
+        let links: Vec<&str> = rt
+            .iter()
+            .filter_map(|item| item["text"]["link"]["url"].as_str())
+            .collect();
+        assert_eq!(links, vec!["https://example.com"]);
+        let joined: String = rt
+            .iter()
+            .filter_map(|item| item["text"]["content"].as_str())
+            .collect();
+        assert!(joined.contains("[bad link](https://exa mple.com/path)"));
+    }
+
+    #[test]
+    fn converts_markdown_tables_with_uniform_width_and_chunks_over_100_rows() {
+        let md = "\
+Intro line
+| Owner | Task | Status |
+| :--- | --- | ---: |
+| **Alice** | Ship sync | Done |
+| Bob | Verify |
+";
+        let blocks = markdown_to_notion_blocks(md);
+        assert_eq!(blocks[0]["type"], "paragraph");
+        assert_eq!(blocks[1]["type"], "table");
+        assert_eq!(blocks[1]["table"]["table_width"], 3);
+        assert_eq!(blocks[1]["table"]["has_column_header"], true);
+        let rows = blocks[1]["table"]["children"].as_array().unwrap();
+        assert_eq!(rows.len(), 3);
+        for row in rows {
+            assert_eq!(row["type"], "table_row");
+            assert_eq!(row["table_row"]["cells"].as_array().unwrap().len(), 3);
+        }
+
+        // > 100 rows should split into multiple table blocks with <= 100 children each
+        let mut big = String::from("| A | B |\n| --- | --- |\n");
+        for n in 0..120 {
+            big.push_str(&format!("| row{n} | val{n} |\n"));
+        }
+        let big_blocks = markdown_to_notion_blocks(&big);
+        assert_eq!(big_blocks.len(), 2);
+        assert_eq!(big_blocks[0]["table"]["has_column_header"], true);
+        assert_eq!(
+            big_blocks[0]["table"]["children"].as_array().unwrap().len(),
+            100
+        );
+        assert_eq!(big_blocks[1]["table"]["has_column_header"], false);
+        assert_eq!(
+            big_blocks[1]["table"]["children"].as_array().unwrap().len(),
+            21
+        );
     }
 }

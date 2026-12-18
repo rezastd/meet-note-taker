@@ -33,7 +33,7 @@ use crate::stt::pipeline::{
 };
 use crate::sync::{
     search_notion_targets_for_ui, spawn_retry_worker, test_sync_target_connection,
-    NotionSearchTarget, SyncManager, SyncTestResult,
+    NotionSearchTarget, SyncBatchSummary, SyncManager, SyncTestResult,
 };
 use serde::Serialize;
 use std::collections::HashMap;
@@ -490,6 +490,19 @@ async fn start_recording(
     state.db.get_meeting(&meeting.id)
 }
 
+fn schedule_sync_if_notes_exist(
+    app: AppHandle,
+    db: Arc<Database>,
+    sync_manager: Arc<SyncManager>,
+    meeting_id: String,
+) {
+    if let Ok(m) = db.get_meeting(&meeting_id) {
+        if m.status != "recording" && !m.enhanced_notes.trim().is_empty() {
+            sync_manager.schedule_auto_sync(app, db, meeting_id, 0);
+        }
+    }
+}
+
 #[tauri::command]
 async fn stop_recording(
     app: AppHandle,
@@ -584,7 +597,7 @@ async fn stop_recording(
                     &data_dir,
                     &mid,
                     Some(streams_clone),
-                    Some(sync_clone),
+                    Some(sync_clone.clone()),
                     true,
                     Some((wav_path, resume_offset_ms)),
                 )
@@ -599,10 +612,19 @@ async fn stop_recording(
                             "message": e.to_string()
                         }),
                     );
+                    schedule_sync_if_notes_exist(app_clone, db_clone, sync_clone, mid);
                 }
             });
-        } else if part_has_audio {
-            let _ = std::fs::remove_file(&wav_path);
+        } else {
+            if part_has_audio {
+                let _ = std::fs::remove_file(&wav_path);
+            }
+            schedule_sync_if_notes_exist(
+                app.clone(),
+                state.db.clone(),
+                state.sync_manager.clone(),
+                meeting_id.clone(),
+            );
         }
     } else {
         if let Err(e) = state.db.set_meeting_audio_and_status(
@@ -630,7 +652,7 @@ async fn stop_recording(
                     &data_dir,
                     &mid,
                     Some(streams_clone),
-                    Some(sync_clone),
+                    Some(sync_clone.clone()),
                     true,
                 )
                 .await
@@ -644,8 +666,16 @@ async fn stop_recording(
                             "message": e.to_string()
                         }),
                     );
+                    schedule_sync_if_notes_exist(app_clone, db_clone, sync_clone, mid);
                 }
             });
+        } else {
+            schedule_sync_if_notes_exist(
+                app.clone(),
+                state.db.clone(),
+                state.sync_manager.clone(),
+                meeting_id.clone(),
+            );
         }
     }
 
@@ -1081,6 +1111,19 @@ async fn sync_meeting_now(
 }
 
 #[tauri::command]
+async fn sync_target_all_meetings(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    target_id: String,
+    force: Option<bool>,
+) -> AppResult<SyncBatchSummary> {
+    state
+        .sync_manager
+        .sync_all_meetings_for_target(&app, &state.db, &target_id, force.unwrap_or(false))
+        .await
+}
+
+#[tauri::command]
 fn open_external_url(url: String) -> AppResult<()> {
     let parsed = url::Url::parse(url.trim())?;
     if parsed.scheme() != "http" && parsed.scheme() != "https" {
@@ -1312,6 +1355,7 @@ pub fn run() {
             search_notion_targets,
             list_meeting_sync_states,
             sync_meeting_now,
+            sync_target_all_meetings,
             open_external_url,
         ])
         .run(tauri::generate_context!())

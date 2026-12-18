@@ -221,11 +221,17 @@ export function App() {
       try {
         const states = await api.syncMeetingNow(activeId, targetId);
         setActiveSyncStates(states);
-        const failed = states.filter(
-          (s) => (!targetId || s.targetId === targetId) && s.status === "error"
-        );
+        const relevant = states.filter((s) => !targetId || s.targetId === targetId);
+        const failed = relevant.filter((s) => s.status === "error");
+        const synced = relevant.filter((s) => s.status === "synced");
+        const skipped = relevant.filter((s) => s.status === "skipped_local");
         if (failed.length > 0) {
           pushToast("error", failed[0].lastError || `Sync failed for ${failed[0].targetName}.`);
+        } else if (synced.length === 0 && skipped.length > 0) {
+          pushToast(
+            "info",
+            skipped[0].lastError || "Skipped due to Local-Only privacy settings."
+          );
         } else {
           pushToast("success", "Synced meeting notes.");
         }

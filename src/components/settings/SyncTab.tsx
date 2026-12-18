@@ -9,6 +9,7 @@ import {
   Lock,
   Pencil,
   Plus,
+  RefreshCw,
   Search,
   Trash2,
   Webhook,
@@ -37,6 +38,7 @@ interface DraftTargetForm {
   name: string;
   enabled: boolean;
   autoSync: boolean;
+  syncExistingAfterSave: boolean;
   filterTagsText: string;
   hasExistingSecret: boolean;
   secret: string;
@@ -57,6 +59,7 @@ function emptyDraft(kind: SyncTargetKind): DraftTargetForm {
     name: kind === "notion" ? "Notion Meeting Notes" : "Webhook",
     enabled: true,
     autoSync: true,
+    syncExistingAfterSave: true,
     filterTagsText: "",
     hasExistingSecret: false,
     secret: "",
@@ -78,6 +81,7 @@ function draftFromTarget(t: SyncTarget): DraftTargetForm {
     name: t.name,
     enabled: t.enabled,
     autoSync: t.autoSync,
+    syncExistingAfterSave: false,
     filterTagsText: t.filterTags.join(", "),
     hasExistingSecret: t.hasSecret,
     secret: "",
@@ -140,6 +144,9 @@ export const SyncTab: React.FC<SyncTabProps> = ({
   const [showNotionBrowser, setShowNotionBrowser] = useState(false);
 
   const [cardTests, setCardTests] = useState<
+    Record<string, { loading: boolean; ok?: boolean; message?: string }>
+  >({});
+  const [cardSyncs, setCardSyncs] = useState<
     Record<string, { loading: boolean; ok?: boolean; message?: string }>
   >({});
 
@@ -225,7 +232,7 @@ export const SyncTab: React.FC<SyncTabProps> = ({
 
     setSavingTarget(true);
     try {
-      await api.upsertSyncTarget({
+      const saved = await api.upsertSyncTarget({
         id: draft.id,
         kind: draft.kind,
         name: draft.name.trim(),
@@ -238,8 +245,12 @@ export const SyncTab: React.FC<SyncTabProps> = ({
           draft.kind === "webhook" && draft.webhookAuthType === "none" ? true : undefined,
       });
       onSyncTargetsUpdated(await api.listSyncTargets());
+      const shouldSyncExisting = draft.enabled && draft.syncExistingAfterSave;
       setDraft(null);
       setTestResult(null);
+      if (shouldSyncExisting) {
+        void handleSyncCard(saved);
+      }
     } catch (e) {
       setFormError(String(e));
     } finally {
@@ -251,6 +262,36 @@ export const SyncTab: React.FC<SyncTabProps> = ({
     await api.deleteSyncTarget(id);
     onSyncTargetsUpdated(await api.listSyncTargets());
     if (draft?.id === id) setDraft(null);
+  };
+
+  const handleSyncCard = async (t: SyncTarget) => {
+    setCardSyncs((prev) => ({ ...prev, [t.id]: { loading: true } }));
+    try {
+      const res = await api.syncTargetAllMeetings(t.id, false);
+      let ok = true;
+      let message: string;
+      if (res.total === 0) {
+        message = "No completed meetings with enhanced notes to sync.";
+      } else if (res.failed > 0) {
+        ok = false;
+        message = `${res.synced} synced, ${res.failed} failed${res.firstError ? `: ${res.firstError}` : ""}`;
+      } else if (res.synced === 0 && res.alreadyUpToDate > 0) {
+        message = `All ${res.alreadyUpToDate} matching meetings are already up to date.`;
+      } else if (res.synced === 0 && res.skipped > 0) {
+        message = `Skipped ${res.skipped} local-only meeting${res.skipped === 1 ? "" : "s"}.`;
+      } else {
+        message = `Synced ${res.synced} meeting${res.synced === 1 ? "" : "s"}${res.alreadyUpToDate > 0 ? ` (${res.alreadyUpToDate} already up to date)` : ""}${res.skipped > 0 ? ` (${res.skipped} local-only skipped)` : ""}.`;
+      }
+      setCardSyncs((prev) => ({
+        ...prev,
+        [t.id]: { loading: false, ok, message },
+      }));
+    } catch (e) {
+      setCardSyncs((prev) => ({
+        ...prev,
+        [t.id]: { loading: false, ok: false, message: String(e) },
+      }));
+    }
   };
 
   const handleTestCard = async (t: SyncTarget) => {
@@ -332,6 +373,7 @@ export const SyncTab: React.FC<SyncTabProps> = ({
                   : `Target ID: ${String(cfg.targetId || "Not set")}`
                 : `${String(cfg.format || "json").toUpperCase()} → ${String(cfg.url || "")}`;
             const testState = cardTests[target.id];
+            const syncState = cardSyncs[target.id];
 
             return (
               <div
@@ -415,6 +457,23 @@ export const SyncTab: React.FC<SyncTabProps> = ({
                   <div className="flex items-center gap-1 shrink-0">
                     <button
                       type="button"
+                      onClick={() => void handleSyncCard(target)}
+                      disabled={!target.enabled || syncState?.loading}
+                      className="inline-flex items-center gap-1 px-2 py-1 rounded-md border text-[11.5px] cursor-pointer disabled:opacity-50"
+                      style={{
+                        borderColor: "var(--border-hairline)",
+                        color: "var(--ink-primary)",
+                      }}
+                    >
+                      {syncState?.loading ? (
+                        <Loader2 className="w-3 h-3 animate-spin" />
+                      ) : (
+                        <RefreshCw className="w-3 h-3" />
+                      )}
+                      {syncState?.loading ? "Syncing..." : "Sync notes"}
+                    </button>
+                    <button
+                      type="button"
                       onClick={() => void handleTestCard(target)}
                       disabled={testState?.loading}
                       className="px-2 py-1 rounded-md border text-[11.5px] cursor-pointer"
@@ -465,6 +524,22 @@ export const SyncTab: React.FC<SyncTabProps> = ({
                       <AlertCircle className="w-3.5 h-3.5 shrink-0" />
                     )}
                     <span>{testState.message}</span>
+                  </div>
+                )}
+
+                {syncState && !syncState.loading && syncState.message && (
+                  <div
+                    className="flex items-center gap-1.5 text-[11.5px] pt-1"
+                    style={{
+                      color: syncState.ok ? "var(--accent)" : "var(--recording)",
+                    }}
+                  >
+                    {syncState.ok ? (
+                      <CheckCircle2 className="w-3.5 h-3.5 shrink-0" />
+                    ) : (
+                      <AlertCircle className="w-3.5 h-3.5 shrink-0" />
+                    )}
+                    <span>{syncState.message}</span>
                   </div>
                 )}
               </div>
@@ -807,6 +882,18 @@ export const SyncTab: React.FC<SyncTabProps> = ({
                 />
                 <span>Auto-sync when notes update</span>
               </label>
+              {draft.enabled && (
+                <label className="inline-flex items-center gap-2 cursor-pointer">
+                  <input
+                    type="checkbox"
+                    checked={draft.syncExistingAfterSave}
+                    onChange={(e) =>
+                      setDraft({ ...draft, syncExistingAfterSave: e.target.checked })
+                    }
+                  />
+                  <span>Sync existing completed meetings after saving</span>
+                </label>
+              )}
             </div>
 
             {formError && (

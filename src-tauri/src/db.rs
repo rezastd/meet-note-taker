@@ -1686,6 +1686,27 @@ impl Database {
         .ok_or_else(|| AppError::NotFound(format!("Sync target '{id}' not found")))
     }
 
+    fn normalized_target_destination(kind: &str, config: &serde_json::Value) -> String {
+        match kind {
+            "notion" => {
+                let raw = config
+                    .get("targetId")
+                    .and_then(|v| v.as_str())
+                    .map(str::trim)
+                    .unwrap_or("");
+                crate::sync::notion::extract_notion_id(raw)
+                    .unwrap_or_else(|| raw.to_ascii_lowercase())
+            }
+            "webhook" => config
+                .get("url")
+                .and_then(|v| v.as_str())
+                .map(str::trim)
+                .unwrap_or("")
+                .to_string(),
+            _ => config.to_string(),
+        }
+    }
+
     pub fn upsert_sync_target(&self, input: SyncTargetInput) -> AppResult<SyncTarget> {
         let kind = input.kind.trim().to_ascii_lowercase();
         if kind != "notion" && kind != "webhook" {
@@ -1707,6 +1728,13 @@ impl Database {
             .filter(|s| !s.is_empty())
             .map(str::to_string)
             .unwrap_or_else(|| format!("sync-{}", Uuid::new_v4()));
+
+        let existing_target = self.get_sync_target(&tid).ok();
+        let destination_changed = existing_target.as_ref().is_some_and(|prev| {
+            prev.kind != kind
+                || Self::normalized_target_destination(&prev.kind, &prev.config)
+                    != Self::normalized_target_destination(&kind, &input.config)
+        });
 
         let normalized_tags = normalize_tags(input.filter_tags);
         let tags_json = serde_json::to_string(&normalized_tags)?;
@@ -1747,7 +1775,36 @@ impl Database {
             )?;
         }
 
+        if destination_changed {
+            self.clear_meeting_sync_states_for_target(&tid)?;
+        }
+
         self.get_sync_target(&tid)
+    }
+
+    pub fn list_syncable_meeting_ids(&self) -> AppResult<Vec<String>> {
+        let conn = self.conn.lock().unwrap();
+        let mut stmt = conn.prepare(
+            "SELECT id FROM meetings
+             WHERE status != 'recording'
+               AND TRIM(enhanced_notes, ' ' || char(9) || char(10) || char(13)) != ''
+             ORDER BY created_at ASC",
+        )?;
+        let rows = stmt.query_map([], |r| r.get::<_, String>(0))?;
+        let mut out = Vec::new();
+        for row in rows {
+            out.push(row?);
+        }
+        Ok(out)
+    }
+
+    pub fn clear_meeting_sync_states_for_target(&self, target_id: &str) -> AppResult<()> {
+        let conn = self.conn.lock().unwrap();
+        conn.execute(
+            "DELETE FROM meeting_sync_states WHERE target_id = ?1",
+            params![target_id],
+        )?;
+        Ok(())
     }
 
     pub fn delete_sync_target(&self, id: &str) -> AppResult<()> {
@@ -2629,5 +2686,140 @@ mod tests {
         // Cascade delete on target removal
         db.delete_sync_target(&target.id).unwrap();
         assert!(db.list_meeting_sync_states(&m.id).unwrap().is_empty());
+    }
+
+    #[test]
+    fn list_syncable_meetings_filters_recording_and_empty_and_clears_stale_states_on_destination_change() {
+        let db = Database::open_in_memory().unwrap();
+
+        let ready_with_notes = db
+            .create_meeting(Some("Ready Meeting".into()), "live", false, None, None, None)
+            .unwrap();
+        db.set_meeting_audio_and_status(&ready_with_notes.id, None, Some(120), "ready")
+            .unwrap();
+        db.update_meeting_fields(
+            &ready_with_notes.id,
+            None,
+            None,
+            Some("## Notes\nImportant decision.".into()),
+            None,
+            None,
+            None,
+            None,
+            None,
+        )
+        .unwrap();
+
+        let recording_with_notes = db
+            .create_meeting(Some("Live Meeting".into()), "live", false, None, None, None)
+            .unwrap();
+        db.set_meeting_audio_and_status(&recording_with_notes.id, None, None, "recording")
+            .unwrap();
+        db.update_meeting_fields(
+            &recording_with_notes.id,
+            None,
+            None,
+            Some("## Live Notes\nStill talking.".into()),
+            None,
+            None,
+            None,
+            None,
+            None,
+        )
+        .unwrap();
+
+        let ready_blank_notes = db
+            .create_meeting(Some("Empty Meeting".into()), "live", false, None, None, None)
+            .unwrap();
+        db.set_meeting_audio_and_status(&ready_blank_notes.id, None, Some(10), "ready")
+            .unwrap();
+        db.update_meeting_fields(
+            &ready_blank_notes.id,
+            None,
+            None,
+            Some("   \n  ".into()),
+            None,
+            None,
+            None,
+            None,
+            None,
+        )
+        .unwrap();
+
+        let syncable = db.list_syncable_meeting_ids().unwrap();
+        assert_eq!(syncable, vec![ready_with_notes.id.clone()]);
+
+        let target = db
+            .upsert_sync_target(SyncTargetInput {
+                id: None,
+                kind: "notion".into(),
+                name: "Initial Name".into(),
+                enabled: true,
+                auto_sync: true,
+                filter_tags: vec![],
+                config: serde_json::json!({
+                    "targetId": "1234567890abcdef1234567890abcdef",
+                    "targetType": "page"
+                }),
+                secret: None,
+                clear_secret: None,
+            })
+            .unwrap();
+
+        db.upsert_meeting_sync_state(
+            &ready_with_notes.id,
+            &target.id,
+            "synced",
+            Some("remote-page-1"),
+            Some("https://notion.so/remote-page-1"),
+            Some("hash1"),
+            Some("2026-12-18T00:00:00Z"),
+            None,
+            0,
+            None,
+        )
+        .unwrap();
+
+        // Renaming / changing URL format for the same Notion UUID preserves sync states
+        db.upsert_sync_target(SyncTargetInput {
+            id: Some(target.id.clone()),
+            kind: "notion".into(),
+            name: "Renamed Notion".into(),
+            enabled: true,
+            auto_sync: true,
+            filter_tags: vec![],
+            config: serde_json::json!({
+                "targetId": "https://www.notion.so/Team/12345678-90ab-cdef-1234-567890abcdef",
+                "targetType": "page"
+            }),
+            secret: None,
+            clear_secret: None,
+        })
+        .unwrap();
+        assert!(db
+            .get_meeting_sync_state(&ready_with_notes.id, &target.id)
+            .unwrap()
+            .is_some());
+
+        // Changing targetId to a different Notion page clears stale sync states
+        db.upsert_sync_target(SyncTargetInput {
+            id: Some(target.id.clone()),
+            kind: "notion".into(),
+            name: "Renamed Notion".into(),
+            enabled: true,
+            auto_sync: true,
+            filter_tags: vec![],
+            config: serde_json::json!({
+                "targetId": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+                "targetType": "page"
+            }),
+            secret: None,
+            clear_secret: None,
+        })
+        .unwrap();
+        assert!(db
+            .get_meeting_sync_state(&ready_with_notes.id, &target.id)
+            .unwrap()
+            .is_none());
     }
 }
