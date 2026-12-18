@@ -1,5 +1,11 @@
 import React, { useEffect, useState } from "react";
-import type { MeetingDetail, MeetingPatch, Template } from "../types";
+import type {
+  MeetingDetail,
+  MeetingPatch,
+  MeetingSyncState,
+  SyncTarget,
+  Template,
+} from "../types";
 import { api } from "../lib";
 import { AudioPlayerBar } from "./AudioPlayerBar";
 import { useWorkspaceDrafts } from "./workspace/useWorkspaceDrafts";
@@ -31,6 +37,11 @@ interface MeetingWorkspaceProps {
   onCopyMarkdown: () => Promise<void>;
   onExportMarkdown: () => Promise<void>;
   onExportAudio: () => Promise<void>;
+  syncTargets: SyncTarget[];
+  syncStates: MeetingSyncState[];
+  isSyncing: boolean;
+  onSyncNow: (targetId?: string) => Promise<void>;
+  onOpenSyncSettings: () => void;
   onJumpToTimestamp: (seconds: number) => void;
   audioRef: React.RefObject<HTMLAudioElement | null>;
   onPlaybackUpdate: (currentTimeMs: number, isPlaying: boolean) => void;
@@ -58,6 +69,11 @@ export const MeetingWorkspace: React.FC<MeetingWorkspaceProps> = ({
   onCopyMarkdown,
   onExportMarkdown,
   onExportAudio,
+  syncTargets,
+  syncStates,
+  isSyncing,
+  onSyncNow,
+  onOpenSyncSettings,
   onJumpToTimestamp,
   audioRef,
   onPlaybackUpdate,
@@ -110,6 +126,9 @@ export const MeetingWorkspace: React.FC<MeetingWorkspaceProps> = ({
         liveNotesIntervalSecs={liveNotesIntervalSecs}
         liveNotesStatusText={liveNotesStatusText}
         liveNotesErrorText={liveNotesErrorText}
+        syncTargets={syncTargets}
+        syncStates={syncStates}
+        isSyncing={isSyncing}
         onOpenSidebar={onOpenSidebar}
         onOpenDrawer={onOpenDrawer}
         onChangeViewMode={drafts.setViewMode}
@@ -119,6 +138,8 @@ export const MeetingWorkspace: React.FC<MeetingWorkspaceProps> = ({
         onToggleLiveNotes={onToggleLiveNotes}
         onCopy={handleCopy}
         onExportMarkdown={onExportMarkdown}
+        onSyncNow={onSyncNow}
+        onOpenSyncSettings={onOpenSyncSettings}
       />
 
       <div className="flex-1 overflow-y-auto px-4 @[560px]/workspace:px-6 @[760px]/workspace:px-8 py-5 @[760px]/workspace:py-7 pb-28">

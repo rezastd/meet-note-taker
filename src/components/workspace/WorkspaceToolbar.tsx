@@ -10,8 +10,15 @@ import {
   Square,
   Unlock,
 } from "lucide-react";
-import type { MeetingDetail, MeetingPatch, Template } from "../../types";
+import type {
+  MeetingDetail,
+  MeetingPatch,
+  MeetingSyncState,
+  SyncTarget,
+  Template,
+} from "../../types";
 import type { WorkspaceViewMode } from "./useWorkspaceDrafts";
+import { SyncPopover } from "./SyncPopover";
 
 const VIEW_MODES: ReadonlyArray<{ id: WorkspaceViewMode; label: string }> = [
   { id: "enhanced", label: "Enhanced" },
@@ -199,11 +206,16 @@ function WorkspaceActionControls({
   isEnhancing,
   copied,
   isDrawerOpen,
+  syncTargets,
+  syncStates,
+  isSyncing,
   onSelectTemplate,
   onEnhance,
   onCancelEnhance,
   onCopy,
   onExportMarkdown,
+  onSyncNow,
+  onOpenSyncSettings,
   onOpenDrawer,
 }: {
   meeting: MeetingDetail;
@@ -211,11 +223,16 @@ function WorkspaceActionControls({
   isEnhancing: boolean;
   copied: boolean;
   isDrawerOpen: boolean;
+  syncTargets: SyncTarget[];
+  syncStates: MeetingSyncState[];
+  isSyncing: boolean;
   onSelectTemplate: (templateId: string) => void;
   onEnhance: () => void;
   onCancelEnhance: () => void;
   onCopy: () => void;
   onExportMarkdown: () => void;
+  onSyncNow: (targetId?: string) => Promise<void>;
+  onOpenSyncSettings: () => void;
   onOpenDrawer: () => void;
 }) {
   return (
@@ -292,6 +309,15 @@ function WorkspaceActionControls({
         <Download className="w-4 h-4" />
       </button>
 
+      <SyncPopover
+        meeting={meeting}
+        syncTargets={syncTargets}
+        syncStates={syncStates}
+        isSyncing={isSyncing}
+        onSyncNow={onSyncNow}
+        onOpenSyncSettings={onOpenSyncSettings}
+      />
+
       {!isDrawerOpen && (
         <button
           type="button"
@@ -323,6 +349,9 @@ interface WorkspaceToolbarProps {
   liveNotesIntervalSecs: number;
   liveNotesStatusText: string | null;
   liveNotesErrorText: string | null;
+  syncTargets: SyncTarget[];
+  syncStates: MeetingSyncState[];
+  isSyncing: boolean;
   onOpenSidebar: () => void;
   onOpenDrawer: () => void;
   onChangeViewMode: (mode: WorkspaceViewMode) => void;
@@ -332,6 +361,8 @@ interface WorkspaceToolbarProps {
   onToggleLiveNotes: () => Promise<void>;
   onCopy: () => Promise<void>;
   onExportMarkdown: () => Promise<void>;
+  onSyncNow: (targetId?: string) => Promise<void>;
+  onOpenSyncSettings: () => void;
 }
 
 export const WorkspaceToolbar: React.FC<WorkspaceToolbarProps> = ({
@@ -346,6 +377,9 @@ export const WorkspaceToolbar: React.FC<WorkspaceToolbarProps> = ({
   liveNotesIntervalSecs,
   liveNotesStatusText,
   liveNotesErrorText,
+  syncTargets,
+  syncStates,
+  isSyncing,
   onOpenSidebar,
   onOpenDrawer,
   onChangeViewMode,
@@ -355,6 +389,8 @@ export const WorkspaceToolbar: React.FC<WorkspaceToolbarProps> = ({
   onToggleLiveNotes,
   onCopy,
   onExportMarkdown,
+  onSyncNow,
+  onOpenSyncSettings,
 }) => {
   return (
     <header
@@ -381,6 +417,9 @@ export const WorkspaceToolbar: React.FC<WorkspaceToolbarProps> = ({
         isEnhancing={isEnhancing}
         copied={copied}
         isDrawerOpen={isDrawerOpen}
+        syncTargets={syncTargets}
+        syncStates={syncStates}
+        isSyncing={isSyncing}
         onSelectTemplate={(templateId) => void onUpdateMeeting(meeting.id, { templateId })}
         onEnhance={() => {
           onChangeViewMode("enhanced");
@@ -389,6 +428,8 @@ export const WorkspaceToolbar: React.FC<WorkspaceToolbarProps> = ({
         onCancelEnhance={onCancelEnhance}
         onCopy={() => void onCopy()}
         onExportMarkdown={() => void onExportMarkdown()}
+        onSyncNow={onSyncNow}
+        onOpenSyncSettings={onOpenSyncSettings}
         onOpenDrawer={onOpenDrawer}
       />
     </header>

@@ -6,6 +6,7 @@ pub mod llm;
 pub mod models;
 pub mod security;
 pub mod stt;
+pub mod sync;
 
 use crate::audio::capture::{list_audio_devices, start_dual_capture, AudioDeviceInfo, RecordingHandle};
 use crate::audio::import::decode_audio_to_16k_mono_wav;
@@ -13,8 +14,8 @@ use crate::audio::meeting_detect::spawn_meeting_detector;
 use crate::audio::server::{start_audio_server, AudioServerInfo};
 use crate::audio::wav_repair::{append_stereo_16k_wav, inspect_wav_frames_16k};
 use crate::db::{
-    AppSettings, Database, MeetingDetail, MeetingSummary, QaMessage, Speaker, Template,
-    TranscriptSegment,
+    AppSettings, Database, MeetingDetail, MeetingSummary, MeetingSyncState, QaMessage, Speaker,
+    SyncTarget, SyncTargetInput, Template, TranscriptSegment,
 };
 use crate::error::{AppError, AppResult};
 use crate::export::{
@@ -29,6 +30,10 @@ use crate::models::catalog::{detect_hardware, HardwareInfo, ModelStatus};
 use crate::models::manager::{delete_artifact, download_artifact, list_model_statuses};
 use crate::stt::pipeline::{
     run_post_meeting_transcription, run_post_meeting_transcription_slice, spawn_live_stt_worker,
+};
+use crate::sync::{
+    search_notion_targets_for_ui, spawn_retry_worker, test_sync_target_connection,
+    NotionSearchTarget, SyncManager, SyncTestResult,
 };
 use serde::Serialize;
 use std::collections::HashMap;
@@ -58,6 +63,7 @@ pub struct AppState {
     pub active_streams: StreamRegistry,
     pub recovered_meetings: Mutex<Vec<String>>,
     pub config_tx: tokio::sync::watch::Sender<ConfigRevisions>,
+    pub sync_manager: Arc<SyncManager>,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -128,6 +134,7 @@ fn create_meeting(
 #[tauri::command]
 #[allow(clippy::too_many_arguments)]
 fn update_meeting(
+    app: AppHandle,
     state: State<'_, AppState>,
     id: String,
     title: Option<String>,
@@ -143,6 +150,10 @@ fn update_meeting(
         || language.is_some()
         || summary_language.is_some()
         || template_id.is_some();
+    let should_sync_fields = title.is_some()
+        || enhanced_notes.is_some()
+        || tags.is_some()
+        || local_only == Some(false);
     let prev_title = state.db.get_meeting(&id).ok().map(|m| m.title);
     let detail = state.db.update_meeting_fields(
         &id,
@@ -172,6 +183,15 @@ fn update_meeting(
         }
     }
 
+    if should_sync_fields
+        && detail.status != "recording"
+        && !detail.enhanced_notes.trim().is_empty()
+    {
+        state
+            .sync_manager
+            .schedule_auto_sync(app, state.db.clone(), id, 3000);
+    }
+
     Ok(detail)
 }
 
@@ -196,17 +216,23 @@ fn delete_meeting(state: State<'_, AppState>, id: String) -> AppResult<()> {
 
 #[tauri::command]
 fn rename_speaker(
+    app: AppHandle,
     state: State<'_, AppState>,
     meeting_id: String,
     speaker_key: String,
     new_name: String,
 ) -> AppResult<Vec<Speaker>> {
     let speakers = state.db.rename_speaker(&meeting_id, &speaker_key, &new_name)?;
-    if let Ok(settings) = state.db.get_settings() {
-        if !settings.obsidian_vault_path.trim().is_empty() {
-            if let Ok(detail) = state.db.get_meeting(&meeting_id) {
+    if let Ok(detail) = state.db.get_meeting(&meeting_id) {
+        if let Ok(settings) = state.db.get_settings() {
+            if !settings.obsidian_vault_path.trim().is_empty() {
                 let _ = sync_to_obsidian(&detail, &settings.obsidian_vault_path);
             }
+        }
+        if detail.status != "recording" && !detail.enhanced_notes.trim().is_empty() {
+            state
+                .sync_manager
+                .schedule_auto_sync(app, state.db.clone(), meeting_id, 3000);
         }
     }
     Ok(speakers)
@@ -228,6 +254,7 @@ fn add_speaker(
 
 #[tauri::command]
 fn merge_speakers(
+    app: AppHandle,
     state: State<'_, AppState>,
     meeting_id: String,
     from_speaker_key: String,
@@ -240,6 +267,11 @@ fn merge_speakers(
         if !settings.obsidian_vault_path.trim().is_empty() {
             let _ = sync_to_obsidian(&detail, &settings.obsidian_vault_path);
         }
+    }
+    if detail.status != "recording" && !detail.enhanced_notes.trim().is_empty() {
+        state
+            .sync_manager
+            .schedule_auto_sync(app, state.db.clone(), meeting_id, 3000);
     }
     Ok(detail)
 }
@@ -543,6 +575,7 @@ async fn stop_recording(
             let db_clone = state.db.clone();
             let data_dir = state.app_data_dir.clone();
             let streams_clone = state.active_streams.clone();
+            let sync_clone = state.sync_manager.clone();
             let mid = meeting_id.clone();
             tauri::async_runtime::spawn(async move {
                 if let Err(e) = run_post_meeting_transcription_slice(
@@ -551,6 +584,7 @@ async fn stop_recording(
                     &data_dir,
                     &mid,
                     Some(streams_clone),
+                    Some(sync_clone),
                     true,
                     Some((wav_path, resume_offset_ms)),
                 )
@@ -587,6 +621,7 @@ async fn stop_recording(
             let db_clone = state.db.clone();
             let data_dir = state.app_data_dir.clone();
             let streams_clone = state.active_streams.clone();
+            let sync_clone = state.sync_manager.clone();
             let mid = meeting_id.clone();
             tauri::async_runtime::spawn(async move {
                 if let Err(e) = run_post_meeting_transcription(
@@ -595,6 +630,7 @@ async fn stop_recording(
                     &data_dir,
                     &mid,
                     Some(streams_clone),
+                    Some(sync_clone),
                     true,
                 )
                 .await
@@ -666,6 +702,7 @@ async fn import_audio_file(
     let db_clone = state.db.clone();
     let data_dir = state.app_data_dir.clone();
     let streams_clone = state.active_streams.clone();
+    let sync_clone = state.sync_manager.clone();
     let mid = meeting.id.clone();
     tauri::async_runtime::spawn(async move {
         if let Err(e) = run_post_meeting_transcription(
@@ -674,6 +711,7 @@ async fn import_audio_file(
             &data_dir,
             &mid,
             Some(streams_clone),
+            Some(sync_clone),
             true,
         )
         .await
@@ -704,6 +742,7 @@ async fn retranscribe_meeting(
         &state.db,
         &state.app_data_dir,
         &meeting_id,
+        None,
         None,
         false,
     )
@@ -780,6 +819,12 @@ async fn enhance_meeting_notes(
             &settings.obsidian_vault_path,
             Some(&meeting.title),
         );
+    }
+
+    if updated.status != "recording" && !updated.enhanced_notes.trim().is_empty() {
+        state
+            .sync_manager
+            .schedule_auto_sync(app, state.db.clone(), meeting_id, 0);
     }
 
     Ok(updated)
@@ -962,6 +1007,110 @@ fn get_audio_url(state: State<'_, AppState>, meeting_id: String) -> AppResult<Op
     )))
 }
 
+#[tauri::command]
+fn list_sync_targets(state: State<'_, AppState>) -> AppResult<Vec<SyncTarget>> {
+    state.db.list_sync_targets()
+}
+
+#[tauri::command]
+fn upsert_sync_target(
+    state: State<'_, AppState>,
+    input: SyncTargetInput,
+) -> AppResult<SyncTarget> {
+    state.db.upsert_sync_target(input)
+}
+
+#[tauri::command]
+fn delete_sync_target(state: State<'_, AppState>, id: String) -> AppResult<()> {
+    state.db.delete_sync_target(&id)
+}
+
+#[tauri::command]
+async fn test_sync_target(
+    state: State<'_, AppState>,
+    kind: String,
+    target_id: Option<String>,
+    config: serde_json::Value,
+    secret_override: Option<String>,
+) -> AppResult<SyncTestResult> {
+    test_sync_target_connection(
+        &state.db,
+        &kind,
+        target_id.as_deref(),
+        &config,
+        secret_override.as_deref(),
+    )
+    .await
+}
+
+#[tauri::command]
+async fn search_notion_targets(
+    state: State<'_, AppState>,
+    target_id: Option<String>,
+    token_override: Option<String>,
+    query: Option<String>,
+) -> AppResult<Vec<NotionSearchTarget>> {
+    search_notion_targets_for_ui(
+        &state.db,
+        target_id.as_deref(),
+        token_override.as_deref(),
+        query.as_deref(),
+    )
+    .await
+}
+
+#[tauri::command]
+fn list_meeting_sync_states(
+    state: State<'_, AppState>,
+    meeting_id: String,
+) -> AppResult<Vec<MeetingSyncState>> {
+    state.db.list_meeting_sync_states(&meeting_id)
+}
+
+#[tauri::command]
+async fn sync_meeting_now(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    meeting_id: String,
+    target_id: Option<String>,
+) -> AppResult<Vec<MeetingSyncState>> {
+    state
+        .sync_manager
+        .sync_meeting_now(&app, &state.db, &meeting_id, target_id.as_deref())
+        .await
+}
+
+#[tauri::command]
+fn open_external_url(url: String) -> AppResult<()> {
+    let parsed = url::Url::parse(url.trim())?;
+    if parsed.scheme() != "http" && parsed.scheme() != "https" {
+        return Err(AppError::InvalidState(
+            "Only http and https URLs can be opened.".into(),
+        ));
+    }
+    let href = parsed.to_string();
+
+    #[cfg(target_os = "windows")]
+    {
+        use std::os::windows::process::CommandExt;
+        const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+        std::process::Command::new("rundll32")
+            .args(["url.dll,FileProtocolHandler", &href])
+            .creation_flags(CREATE_NO_WINDOW)
+            .spawn()?;
+    }
+    #[cfg(target_os = "macos")]
+    {
+        std::process::Command::new("open").arg(&href).spawn()?;
+    }
+    #[cfg(all(not(target_os = "windows"), not(target_os = "macos")))]
+    {
+        std::process::Command::new("xdg-open").arg(&href).spawn()?;
+    }
+
+    Ok(())
+}
+
 fn setup_tray(app: &AppHandle) -> tauri::Result<()> {
     let show_item = MenuItem::with_id(app, "show", "Open Folio by Za-Labs", true, None::<&str>)?;
     let toggle_rec_item = MenuItem::with_id(
@@ -1088,6 +1237,8 @@ pub fn run() {
             spawn_meeting_detector(app.handle().clone(), db.clone(), is_recording.clone());
             let audio_server = start_audio_server(db.clone())
                 .map_err(|e| std::io::Error::other(e.to_string()))?;
+            let sync_manager = Arc::new(SyncManager::new());
+            spawn_retry_worker(app.handle().clone(), db.clone(), sync_manager.clone());
 
             let (config_tx, _) = tokio::sync::watch::channel(ConfigRevisions::default());
 
@@ -1100,6 +1251,7 @@ pub fn run() {
                 active_streams: Arc::new(Mutex::new(HashMap::new())),
                 recovered_meetings: Mutex::new(recovered_meetings),
                 config_tx,
+                sync_manager,
             });
 
             let _ = setup_tray(app.handle());
@@ -1153,6 +1305,14 @@ pub fn run() {
             download_model,
             delete_model,
             get_audio_url,
+            list_sync_targets,
+            upsert_sync_target,
+            delete_sync_target,
+            test_sync_target,
+            search_notion_targets,
+            list_meeting_sync_states,
+            sync_meeting_now,
+            open_external_url,
         ])
         .run(tauri::generate_context!())
         .expect("error while running Folio");

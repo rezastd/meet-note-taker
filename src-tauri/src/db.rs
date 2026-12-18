@@ -97,6 +97,57 @@ pub struct Template {
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
+pub struct SyncTarget {
+    pub id: String,
+    pub kind: String,
+    pub name: String,
+    pub enabled: bool,
+    pub auto_sync: bool,
+    pub filter_tags: Vec<String>,
+    pub config: serde_json::Value,
+    pub has_secret: bool,
+    pub created_at: String,
+    pub updated_at: String,
+}
+
+#[derive(Debug, Clone, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SyncTargetInput {
+    pub id: Option<String>,
+    pub kind: String,
+    pub name: String,
+    pub enabled: bool,
+    pub auto_sync: bool,
+    pub filter_tags: Vec<String>,
+    pub config: serde_json::Value,
+    pub secret: Option<String>,
+    pub clear_secret: Option<bool>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct MeetingSyncState {
+    pub meeting_id: String,
+    pub target_id: String,
+    pub target_name: String,
+    pub target_kind: String,
+    pub status: String,
+    pub remote_id: Option<String>,
+    pub remote_url: Option<String>,
+    pub content_hash: Option<String>,
+    pub last_synced_at: Option<String>,
+    pub last_error: Option<String>,
+    pub retry_count: i64,
+    pub next_retry_at: Option<String>,
+    pub updated_at: String,
+}
+
+pub fn sync_secret_slot(target_id: &str) -> String {
+    format!("sync_target_secret_{target_id}")
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
 pub struct AppSettings {
     pub stt_provider: String,
     pub stt_base_url: String,
@@ -263,6 +314,38 @@ impl Database {
                 key TEXT PRIMARY KEY,
                 value TEXT NOT NULL
             );
+
+            CREATE TABLE IF NOT EXISTS sync_targets (
+                id TEXT PRIMARY KEY,
+                kind TEXT NOT NULL,
+                name TEXT NOT NULL,
+                enabled INTEGER NOT NULL DEFAULT 1,
+                auto_sync INTEGER NOT NULL DEFAULT 1,
+                filter_tags TEXT NOT NULL DEFAULT '[]',
+                config_json TEXT NOT NULL DEFAULT '{}',
+                created_at TEXT NOT NULL,
+                updated_at TEXT NOT NULL
+            );
+
+            CREATE TABLE IF NOT EXISTS meeting_sync_states (
+                meeting_id TEXT NOT NULL,
+                target_id TEXT NOT NULL,
+                status TEXT NOT NULL DEFAULT 'pending',
+                remote_id TEXT,
+                remote_url TEXT,
+                content_hash TEXT,
+                last_synced_at TEXT,
+                last_error TEXT,
+                retry_count INTEGER NOT NULL DEFAULT 0,
+                next_retry_at TEXT,
+                updated_at TEXT NOT NULL,
+                PRIMARY KEY (meeting_id, target_id),
+                FOREIGN KEY (meeting_id) REFERENCES meetings(id) ON DELETE CASCADE,
+                FOREIGN KEY (target_id) REFERENCES sync_targets(id) ON DELETE CASCADE
+            );
+
+            CREATE INDEX IF NOT EXISTS idx_sync_states_retry
+                ON meeting_sync_states(status, next_retry_at);
 
             CREATE VIRTUAL TABLE IF NOT EXISTS meetings_fts USING fts5(
                 meeting_id UNINDEXED,
@@ -1553,6 +1636,270 @@ impl Database {
 
         Ok(recovered)
     }
+
+    fn map_sync_target(r: &rusqlite::Row<'_>) -> rusqlite::Result<SyncTarget> {
+        let id: String = r.get(0)?;
+        let filter_tags_json: String = r.get(5)?;
+        let config_json: String = r.get(6)?;
+        let filter_tags: Vec<String> = serde_json::from_str(&filter_tags_json).unwrap_or_default();
+        let config: serde_json::Value =
+            serde_json::from_str(&config_json).unwrap_or_else(|_| serde_json::json!({}));
+        let has_secret = crate::security::has_api_key(&sync_secret_slot(&id));
+        Ok(SyncTarget {
+            id,
+            kind: r.get(1)?,
+            name: r.get(2)?,
+            enabled: r.get::<_, i64>(3)? != 0,
+            auto_sync: r.get::<_, i64>(4)? != 0,
+            filter_tags,
+            config,
+            has_secret,
+            created_at: r.get(7)?,
+            updated_at: r.get(8)?,
+        })
+    }
+
+    pub fn list_sync_targets(&self) -> AppResult<Vec<SyncTarget>> {
+        let conn = self.conn.lock().unwrap();
+        let mut stmt = conn.prepare(
+            "SELECT id, kind, name, enabled, auto_sync, filter_tags, config_json, created_at, updated_at
+             FROM sync_targets
+             ORDER BY created_at ASC",
+        )?;
+        let rows = stmt.query_map([], Self::map_sync_target)?;
+        let mut out = Vec::new();
+        for row in rows {
+            out.push(row?);
+        }
+        Ok(out)
+    }
+
+    pub fn get_sync_target(&self, id: &str) -> AppResult<SyncTarget> {
+        let conn = self.conn.lock().unwrap();
+        conn.query_row(
+            "SELECT id, kind, name, enabled, auto_sync, filter_tags, config_json, created_at, updated_at
+             FROM sync_targets WHERE id = ?1",
+            params![id],
+            Self::map_sync_target,
+        )
+        .optional()?
+        .ok_or_else(|| AppError::NotFound(format!("Sync target '{id}' not found")))
+    }
+
+    pub fn upsert_sync_target(&self, input: SyncTargetInput) -> AppResult<SyncTarget> {
+        let kind = input.kind.trim().to_ascii_lowercase();
+        if kind != "notion" && kind != "webhook" {
+            return Err(AppError::InvalidState(format!(
+                "Unsupported sync target kind '{kind}'. Expected 'notion' or 'webhook'."
+            )));
+        }
+        let name = input.name.trim().to_string();
+        if name.is_empty() {
+            return Err(AppError::InvalidState(
+                "Sync destination name cannot be empty.".into(),
+            ));
+        }
+
+        let tid = input
+            .id
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(str::to_string)
+            .unwrap_or_else(|| format!("sync-{}", Uuid::new_v4()));
+
+        let normalized_tags = normalize_tags(input.filter_tags);
+        let tags_json = serde_json::to_string(&normalized_tags)?;
+        let config_json = serde_json::to_string(&input.config)?;
+        let now = Utc::now().to_rfc3339();
+
+        if input.clear_secret == Some(true) {
+            crate::security::set_api_key(&sync_secret_slot(&tid), "")?;
+        } else if let Some(secret) = input.secret {
+            if !secret.trim().is_empty() {
+                crate::security::set_api_key(&sync_secret_slot(&tid), secret.trim())?;
+            }
+        }
+
+        {
+            let conn = self.conn.lock().unwrap();
+            conn.execute(
+                "INSERT INTO sync_targets (id, kind, name, enabled, auto_sync, filter_tags, config_json, created_at, updated_at)
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?8)
+                 ON CONFLICT(id) DO UPDATE SET
+                    kind = excluded.kind,
+                    name = excluded.name,
+                    enabled = excluded.enabled,
+                    auto_sync = excluded.auto_sync,
+                    filter_tags = excluded.filter_tags,
+                    config_json = excluded.config_json,
+                    updated_at = excluded.updated_at",
+                params![
+                    tid,
+                    kind,
+                    name,
+                    if input.enabled { 1 } else { 0 },
+                    if input.auto_sync { 1 } else { 0 },
+                    tags_json,
+                    config_json,
+                    now
+                ],
+            )?;
+        }
+
+        self.get_sync_target(&tid)
+    }
+
+    pub fn delete_sync_target(&self, id: &str) -> AppResult<()> {
+        {
+            let conn = self.conn.lock().unwrap();
+            conn.execute("DELETE FROM sync_targets WHERE id = ?1", params![id])?;
+        }
+        let _ = crate::security::set_api_key(&sync_secret_slot(id), "");
+        Ok(())
+    }
+
+    fn map_meeting_sync_state(r: &rusqlite::Row<'_>) -> rusqlite::Result<MeetingSyncState> {
+        Ok(MeetingSyncState {
+            meeting_id: r.get(0)?,
+            target_id: r.get(1)?,
+            target_name: r.get(2)?,
+            target_kind: r.get(3)?,
+            status: r.get(4)?,
+            remote_id: r.get(5)?,
+            remote_url: r.get(6)?,
+            content_hash: r.get(7)?,
+            last_synced_at: r.get(8)?,
+            last_error: r.get(9)?,
+            retry_count: r.get(10)?,
+            next_retry_at: r.get(11)?,
+            updated_at: r.get(12)?,
+        })
+    }
+
+    pub fn list_meeting_sync_states(&self, meeting_id: &str) -> AppResult<Vec<MeetingSyncState>> {
+        let conn = self.conn.lock().unwrap();
+        let mut stmt = conn.prepare(
+            "SELECT s.meeting_id, s.target_id, t.name, t.kind, s.status, s.remote_id, s.remote_url,
+                    s.content_hash, s.last_synced_at, s.last_error, s.retry_count, s.next_retry_at, s.updated_at
+             FROM meeting_sync_states s
+             INNER JOIN sync_targets t ON t.id = s.target_id
+             WHERE s.meeting_id = ?1
+             ORDER BY t.created_at ASC",
+        )?;
+        let rows = stmt.query_map(params![meeting_id], Self::map_meeting_sync_state)?;
+        let mut out = Vec::new();
+        for row in rows {
+            out.push(row?);
+        }
+        Ok(out)
+    }
+
+    pub fn get_meeting_sync_state(
+        &self,
+        meeting_id: &str,
+        target_id: &str,
+    ) -> AppResult<Option<MeetingSyncState>> {
+        let conn = self.conn.lock().unwrap();
+        conn.query_row(
+            "SELECT s.meeting_id, s.target_id, t.name, t.kind, s.status, s.remote_id, s.remote_url,
+                    s.content_hash, s.last_synced_at, s.last_error, s.retry_count, s.next_retry_at, s.updated_at
+             FROM meeting_sync_states s
+             INNER JOIN sync_targets t ON t.id = s.target_id
+             WHERE s.meeting_id = ?1 AND s.target_id = ?2",
+            params![meeting_id, target_id],
+            Self::map_meeting_sync_state,
+        )
+        .optional()
+        .map_err(Into::into)
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub fn upsert_meeting_sync_state(
+        &self,
+        meeting_id: &str,
+        target_id: &str,
+        status: &str,
+        remote_id: Option<&str>,
+        remote_url: Option<&str>,
+        content_hash: Option<&str>,
+        last_synced_at: Option<&str>,
+        last_error: Option<&str>,
+        retry_count: i64,
+        next_retry_at: Option<&str>,
+    ) -> AppResult<MeetingSyncState> {
+        let now = Utc::now().to_rfc3339();
+        {
+            let conn = self.conn.lock().unwrap();
+            conn.execute(
+                "INSERT INTO meeting_sync_states (
+                    meeting_id, target_id, status, remote_id, remote_url, content_hash,
+                    last_synced_at, last_error, retry_count, next_retry_at, updated_at
+                 )
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11)
+                 ON CONFLICT(meeting_id, target_id) DO UPDATE SET
+                    status = excluded.status,
+                    remote_id = COALESCE(excluded.remote_id, meeting_sync_states.remote_id),
+                    remote_url = COALESCE(excluded.remote_url, meeting_sync_states.remote_url),
+                    content_hash = excluded.content_hash,
+                    last_synced_at = COALESCE(excluded.last_synced_at, meeting_sync_states.last_synced_at),
+                    last_error = excluded.last_error,
+                    retry_count = excluded.retry_count,
+                    next_retry_at = excluded.next_retry_at,
+                    updated_at = excluded.updated_at",
+                params![
+                    meeting_id,
+                    target_id,
+                    status,
+                    remote_id,
+                    remote_url,
+                    content_hash,
+                    last_synced_at,
+                    last_error,
+                    retry_count,
+                    next_retry_at,
+                    now
+                ],
+            )?;
+        }
+        self.get_meeting_sync_state(meeting_id, target_id)?
+            .ok_or_else(|| {
+                AppError::NotFound(format!(
+                    "Sync state missing for meeting '{meeting_id}' and target '{target_id}'"
+                ))
+            })
+    }
+
+    pub fn list_due_retry_sync_states(&self, now_rfc3339: &str) -> AppResult<Vec<(String, String)>> {
+        let conn = self.conn.lock().unwrap();
+        let mut stmt = conn.prepare(
+            "SELECT s.meeting_id, s.target_id
+             FROM meeting_sync_states s
+             INNER JOIN sync_targets t ON t.id = s.target_id
+             WHERE t.enabled = 1
+               AND s.status IN ('pending', 'error')
+               AND s.retry_count < 5
+               AND (s.next_retry_at IS NULL OR s.next_retry_at <= ?1)
+             ORDER BY s.updated_at ASC",
+        )?;
+        let rows = stmt.query_map(params![now_rfc3339], |r| Ok((r.get(0)?, r.get(1)?)))?;
+        let mut out = Vec::new();
+        for row in rows {
+            out.push(row?);
+        }
+        Ok(out)
+    }
+
+    pub fn reset_interrupted_syncing_states(&self) -> AppResult<()> {
+        let conn = self.conn.lock().unwrap();
+        conn.execute(
+            "UPDATE meeting_sync_states
+             SET status = 'pending', next_retry_at = NULL
+             WHERE status = 'syncing'",
+            [],
+        )?;
+        Ok(())
+    }
 }
 
 #[cfg(test)]
@@ -2154,5 +2501,133 @@ mod tests {
             )
             .unwrap();
         assert_eq!(u5.title, "Meeting Jan 04, 06:07");
+    }
+
+    #[test]
+    fn sync_targets_and_states_crud_cascade_and_retry_queries() {
+        let db = Database::open_in_memory().unwrap();
+        let m = db
+            .create_meeting(Some("Weekly Sync".into()), "live", false, None, None, None)
+            .unwrap();
+
+        let target = db
+            .upsert_sync_target(SyncTargetInput {
+                id: None,
+                kind: "notion".into(),
+                name: "Engineering Notes".into(),
+                enabled: true,
+                auto_sync: true,
+                filter_tags: vec![" #Eng ".into(), "eng".into(), "Roadmap".into()],
+                config: serde_json::json!({ "targetId": "1234", "targetType": "database" }),
+                secret: None,
+                clear_secret: None,
+            })
+            .unwrap();
+
+        assert_eq!(target.kind, "notion");
+        assert_eq!(target.filter_tags, vec!["eng", "roadmap"]);
+        assert!(db.list_sync_targets().unwrap().len() == 1);
+
+        // Update existing target
+        let updated_target = db
+            .upsert_sync_target(SyncTargetInput {
+                id: Some(target.id.clone()),
+                kind: "notion".into(),
+                name: "Product & Eng".into(),
+                enabled: true,
+                auto_sync: false,
+                filter_tags: vec![],
+                config: serde_json::json!({ "targetId": "1234", "targetType": "database" }),
+                secret: None,
+                clear_secret: None,
+            })
+            .unwrap();
+        assert_eq!(updated_target.name, "Product & Eng");
+        assert!(!updated_target.auto_sync);
+        assert!(updated_target.filter_tags.is_empty());
+
+        // Sync state upsert & retry selection
+        let past = (Utc::now() - Duration::minutes(2)).to_rfc3339();
+        let future = (Utc::now() + Duration::minutes(10)).to_rfc3339();
+        let now = Utc::now().to_rfc3339();
+
+        db.upsert_meeting_sync_state(
+            &m.id,
+            &target.id,
+            "syncing",
+            None,
+            None,
+            Some("hash1"),
+            None,
+            None,
+            0,
+            None,
+        )
+        .unwrap();
+        db.reset_interrupted_syncing_states().unwrap();
+        let after_reset = db
+            .get_meeting_sync_state(&m.id, &target.id)
+            .unwrap()
+            .unwrap();
+        assert_eq!(after_reset.status, "pending");
+
+        // Error with past retry time is due
+        db.upsert_meeting_sync_state(
+            &m.id,
+            &target.id,
+            "error",
+            Some("page-1"),
+            Some("https://notion.so/page-1"),
+            Some("hash1"),
+            None,
+            Some("timeout"),
+            1,
+            Some(&past),
+        )
+        .unwrap();
+        assert_eq!(db.list_due_retry_sync_states(&now).unwrap().len(), 1);
+
+        // Error with future retry time is not due yet
+        db.upsert_meeting_sync_state(
+            &m.id,
+            &target.id,
+            "error",
+            None,
+            None,
+            Some("hash1"),
+            None,
+            Some("timeout"),
+            2,
+            Some(&future),
+        )
+        .unwrap();
+        assert_eq!(db.list_due_retry_sync_states(&now).unwrap().len(), 0);
+        // Preserves prior remote_id/remote_url via COALESCE
+        let preserved = db
+            .get_meeting_sync_state(&m.id, &target.id)
+            .unwrap()
+            .unwrap();
+        assert_eq!(preserved.remote_id.as_deref(), Some("page-1"));
+        assert_eq!(preserved.remote_url.as_deref(), Some("https://notion.so/page-1"));
+
+        // Maxed retries (>=5) excluded
+        db.upsert_meeting_sync_state(
+            &m.id,
+            &target.id,
+            "error",
+            None,
+            None,
+            Some("hash1"),
+            None,
+            Some("timeout"),
+            5,
+            Some(&past),
+        )
+        .unwrap();
+        assert_eq!(db.list_due_retry_sync_states(&now).unwrap().len(), 0);
+
+        // Cascade delete on target removal
+        db.delete_sync_target(&target.id).unwrap();
+        assert!(db.list_meeting_sync_states(&m.id).unwrap().is_empty());
     }
 }

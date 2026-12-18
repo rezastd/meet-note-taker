@@ -10,6 +10,8 @@ import type {
   MeetingDetail,
   MeetingDetectedPayload,
   MeetingSummary,
+  MeetingSyncState,
+  MeetingSyncUpdatedPayload,
   MeetingUpdatedPayload,
   ToastItem,
   TranscriptSegment,
@@ -240,6 +242,7 @@ interface UseTauriEventsParams {
   setEnhanceStreamText: React.Dispatch<React.SetStateAction<string>>;
   setQaStreamingText: React.Dispatch<React.SetStateAction<string>>;
   setDetectedApp: React.Dispatch<React.SetStateAction<string | null>>;
+  setActiveSyncStates: React.Dispatch<React.SetStateAction<MeetingSyncState[]>>;
   refreshMeetings: () => Promise<MeetingSummary[]>;
   handleStartRecording: (reuseActiveIfDraft?: boolean) => Promise<void>;
   handleStopRecording: () => Promise<void>;
@@ -268,6 +271,7 @@ export function useTauriEvents(params: UseTauriEventsParams) {
     setEnhanceStreamText,
     setQaStreamingText,
     setDetectedApp,
+    setActiveSyncStates,
     refreshMeetings,
     handleStartRecording,
     handleStopRecording,
@@ -406,6 +410,22 @@ export function useTauriEvents(params: UseTauriEventsParams) {
           setActiveMeeting,
           callbacksRef.current.pushToast
         );
+      })
+    );
+
+    track(
+      listenEvent<MeetingSyncUpdatedPayload>("meeting-sync-updated", (p) => {
+        if (p.meetingId !== activeMeetingIdRef.current || !p.state) return;
+        const nextState = p.state;
+        setActiveSyncStates((prev) => {
+          const idx = prev.findIndex((s) => s.targetId === nextState.targetId);
+          if (idx >= 0) {
+            const copy = [...prev];
+            copy[idx] = nextState;
+            return copy;
+          }
+          return [...prev, nextState];
+        });
       })
     );
 

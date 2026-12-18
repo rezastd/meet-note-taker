@@ -235,3 +235,80 @@ export interface QaErrorState {
   question: string;
   message: string;
 }
+
+export type SyncTargetKind = "notion" | "webhook";
+
+export interface NotionTargetConfig {
+  targetId: string;
+  targetType?: "database" | "page";
+  targetTitle?: string;
+}
+
+export interface WebhookTargetConfig {
+  url: string;
+  format: "json" | "slack" | "discord";
+  authType: "none" | "bearer" | "header";
+  authHeaderName?: string;
+}
+
+export interface SyncTarget {
+  id: string;
+  kind: SyncTargetKind;
+  name: string;
+  enabled: boolean;
+  autoSync: boolean;
+  filterTags: string[];
+  config: NotionTargetConfig | WebhookTargetConfig | Record<string, unknown>;
+  hasSecret: boolean;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface SyncTargetInput {
+  id?: string;
+  kind: SyncTargetKind;
+  name: string;
+  enabled: boolean;
+  autoSync: boolean;
+  filterTags: string[];
+  config: Record<string, unknown>;
+  secret?: string;
+  clearSecret?: boolean;
+}
+
+export interface MeetingSyncState {
+  meetingId: string;
+  targetId: string;
+  targetName: string;
+  targetKind: SyncTargetKind | string;
+  status: "synced" | "pending" | "syncing" | "error" | "skipped_local" | string;
+  remoteId: string | null;
+  remoteUrl: string | null;
+  contentHash: string | null;
+  lastSyncedAt: string | null;
+  lastError: string | null;
+  retryCount: number;
+  nextRetryAt: string | null;
+  updatedAt: string;
+}
+
+export interface NotionSearchTarget {
+  id: string;
+  targetType: "database" | "page" | string;
+  title: string;
+  url: string;
+}
+
+export interface SyncTestResult {
+  ok: boolean;
+  message: string;
+  targetType: string | null;
+  targetTitle: string | null;
+  remoteUrl: string | null;
+}
+
+export interface MeetingSyncUpdatedPayload {
+  meetingId: string;
+  targetId: string;
+  state: MeetingSyncState | null;
+}

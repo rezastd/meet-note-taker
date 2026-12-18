@@ -8,26 +8,34 @@ import { SttSection } from "./settings/SttSection";
 import { LlmSection } from "./settings/LlmSection";
 import { AudioTab } from "./settings/AudioTab";
 import { TemplatesTab } from "./settings/TemplatesTab";
+import { SyncTab } from "./settings/SyncTab";
 import { PrivacyTab } from "./settings/PrivacyTab";
+import type { SyncTarget } from "../types";
 
 interface SettingsModalProps {
   isOpen: boolean;
+  initialTab?: SettingsTabId;
   onClose: () => void;
   settings: AppSettings;
   templates: Template[];
   activeRecordingLocalOnly?: boolean;
+  syncTargets: SyncTarget[];
   onSettingsUpdated: (s: AppSettings) => void;
   onTemplatesUpdated: (t: Template[]) => void;
+  onSyncTargetsUpdated: (targets: SyncTarget[]) => void;
 }
 
 export const SettingsModal: React.FC<SettingsModalProps> = ({
   isOpen,
+  initialTab = "providers",
   onClose,
   settings,
   templates,
   activeRecordingLocalOnly = false,
+  syncTargets,
   onSettingsUpdated,
   onTemplatesUpdated,
+  onSyncTargetsUpdated,
 }) => {
   const [tab, setTab] = useState<SettingsTabId>("providers");
   const [form, setForm] = useState<AppSettings>(settings);
@@ -42,6 +50,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
 
   useEffect(() => {
     if (!isOpen) return;
+    setTab(initialTab);
     setForm(settings);
     setSttApiKey("");
     setLlmApiKey("");
@@ -50,7 +59,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
     setSaveError(null);
     api.getAudioDevices().then(setDevices).catch(() => {});
     api.listModels().then(setLocalModels).catch(() => {});
-  }, [isOpen, settings]);
+  }, [isOpen, initialTab, settings]);
 
   if (!isOpen) return null;
 
@@ -223,11 +232,20 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
             />
           )}
 
+          {tab === "sync" && (
+            <SyncTab
+              form={form}
+              onChangeForm={setForm}
+              onPickVaultFolder={() => void handlePickVaultFolder()}
+              syncTargets={syncTargets}
+              onSyncTargetsUpdated={onSyncTargetsUpdated}
+            />
+          )}
+
           {tab === "privacy" && (
             <PrivacyTab
               form={form}
               onChangeForm={setForm}
-              onPickVaultFolder={() => void handlePickVaultFolder()}
             />
           )}
         </div>

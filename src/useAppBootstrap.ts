@@ -3,6 +3,7 @@ import type {
   AppSettings,
   MeetingDetail,
   MeetingSummary,
+  SyncTarget,
   Template,
   ToastItem,
 } from "./types";
@@ -28,6 +29,7 @@ interface UseAppBootstrapParams {
   searchQuery: string;
   setSettings: React.Dispatch<React.SetStateAction<AppSettings | null>>;
   setTemplates: React.Dispatch<React.SetStateAction<Template[]>>;
+  setSyncTargets: React.Dispatch<React.SetStateAction<SyncTarget[]>>;
   setMeetings: React.Dispatch<React.SetStateAction<MeetingSummary[]>>;
   setAllTags: React.Dispatch<React.SetStateAction<string[]>>;
   setActiveMeeting: React.Dispatch<React.SetStateAction<MeetingDetail | null>>;
@@ -42,6 +44,7 @@ export function useAppBootstrap({
   searchQuery,
   setSettings,
   setTemplates,
+  setSyncTargets,
   setMeetings,
   setAllTags,
   setActiveMeeting,
@@ -62,9 +65,10 @@ export function useAppBootstrap({
   useEffect(() => {
     (async () => {
       try {
-        const [s, tpls, list, tags, recStatus, recovered] = await Promise.all([
+        const [s, tpls, targets, list, tags, recStatus, recovered] = await Promise.all([
           api.getSettings(),
           api.listTemplates(),
+          api.listSyncTargets(),
           api.listMeetings(),
           api.listAllTags(),
           api.getRecordingStatus(),
@@ -72,6 +76,7 @@ export function useAppBootstrap({
         ]);
         setSettings(s);
         setTemplates(tpls);
+        setSyncTargets(targets);
         setMeetings(list);
         setAllTags(tags);
         setIsRecording(recStatus.isRecording);

@@ -22,6 +22,7 @@ use crate::stt::local_whisper::{
 };
 use crate::stt::openai_compat::transcribe_wav_openai_compat_with_prompt;
 use crate::stt::whisper_server::WhisperServerHandle;
+use crate::sync::SyncManager;
 use crate::ConfigRevisions;
 use hound::{SampleFormat, WavSpec, WavWriter};
 use serde::Serialize;
@@ -640,6 +641,7 @@ pub async fn run_post_meeting_transcription(
     app_data_dir: &Path,
     meeting_id: &str,
     active_streams: Option<StreamRegistry>,
+    sync_manager: Option<Arc<SyncManager>>,
     allow_post_automation: bool,
 ) -> AppResult<()> {
     run_post_meeting_transcription_slice(
@@ -648,6 +650,7 @@ pub async fn run_post_meeting_transcription(
         app_data_dir,
         meeting_id,
         active_streams,
+        sync_manager,
         allow_post_automation,
         None,
     )
@@ -664,6 +667,7 @@ pub async fn run_post_meeting_transcription_slice(
     app_data_dir: &Path,
     meeting_id: &str,
     active_streams: Option<StreamRegistry>,
+    sync_manager: Option<Arc<SyncManager>>,
     allow_post_automation: bool,
     resume_slice: Option<(PathBuf, i64)>,
 ) -> AppResult<()> {
@@ -969,9 +973,10 @@ pub async fn run_post_meeting_transcription_slice(
         let app_c = app.clone();
         let db_c = db.clone();
         let streams_c = active_streams;
+        let sync_c = sync_manager;
         let mid_c = meeting_id.to_string();
         tauri::async_runtime::spawn(async move {
-            run_post_meeting_automation(app_c, db_c, streams_c, mid_c).await;
+            run_post_meeting_automation(app_c, db_c, streams_c, sync_c, mid_c).await;
         });
     }
 
@@ -982,9 +987,23 @@ async fn run_post_meeting_automation(
     app: AppHandle,
     db: Arc<Database>,
     active_streams: Option<StreamRegistry>,
+    sync_manager: Option<Arc<SyncManager>>,
     meeting_id: String,
 ) {
-    let Ok(meeting) = db.get_meeting(&meeting_id) else {
+    run_post_meeting_llm(&app, &db, active_streams, &meeting_id).await;
+
+    if let Some(sm) = sync_manager {
+        sm.schedule_auto_sync(app, db, meeting_id, 0);
+    }
+}
+
+async fn run_post_meeting_llm(
+    app: &AppHandle,
+    db: &Arc<Database>,
+    active_streams: Option<StreamRegistry>,
+    meeting_id: &str,
+) {
+    let Ok(meeting) = db.get_meeting(meeting_id) else {
         return;
     };
     let Ok(settings) = db.get_settings() else {
@@ -1011,7 +1030,7 @@ async fn run_post_meeting_automation(
             let _ = app.emit(
                 "auto-enhance-status",
                 AutoEnhanceStatusPayload {
-                    meeting_id: meeting_id.clone(),
+                    meeting_id: meeting_id.to_string(),
                     stream_id: stream_id.clone(),
                     status: "started".into(),
                     message: None,
@@ -1020,9 +1039,9 @@ async fn run_post_meeting_automation(
 
             let messages = build_enhance_messages(&meeting, &template);
             let res = stream_chat_completion_cancelable(
-                &app,
+                app,
                 &stream_id,
-                &meeting_id,
+                meeting_id,
                 &settings.llm_base_url,
                 &settings.llm_model,
                 messages,
@@ -1038,7 +1057,7 @@ async fn run_post_meeting_automation(
             match res {
                 Ok(generated) if !generated.trim().is_empty() => {
                     if let Ok(updated) = db.update_meeting_fields(
-                        &meeting_id,
+                        meeting_id,
                         None,
                         None,
                         Some(generated),
@@ -1058,7 +1077,7 @@ async fn run_post_meeting_automation(
                         let _ = app.emit(
                             "auto-enhance-status",
                             AutoEnhanceStatusPayload {
-                                meeting_id: meeting_id.clone(),
+                                meeting_id: meeting_id.to_string(),
                                 stream_id: stream_id.clone(),
                                 status: "completed".into(),
                                 message: None,
@@ -1067,7 +1086,7 @@ async fn run_post_meeting_automation(
                         let _ = app.emit(
                             "meeting-updated",
                             MeetingUpdatedPayload {
-                                meeting_id: meeting_id.clone(),
+                                meeting_id: meeting_id.to_string(),
                                 reason: "auto-enhance".into(),
                                 title: None,
                             },
@@ -1078,7 +1097,7 @@ async fn run_post_meeting_automation(
                     let _ = app.emit(
                         "auto-enhance-status",
                         AutoEnhanceStatusPayload {
-                            meeting_id: meeting_id.clone(),
+                            meeting_id: meeting_id.to_string(),
                             stream_id,
                             status: "completed".into(),
                             message: None,
@@ -1089,7 +1108,7 @@ async fn run_post_meeting_automation(
                     let _ = app.emit(
                         "auto-enhance-status",
                         AutoEnhanceStatusPayload {
-                            meeting_id: meeting_id.clone(),
+                            meeting_id: meeting_id.to_string(),
                             stream_id,
                             status: "cancelled".into(),
                             message: None,
@@ -1100,7 +1119,7 @@ async fn run_post_meeting_automation(
                     let _ = app.emit(
                         "auto-enhance-status",
                         AutoEnhanceStatusPayload {
-                            meeting_id: meeting_id.clone(),
+                            meeting_id: meeting_id.to_string(),
                             stream_id,
                             status: "error".into(),
                             message: Some(e.to_string()),
@@ -1113,7 +1132,7 @@ async fn run_post_meeting_automation(
 
     // 2. Auto-generate title if still using a default placeholder title
     if settings.auto_title_enabled {
-        let Ok(latest) = db.get_meeting(&meeting_id) else {
+        let Ok(latest) = db.get_meeting(meeting_id) else {
             return;
         };
         if !is_default_meeting_title(&latest.title) {
@@ -1129,7 +1148,7 @@ async fn run_post_meeting_automation(
         .await
         {
             if let Some(clean_title) = sanitize_generated_title(&raw_title) {
-                let Ok(rechecked) = db.get_meeting(&meeting_id) else {
+                let Ok(rechecked) = db.get_meeting(meeting_id) else {
                     return;
                 };
                 if !is_default_meeting_title(&rechecked.title) {
@@ -1137,7 +1156,7 @@ async fn run_post_meeting_automation(
                 }
                 let old_title = rechecked.title.clone();
                 if let Ok(updated) = db.update_meeting_fields(
-                    &meeting_id,
+                    meeting_id,
                     Some(clean_title.clone()),
                     None,
                     None,
@@ -1157,7 +1176,7 @@ async fn run_post_meeting_automation(
                     let _ = app.emit(
                         "meeting-updated",
                         MeetingUpdatedPayload {
-                            meeting_id: meeting_id.clone(),
+                            meeting_id: meeting_id.to_string(),
                             reason: "auto-title".into(),
                             title: Some(clean_title),
                         },

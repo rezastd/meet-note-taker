@@ -1,5 +1,5 @@
 import React from "react";
-import { FolderOpen, Lock } from "lucide-react";
+import { Lock } from "lucide-react";
 import type { AppSettings } from "../../types";
 import { AUDIO_LANGUAGES, SUMMARY_LANGUAGES } from "../../lib";
 import { INPUT_STYLE } from "./constants";
@@ -7,13 +7,11 @@ import { INPUT_STYLE } from "./constants";
 interface PrivacyTabProps {
   form: AppSettings;
   onChangeForm: React.Dispatch<React.SetStateAction<AppSettings>>;
-  onPickVaultFolder: () => void;
 }
 
 export const PrivacyTab: React.FC<PrivacyTabProps> = ({
   form,
   onChangeForm,
-  onPickVaultFolder,
 }) => {
   return (
     <section className="space-y-5">
@@ -43,33 +41,6 @@ export const PrivacyTab: React.FC<PrivacyTabProps> = ({
           </p>
         </div>
       </label>
-
-      <div className="space-y-1.5 text-[13px]">
-        <span style={{ color: "var(--ink-secondary)" }}>
-          Obsidian Vault Auto-Sync Folder (Optional)
-        </span>
-        <div className="flex gap-2">
-          <input
-            type="text"
-            value={form.obsidianVaultPath}
-            onChange={(e) =>
-              onChangeForm((f) => ({ ...f, obsidianVaultPath: e.target.value }))
-            }
-            placeholder="C:\Users\You\Obsidian\Meetings"
-            className="flex-1 min-w-0 px-3 py-2 rounded-lg border outline-none"
-            style={INPUT_STYLE}
-          />
-          <button
-            type="button"
-            onClick={onPickVaultFolder}
-            className="inline-flex items-center gap-1.5 px-3 py-2 rounded-lg border shrink-0 whitespace-nowrap cursor-pointer"
-            style={INPUT_STYLE}
-          >
-            <FolderOpen className="w-4 h-4" />
-            Browse
-          </button>
-        </div>
-      </div>
 
       <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
         <label className="block space-y-1 text-[13px]">

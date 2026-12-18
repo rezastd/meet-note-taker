@@ -4,10 +4,13 @@ import type {
   AppSettings,
   MeetingDetail,
   MeetingSummary,
+  MeetingSyncState,
   QaErrorState,
+  SyncTarget,
   Template,
   ToastItem,
 } from "./types";
+import type { SettingsTabId } from "./components/settings/constants";
 import {
   ConfirmDialog,
   EmptyWorkspace,
@@ -55,7 +58,9 @@ function AppOverlays({
   pendingDeleteMeeting,
   settings,
   templates,
+  syncTargets,
   showSettings,
+  settingsInitialTab,
   showModels,
   activeRecordingLocalOnly,
   onStartRecordingFromBanner,
@@ -66,6 +71,7 @@ function AppOverlays({
   onCloseSettings,
   onSettingsUpdated,
   onTemplatesUpdated,
+  onSyncTargetsUpdated,
   onCompleteOnboarding,
   onOpenSettings,
   onCloseModels,
@@ -75,7 +81,9 @@ function AppOverlays({
   pendingDeleteMeeting: MeetingSummary | null;
   settings: AppSettings | null;
   templates: Template[];
+  syncTargets: SyncTarget[];
   showSettings: boolean;
+  settingsInitialTab: SettingsTabId;
   showModels: boolean;
   activeRecordingLocalOnly: boolean;
   onStartRecordingFromBanner: () => void;
@@ -86,6 +94,7 @@ function AppOverlays({
   onCloseSettings: () => void;
   onSettingsUpdated: (s: AppSettings) => void;
   onTemplatesUpdated: (t: Template[]) => void;
+  onSyncTargetsUpdated: (targets: SyncTarget[]) => void;
   onCompleteOnboarding: () => Promise<void>;
   onOpenSettings: () => void;
   onCloseModels: () => void;
@@ -120,12 +129,15 @@ function AppOverlays({
         <>
           <SettingsModal
             isOpen={showSettings}
+            initialTab={settingsInitialTab}
             onClose={onCloseSettings}
             settings={settings}
             templates={templates}
             activeRecordingLocalOnly={activeRecordingLocalOnly}
+            syncTargets={syncTargets}
             onSettingsUpdated={onSettingsUpdated}
             onTemplatesUpdated={onTemplatesUpdated}
+            onSyncTargetsUpdated={onSyncTargetsUpdated}
           />
           <OnboardingWizard
             isOpen={!settings.onboardingCompleted}
@@ -143,6 +155,9 @@ function AppOverlays({
 export function App() {
   const [settings, setSettings] = useState<AppSettings | null>(null);
   const [templates, setTemplates] = useState<Template[]>([]);
+  const [syncTargets, setSyncTargets] = useState<SyncTarget[]>([]);
+  const [activeSyncStates, setActiveSyncStates] = useState<MeetingSyncState[]>([]);
+  const [isManualSyncing, setIsManualSyncing] = useState(false);
   const [meetings, setMeetings] = useState<MeetingSummary[]>([]);
   const [allTags, setAllTags] = useState<string[]>([]);
   const [selectedTag, setSelectedTag] = useState<string | null>(null);
@@ -161,6 +176,7 @@ export function App() {
   const [isAudioPlaying, setIsAudioPlaying] = useState(false);
 
   const [showSettings, setShowSettings] = useState(false);
+  const [settingsInitialTab, setSettingsInitialTab] = useState<SettingsTabId>("providers");
   const [showModels, setShowModels] = useState(false);
   const [pendingDeleteMeeting, setPendingDeleteMeeting] = useState<MeetingSummary | null>(null);
 
@@ -172,7 +188,55 @@ export function App() {
     activeMeetingIdRef.current = activeId;
   }, [activeId]);
 
+  useEffect(() => {
+    if (!activeId) {
+      setActiveSyncStates([]);
+      return;
+    }
+    let cancelled = false;
+    api
+      .listMeetingSyncStates(activeId)
+      .then((states) => {
+        if (!cancelled) setActiveSyncStates(states);
+      })
+      .catch(() => {
+        if (!cancelled) setActiveSyncStates([]);
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [activeId, syncTargets]);
+
   const { toasts, pushToast, dismissToast } = useToasts();
+
+  const openSettingsTab = useCallback((tab: SettingsTabId = "providers") => {
+    setSettingsInitialTab(tab);
+    setShowSettings(true);
+  }, []);
+
+  const handleSyncMeeting = useCallback(
+    async (targetId?: string) => {
+      if (!activeId) return;
+      setIsManualSyncing(true);
+      try {
+        const states = await api.syncMeetingNow(activeId, targetId);
+        setActiveSyncStates(states);
+        const failed = states.filter(
+          (s) => (!targetId || s.targetId === targetId) && s.status === "error"
+        );
+        if (failed.length > 0) {
+          pushToast("error", failed[0].lastError || `Sync failed for ${failed[0].targetName}.`);
+        } else {
+          pushToast("success", "Synced meeting notes.");
+        }
+      } catch (e) {
+        pushToast("error", String(e));
+      } finally {
+        setIsManualSyncing(false);
+      }
+    },
+    [activeId, pushToast]
+  );
 
   const refreshMeetings = useCallback(
     async (q = searchQuery) => {
@@ -243,6 +307,7 @@ export function App() {
     searchQuery,
     setSettings,
     setTemplates,
+    setSyncTargets,
     setMeetings,
     setAllTags,
     setActiveMeeting,
@@ -272,6 +337,7 @@ export function App() {
     setEnhanceStreamText: llm.setEnhanceStreamText,
     setQaStreamingText: llm.setQaStreamingText,
     setDetectedApp: recording.setDetectedApp,
+    setActiveSyncStates,
     refreshMeetings,
     handleStartRecording: recording.handleStartRecording,
     handleStopRecording: recording.handleStopRecording,
@@ -334,7 +400,7 @@ export function App() {
         onImportAudio={meetingActions.handleImportAudio}
         onRequestDeleteMeeting={setPendingDeleteMeeting}
         onOpenModels={() => setShowModels(true)}
-        onOpenSettings={() => setShowSettings(true)}
+        onOpenSettings={() => openSettingsTab("providers")}
         strictLocalOnly={prefs.strictLocalOnly}
       />
 
@@ -362,6 +428,11 @@ export function App() {
             onCopyMarkdown={exports.handleCopyMarkdown}
             onExportMarkdown={exports.handleExportMarkdown}
             onExportAudio={exports.handleExportAudio}
+            syncTargets={syncTargets}
+            syncStates={activeSyncStates}
+            isSyncing={isManualSyncing}
+            onSyncNow={handleSyncMeeting}
+            onOpenSyncSettings={() => openSettingsTab("sync")}
             onJumpToTimestamp={handleJumpToTimestamp}
             audioRef={audioRef}
             onPlaybackUpdate={handlePlaybackUpdate}
@@ -426,7 +497,9 @@ export function App() {
         pendingDeleteMeeting={pendingDeleteMeeting}
         settings={settings}
         templates={templates}
+        syncTargets={syncTargets}
         showSettings={showSettings}
+        settingsInitialTab={settingsInitialTab}
         showModels={showModels}
         activeRecordingLocalOnly={activeRecordingLocalOnly}
         onStartRecordingFromBanner={() => void recording.handleStartRecording(true)}
@@ -437,8 +510,9 @@ export function App() {
         onCloseSettings={() => setShowSettings(false)}
         onSettingsUpdated={setSettings}
         onTemplatesUpdated={setTemplates}
+        onSyncTargetsUpdated={setSyncTargets}
         onCompleteOnboarding={meetingActions.completeOnboarding}
-        onOpenSettings={() => setShowSettings(true)}
+        onOpenSettings={() => openSettingsTab("providers")}
         onCloseModels={() => setShowModels(false)}
       />
     </div>

@@ -39,6 +39,9 @@ pub enum AppError {
     #[error("Invalid state: {0}")]
     InvalidState(String),
 
+    #[error("Sync error: {0}")]
+    Sync(String),
+
     #[error("Generation cancelled")]
     Cancelled,
 }

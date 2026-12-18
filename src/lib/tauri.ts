@@ -6,10 +6,15 @@ import type {
   HardwareInfo,
   MeetingDetail,
   MeetingSummary,
+  MeetingSyncState,
   ModelStatus,
+  NotionSearchTarget,
   QaMessage,
   RecordingStatus,
   Speaker,
+  SyncTarget,
+  SyncTargetInput,
+  SyncTestResult,
   Template,
   TranscriptSegment,
 } from "../types";
@@ -348,4 +353,73 @@ export const api = {
 
   deleteModel: (artifactId: string): Promise<void> =>
     invoke("delete_model", { artifactId }),
+
+  listSyncTargets: (): Promise<SyncTarget[]> =>
+    isTauriEnv() ? invoke("list_sync_targets") : Promise.resolve([]),
+
+  upsertSyncTarget: (input: SyncTargetInput): Promise<SyncTarget> =>
+    isTauriEnv()
+      ? invoke("upsert_sync_target", { input })
+      : Promise.resolve({
+          id: input.id || `sync-${Date.now()}`,
+          kind: input.kind,
+          name: input.name,
+          enabled: input.enabled,
+          autoSync: input.autoSync,
+          filterTags: input.filterTags,
+          config: input.config,
+          hasSecret: Boolean(input.secret),
+          createdAt: new Date().toISOString(),
+          updatedAt: new Date().toISOString(),
+        }),
+
+  deleteSyncTarget: (id: string): Promise<void> =>
+    isTauriEnv() ? invoke("delete_sync_target", { id }) : Promise.resolve(),
+
+  testSyncTarget: (params: {
+    kind: string;
+    targetId?: string;
+    config: Record<string, unknown>;
+    secretOverride?: string;
+  }): Promise<SyncTestResult> =>
+    isTauriEnv()
+      ? invoke("test_sync_target", {
+          kind: params.kind,
+          targetId: params.targetId ?? null,
+          config: params.config,
+          secretOverride: params.secretOverride ?? null,
+        })
+      : Promise.resolve({
+          ok: true,
+          message: "Preview mode test OK.",
+          targetType: params.kind,
+          targetTitle: "Preview Target",
+          remoteUrl: null,
+        }),
+
+  searchNotionTargets: (params: {
+    targetId?: string;
+    tokenOverride?: string;
+    query?: string;
+  }): Promise<NotionSearchTarget[]> =>
+    isTauriEnv()
+      ? invoke("search_notion_targets", {
+          targetId: params.targetId ?? null,
+          tokenOverride: params.tokenOverride ?? null,
+          query: params.query ?? null,
+        })
+      : Promise.resolve([]),
+
+  listMeetingSyncStates: (meetingId: string): Promise<MeetingSyncState[]> =>
+    isTauriEnv() ? invoke("list_meeting_sync_states", { meetingId }) : Promise.resolve([]),
+
+  syncMeetingNow: (meetingId: string, targetId?: string): Promise<MeetingSyncState[]> =>
+    isTauriEnv()
+      ? invoke("sync_meeting_now", { meetingId, targetId: targetId ?? null })
+      : Promise.resolve([]),
+
+  openExternalUrl: (url: string): Promise<void> =>
+    isTauriEnv()
+      ? invoke("open_external_url", { url })
+      : Promise.resolve(void window.open(url, "_blank", "noopener,noreferrer")),
 };

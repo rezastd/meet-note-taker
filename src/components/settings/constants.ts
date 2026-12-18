@@ -1,12 +1,13 @@
 import type { AppSettings } from "../../types";
 
-export type SettingsTabId = "providers" | "audio" | "templates" | "privacy";
+export type SettingsTabId = "providers" | "audio" | "templates" | "sync" | "privacy";
 
 export const SETTINGS_TABS: ReadonlyArray<{ id: SettingsTabId; label: string }> = [
   { id: "providers", label: "AI Providers" },
   { id: "audio", label: "Audio & Detection" },
   { id: "templates", label: "Templates" },
-  { id: "privacy", label: "Privacy & Export" },
+  { id: "sync", label: "Sync & Integrations" },
+  { id: "privacy", label: "Privacy & General" },
 ];
 
 export const LLM_PRESETS: ReadonlyArray<{
