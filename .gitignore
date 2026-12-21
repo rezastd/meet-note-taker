@@ -8,3 +8,4 @@ src-tauri/binaries/
 Thumbs.db
 
 .secrets/
+docs/archify/

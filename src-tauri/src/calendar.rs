@@ -62,7 +62,7 @@ fn floating_to_utc(naive: &NaiveDateTime) -> Option<DateTime<Utc>> {
 }
 
 #[derive(Debug, Clone)]
-struct ParsedEvent {
+pub(crate) struct ParsedEvent {
     title: String,
     start_at: DateTime<Utc>,
     end_at: DateTime<Utc>,
