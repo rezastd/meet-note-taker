@@ -59,6 +59,35 @@ export interface MeetingDetail {
   speakers: Speaker[];
   segments: TranscriptSegment[];
   qaMessages: QaMessage[];
+  actionItems: ActionItem[];
+}
+
+export interface ActionItem {
+  id: string;
+  meetingId: string;
+  title: string;
+  ownerSpeakerKey: string | null;
+  ownerName: string | null;
+  dueDate: string | null;
+  status: string;
+  evidenceStartMs: number | null;
+  source: string;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface ActionItemInput {
+  meetingId: string;
+  title: string;
+  ownerName: string | null;
+  dueDate: string | null;
+}
+
+export interface ActionItemPatch {
+  title?: string;
+  ownerName?: string | null;
+  dueDate?: string | null;
+  status?: string;
 }
 
 export interface MeetingPatch {

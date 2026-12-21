@@ -391,6 +391,27 @@ export function App() {
     onboardingCompleted: settings?.onboardingCompleted ?? false,
     isBusy: recording.isRecording || transcriptionProgress !== null,
   });
+  const [overdueActionCount, setOverdueActionCount] = useState(0);
+  const refreshOverdueActionCount = useCallback(async () => {
+    try {
+      setOverdueActionCount(await api.countOpenOverdueActionItems());
+    } catch {
+      // The sidebar badge is best-effort.
+    }
+  }, []);
+  useEffect(() => {
+    void refreshOverdueActionCount();
+  }, [refreshOverdueActionCount, activeId, meetings.length]);
+  const handleActionItemsChanged = useCallback(async () => {
+    if (activeId) {
+      try {
+        setActiveMeeting(await api.getMeeting(activeId));
+      } catch {
+        // Drawer state already reflects the change locally.
+      }
+    }
+    await refreshOverdueActionCount();
+  }, [activeId, refreshOverdueActionCount]);
   const canResumeMeeting =
     !recording.isRecording && activeMeeting !== null && activeMeeting.status === "ready";
   const activeRecordingLocalOnly =
@@ -420,6 +441,7 @@ export function App() {
         onOpenModels={() => setShowModels(true)}
         onOpenSettings={() => openSettingsTab("providers")}
         strictLocalOnly={prefs.strictLocalOnly}
+        overdueActionCount={overdueActionCount}
       />
 
       {activeMeeting ? (
@@ -480,6 +502,7 @@ export function App() {
             transcriptionProgress={transcriptionProgress}
             playbackTimeMs={playbackTimeMs}
             isAudioPlaying={isAudioPlaying}
+            onActionItemsChanged={() => void handleActionItemsChanged()}
           />
         </>
       ) : (

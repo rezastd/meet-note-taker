@@ -15,8 +15,9 @@ use crate::audio::meeting_detect::spawn_meeting_detector;
 use crate::audio::server::{start_audio_server, AudioServerInfo};
 use crate::audio::wav_repair::{append_stereo_16k_wav, inspect_wav_frames_16k};
 use crate::db::{
-    AppSettings, Database, MeetingDetail, MeetingSummary, MeetingSyncState, QaMessage, Speaker,
-    SyncTarget, SyncTargetInput, Template, TranscriptSegment,
+    ActionItem, ActionItemInput, ActionItemPatch, AppSettings, Database, MeetingDetail,
+    MeetingSummary, MeetingSyncState, QaMessage, Speaker, SyncTarget, SyncTargetInput, Template,
+    TranscriptSegment,
 };
 use crate::error::{AppError, AppResult};
 use crate::export::{
@@ -857,6 +858,12 @@ async fn enhance_meeting_notes(
         None,
     )?;
 
+    // Best-effort extraction; runs before Obsidian/sync so both surfaces
+    // include the structured checklist. Failures never fail the enhance.
+    let _ = crate::llm::action_items::extract_action_items_for_meeting(&state.db, &meeting_id)
+        .await;
+    let updated = state.db.get_meeting(&meeting_id).unwrap_or(updated);
+
     if !settings.obsidian_vault_path.trim().is_empty() {
         let _ = sync_to_obsidian_with_previous_title(
             &updated,
@@ -1036,6 +1043,44 @@ fn restore_backup(
         passphrase.as_deref(),
         state.is_recording.load(Ordering::SeqCst),
     )
+}
+
+#[tauri::command]
+fn list_action_items(
+    state: State<'_, AppState>,
+    meeting_id: Option<String>,
+    status: Option<String>,
+) -> AppResult<Vec<ActionItem>> {
+    state
+        .db
+        .list_action_items(meeting_id.as_deref(), status.as_deref())
+}
+
+#[tauri::command]
+fn add_action_item(
+    state: State<'_, AppState>,
+    input: ActionItemInput,
+) -> AppResult<ActionItem> {
+    state.db.add_action_item(&input)
+}
+
+#[tauri::command]
+fn update_action_item(
+    state: State<'_, AppState>,
+    id: String,
+    patch: ActionItemPatch,
+) -> AppResult<ActionItem> {
+    state.db.update_action_item(&id, &patch)
+}
+
+#[tauri::command]
+fn delete_action_item(state: State<'_, AppState>, id: String) -> AppResult<bool> {
+    state.db.delete_action_item(&id)
+}
+
+#[tauri::command]
+fn count_open_overdue_action_items(state: State<'_, AppState>) -> AppResult<i64> {
+    state.db.count_open_overdue_action_items()
 }
 
 #[tauri::command]
@@ -1423,6 +1468,11 @@ pub fn run() {
             create_backup,
             inspect_backup,
             restore_backup,
+            list_action_items,
+            add_action_item,
+            update_action_item,
+            delete_action_item,
+            count_open_overdue_action_items,
             get_hardware_info,
             list_models,
             download_model,

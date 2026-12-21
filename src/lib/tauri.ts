@@ -1,6 +1,9 @@
 import { convertFileSrc, invoke } from "@tauri-apps/api/core";
 import { listen, type UnlistenFn } from "@tauri-apps/api/event";
 import type {
+  ActionItem,
+  ActionItemInput,
+  ActionItemPatch,
   AppSettings,
   AudioDeviceInfo,
   BackupManifest,
@@ -140,7 +143,70 @@ const mockMeeting: MeetingDetail = {
     },
   ],
   qaMessages: [],
+  actionItems: [],
 };
+
+function isoDateDaysFromNow(days: number): string {
+  const d = new Date();
+  d.setDate(d.getDate() + days);
+  const pad = (n: number) => String(n).padStart(2, "0");
+  return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}`;
+}
+
+let mockActionItems: ActionItem[] = [
+  {
+    id: "mock-action-1",
+    meetingId: "preview-1",
+    title: "Send pricing page to Elena",
+    ownerSpeakerKey: "remote_0",
+    ownerName: "Elena",
+    dueDate: isoDateDaysFromNow(-1),
+    status: "open",
+    evidenceStartMs: 252_000,
+    source: "llm",
+    createdAt: new Date().toISOString(),
+    updatedAt: new Date().toISOString(),
+  },
+  {
+    id: "mock-action-2",
+    meetingId: "preview-1",
+    title: "Book the venue",
+    ownerSpeakerKey: null,
+    ownerName: null,
+    dueDate: isoDateDaysFromNow(3),
+    status: "open",
+    evidenceStartMs: null,
+    source: "llm",
+    createdAt: new Date().toISOString(),
+    updatedAt: new Date().toISOString(),
+  },
+  {
+    id: "mock-action-3",
+    meetingId: "preview-1",
+    title: "Share the agenda",
+    ownerSpeakerKey: null,
+    ownerName: null,
+    dueDate: null,
+    status: "done",
+    evidenceStartMs: null,
+    source: "user",
+    createdAt: new Date().toISOString(),
+    updatedAt: new Date().toISOString(),
+  },
+];
+
+function sortActionItems(items: ActionItem[]): ActionItem[] {
+  return [...items].sort((a, b) => {
+    const doneDiff = Number(a.status === "done") - Number(b.status === "done");
+    if (doneDiff !== 0) return doneDiff;
+    if (a.dueDate === null && b.dueDate !== null) return 1;
+    if (a.dueDate !== null && b.dueDate === null) return -1;
+    if (a.dueDate && b.dueDate && a.dueDate !== b.dueDate) {
+      return a.dueDate < b.dueDate ? -1 : 1;
+    }
+    return a.createdAt < b.createdAt ? -1 : a.createdAt > b.createdAt ? 1 : 0;
+  });
+}
 
 export const api = {
   getSettings: (): Promise<AppSettings> =>
@@ -386,6 +452,78 @@ export const api = {
           },
           preRestorePath: "",
         }),
+
+  listActionItems: (params: {
+    meetingId?: string | null;
+    status?: string | null;
+  }): Promise<ActionItem[]> =>
+    isTauriEnv()
+      ? invoke("list_action_items", {
+          meetingId: params.meetingId ?? null,
+          status: params.status ?? null,
+        })
+      : Promise.resolve(
+          sortActionItems(
+            mockActionItems.filter(
+              (item) =>
+                (!params.meetingId || item.meetingId === params.meetingId) &&
+                (!params.status || item.status === params.status),
+            ),
+          ),
+        ),
+
+  addActionItem: (input: ActionItemInput): Promise<ActionItem> =>
+    isTauriEnv()
+      ? invoke("add_action_item", { input })
+      : Promise.resolve().then(() => {
+          const item: ActionItem = {
+            id: `mock-action-${mockActionItems.length + 1}-${Date.now()}`,
+            meetingId: input.meetingId,
+            title: input.title,
+            ownerSpeakerKey: null,
+            ownerName: input.ownerName,
+            dueDate: input.dueDate,
+            status: "open",
+            evidenceStartMs: null,
+            source: "user",
+            createdAt: new Date().toISOString(),
+            updatedAt: new Date().toISOString(),
+          };
+          mockActionItems.push(item);
+          return item;
+        }),
+
+  updateActionItem: (id: string, patch: ActionItemPatch): Promise<ActionItem> =>
+    isTauriEnv()
+      ? invoke("update_action_item", { id, patch })
+      : Promise.resolve().then(() => {
+          const item = mockActionItems.find((i) => i.id === id);
+          if (!item) throw new Error(`Action item ${id} not found`);
+          if (patch.title !== undefined) item.title = patch.title;
+          if (patch.ownerName !== undefined) item.ownerName = patch.ownerName;
+          if (patch.dueDate !== undefined) item.dueDate = patch.dueDate;
+          if (patch.status !== undefined) item.status = patch.status;
+          item.updatedAt = new Date().toISOString();
+          return { ...item };
+        }),
+
+  deleteActionItem: (id: string): Promise<boolean> =>
+    isTauriEnv()
+      ? invoke("delete_action_item", { id })
+      : Promise.resolve().then(() => {
+          const before = mockActionItems.length;
+          mockActionItems = mockActionItems.filter((i) => i.id !== id);
+          return mockActionItems.length < before;
+        }),
+
+  countOpenOverdueActionItems: (): Promise<number> =>
+    isTauriEnv()
+      ? invoke("count_open_overdue_action_items")
+      : Promise.resolve(
+          mockActionItems.filter(
+            (i) => i.status === "open" && i.dueDate !== null && i.dueDate < isoDateDaysFromNow(0),
+          ).length,
+        ),
 
   getHardwareInfo: (): Promise<HardwareInfo> =>
     isTauriEnv()

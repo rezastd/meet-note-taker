@@ -1,8 +1,9 @@
 import React, { useState } from "react";
-import { MessageSquare, PanelRightClose, Users } from "lucide-react";
+import { ListChecks, MessageSquare, PanelRightClose, Users } from "lucide-react";
 import type { MeetingDetail, Speaker } from "../types";
 import { TranscriptTab } from "./drawer/TranscriptTab";
 import { AskAiTab } from "./drawer/AskAiTab";
+import { ActionsTab } from "./drawer/ActionsTab";
 
 interface RightDrawerProps {
   meeting: MeetingDetail;
@@ -30,6 +31,7 @@ interface RightDrawerProps {
   transcriptionProgress: string | null;
   playbackTimeMs: number | null;
   isAudioPlaying: boolean;
+  onActionItemsChanged?: () => void;
 }
 
 export const RightDrawer: React.FC<RightDrawerProps> = ({
@@ -55,8 +57,10 @@ export const RightDrawer: React.FC<RightDrawerProps> = ({
   transcriptionProgress,
   playbackTimeMs,
   isAudioPlaying,
+  onActionItemsChanged,
 }) => {
-  const [tab, setTab] = useState<"transcript" | "ask">("transcript");
+  const [tab, setTab] = useState<"transcript" | "ask" | "actions">("transcript");
+  const openActionCount = meeting.actionItems.filter((i) => i.status !== "done").length;
 
   if (!isOpen) return null;
 
@@ -103,6 +107,26 @@ export const RightDrawer: React.FC<RightDrawerProps> = ({
             <MessageSquare className="w-3.5 h-3.5 shrink-0" />
             Ask AI
           </button>
+          <button
+            type="button"
+            onClick={() => setTab("actions")}
+            className="flex items-center gap-1.5 px-2.5 py-1 rounded-md text-[12.5px] font-medium whitespace-nowrap cursor-pointer transition-colors"
+            style={{
+              backgroundColor: tab === "actions" ? "var(--bg-active)" : "transparent",
+              color: tab === "actions" ? "var(--accent)" : "var(--ink-secondary)",
+            }}
+          >
+            <ListChecks className="w-3.5 h-3.5 shrink-0" />
+            Actions
+            {openActionCount > 0 && (
+              <span
+                className="text-[10.5px] font-semibold px-1 rounded-full"
+                style={{ backgroundColor: "var(--bg-active)", color: "var(--ink-secondary)" }}
+              >
+                {openActionCount}
+              </span>
+            )}
+          </button>
         </div>
 
         <button
@@ -131,7 +155,7 @@ export const RightDrawer: React.FC<RightDrawerProps> = ({
           onRetranscribe={onRetranscribe}
           onSeekAudio={onSeekAudio}
         />
-      ) : (
+      ) : tab === "ask" ? (
         <AskAiTab
           qaMessages={meeting.qaMessages}
           qaStreamingText={qaStreamingText}
@@ -143,6 +167,13 @@ export const RightDrawer: React.FC<RightDrawerProps> = ({
           onRetryAskAi={onRetryAskAi}
           onDismissQaError={onDismissQaError}
           onJumpToTimestamp={onJumpToTimestamp}
+        />
+      ) : (
+        <ActionsTab
+          key={meeting.id}
+          meeting={meeting}
+          onJumpToTimestamp={onJumpToTimestamp}
+          onItemsChanged={onActionItemsChanged}
         />
       )}
     </aside>

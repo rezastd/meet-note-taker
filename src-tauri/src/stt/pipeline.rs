@@ -1067,6 +1067,13 @@ async fn run_post_meeting_llm(
                         None,
                         None,
                     ) {
+                        // Best-effort extraction before Obsidian sync so the
+                        // exported note includes the structured checklist.
+                        let _ = crate::llm::action_items::extract_action_items_for_meeting(
+                            db, meeting_id,
+                        )
+                        .await;
+                        let updated = db.get_meeting(meeting_id).unwrap_or(updated);
                         if !settings.obsidian_vault_path.trim().is_empty() {
                             let _ = sync_to_obsidian_with_previous_title(
                                 &updated,

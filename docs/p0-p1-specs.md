@@ -276,7 +276,26 @@ single directive rather than reverting the whole spec.
 
 ---
 
-## P1-5. Structured action items
+## P1-5. Structured action items — IMPLEMENTED
+
+Implemented on schema v2 (`action_items` table + fingerprint column via the
+Spec 0 migration runner, with pre-migration snapshot). Extraction runs as a
+best-effort non-streaming pass after both manual Enhance and post-meeting
+auto-enhance (`llm/action_items.rs`), before Obsidian/sync so every surface
+includes the checklist. The strict-JSON parser (`llm/prompts.rs`) returns
+`None` on malformed responses (stored items untouched) and drops individual
+bad rows; owners resolve against meeting speakers, fuzzy dates become
+null, evidence `[MM:SS]` becomes `evidence_start_ms`. Reconciliation by
+sha256 fingerprint preserves user-edited and completed rows. UI: drawer
+**Actions** tab (grouped open/done, inline title/owner/due editing,
+click-to-seek evidence chips, add/delete, overdue highlighting) plus a
+sidebar overdue badge. Export markdown, Notion blocks, and all webhook
+formats (JSON field, Slack sections, Discord description) carry the
+checklist rendered from the table, and the sync content hash includes it.
+Covered by migration/reconcile/validation DB tests, parser tests, export
+render test, and ActionsTab component tests. Deliberate deviation: sync
+uses one shared rendered-Markdown field rather than native Notion `to_do`
+blocks, keeping block conversion identical across targets.
 
 **Problem.** Enhance prompts (`llm/prompts.rs`) ask for action items with
 owner/deadline *inside Markdown text*. They can't be tracked, filtered,

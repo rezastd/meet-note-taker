@@ -1,4 +1,4 @@
-use crate::db::MeetingDetail;
+use crate::db::{ActionItem, MeetingDetail};
 use crate::error::AppResult;
 use chrono::DateTime;
 use std::collections::HashMap;
@@ -70,6 +70,11 @@ pub fn render_meeting_markdown(meeting: &MeetingDetail) -> String {
         md.push_str("\n\n");
     }
 
+    let checklist = render_action_items_checklist(&meeting.action_items);
+    if !checklist.is_empty() {
+        md.push_str(&checklist);
+    }
+
     if !meeting.manual_notes.trim().is_empty() {
         md.push_str("## My Rough Notes\n\n");
         md.push_str(meeting.manual_notes.trim());
@@ -93,6 +98,36 @@ pub fn render_meeting_markdown(meeting: &MeetingDetail) -> String {
         md.push('\n');
     }
 
+    md
+}
+
+/// Renders the structured action items as a Markdown checklist section.
+/// Returns an empty string when there are no items.
+pub fn render_action_items_checklist(items: &[ActionItem]) -> String {
+    if items.is_empty() {
+        return String::new();
+    }
+    let mut md = String::from("## Action Items\n\n");
+    for item in items {
+        let checkbox = if item.status == "done" { "x" } else { " " };
+        md.push_str(&format!("- [{checkbox}] "));
+        if let Some(owner) = item.owner_name.as_deref().map(str::trim) {
+            if !owner.is_empty() {
+                md.push_str(&format!("**{owner}:** "));
+            }
+        }
+        md.push_str(item.title.trim());
+        if let Some(due) = item.due_date.as_deref().map(str::trim) {
+            if !due.is_empty() {
+                md.push_str(&format!(" (due {due})"));
+            }
+        }
+        if let Some(ms) = item.evidence_start_ms {
+            md.push_str(&format!(" [{}]", format_timestamp_ms(ms)));
+        }
+        md.push('\n');
+    }
+    md.push('\n');
     md
 }
 
@@ -194,6 +229,7 @@ mod tests {
                 pass: "final".into(),
             }],
             qa_messages: vec![],
+            action_items: vec![],
         };
 
         let md = render_meeting_markdown(&detail);
@@ -227,6 +263,7 @@ mod tests {
             speakers: vec![],
             segments: vec![],
             qa_messages: vec![],
+            action_items: vec![],
         };
 
         let vault = tmp.to_string_lossy().to_string();
@@ -245,5 +282,43 @@ mod tests {
         assert!(contents.contains("# Release Readiness Sync"));
 
         let _ = std::fs::remove_dir_all(&tmp);
+    }
+
+    #[test]
+    fn renders_action_items_checklist() {
+        assert_eq!(render_action_items_checklist(&[]), "");
+
+        let items = vec![
+            ActionItem {
+                id: "a1".into(),
+                meeting_id: "m1".into(),
+                title: "Send pricing page".into(),
+                owner_speaker_key: Some("remote_0".into()),
+                owner_name: Some("Elena".into()),
+                due_date: Some("2026-12-24".into()),
+                status: "open".into(),
+                evidence_start_ms: Some(252_000),
+                source: "llm".into(),
+                created_at: "".into(),
+                updated_at: "".into(),
+            },
+            ActionItem {
+                id: "a2".into(),
+                meeting_id: "m1".into(),
+                title: "Book venue".into(),
+                owner_speaker_key: None,
+                owner_name: None,
+                due_date: None,
+                status: "done".into(),
+                evidence_start_ms: None,
+                source: "user".into(),
+                created_at: "".into(),
+                updated_at: "".into(),
+            },
+        ];
+        assert_eq!(
+            render_action_items_checklist(&items),
+            "## Action Items\n\n- [ ] **Elena:** Send pricing page (due 2026-12-24) [04:12]\n- [x] Book venue\n\n"
+        );
     }
 }

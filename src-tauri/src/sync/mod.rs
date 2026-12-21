@@ -29,6 +29,7 @@ pub struct SyncPayload {
     pub tags: Vec<String>,
     pub speakers: Vec<String>,
     pub enhanced_notes: String,
+    pub action_items_markdown: String,
 }
 
 #[derive(Debug, Clone)]
@@ -111,6 +112,7 @@ pub fn compute_content_hash(payload: &SyncPayload, target: &SyncTarget) -> Strin
         &payload.speakers.join("|"),
         payload.template_name.as_str(),
         payload.enhanced_notes.as_str(),
+        payload.action_items_markdown.as_str(),
         target.kind.as_str(),
         &target.config.to_string(),
     ];
@@ -149,6 +151,7 @@ fn build_sync_payload(db: &Database, meeting: &MeetingDetail) -> SyncPayload {
         tags: meeting.tags.clone(),
         speakers,
         enhanced_notes: meeting.enhanced_notes.clone(),
+        action_items_markdown: crate::export::render_action_items_checklist(&meeting.action_items),
     }
 }
 

@@ -14,7 +14,30 @@ pub struct Database {
 
 /// Current SQLite schema version, stored in `PRAGMA user_version`.
 /// Bump when adding a migration in `apply_migrations`.
-pub const SCHEMA_VERSION: i64 = 1;
+pub const SCHEMA_VERSION: i64 = 2;
+
+/// Structured action items introduced in schema v2 (used by both the
+/// baseline schema and the v1 -> v2 migration).
+const ACTION_ITEMS_TABLE_SQL: &str = "
+            CREATE TABLE IF NOT EXISTS action_items (
+                id TEXT PRIMARY KEY,
+                meeting_id TEXT NOT NULL REFERENCES meetings(id) ON DELETE CASCADE,
+                title TEXT NOT NULL,
+                owner_speaker_key TEXT,
+                owner_name TEXT,
+                due_date TEXT,
+                status TEXT NOT NULL DEFAULT 'open',
+                evidence_start_ms INTEGER,
+                fingerprint TEXT NOT NULL,
+                source TEXT NOT NULL DEFAULT 'llm',
+                created_at TEXT NOT NULL,
+                updated_at TEXT NOT NULL
+            );
+            CREATE INDEX IF NOT EXISTS idx_action_items_open
+                ON action_items(status, due_date);
+            CREATE INDEX IF NOT EXISTS idx_action_items_meeting
+                ON action_items(meeting_id);
+";
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -87,7 +110,73 @@ pub struct MeetingDetail {
     pub speakers: Vec<Speaker>,
     pub segments: Vec<TranscriptSegment>,
     pub qa_messages: Vec<QaMessage>,
+    pub action_items: Vec<ActionItem>,
 }
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ActionItem {
+    pub id: String,
+    pub meeting_id: String,
+    pub title: String,
+    pub owner_speaker_key: Option<String>,
+    pub owner_name: Option<String>,
+    pub due_date: Option<String>,
+    pub status: String,
+    pub evidence_start_ms: Option<i64>,
+    pub source: String,
+    pub created_at: String,
+    pub updated_at: String,
+}
+
+/// One extracted commitment before reconciliation (see `prompts.rs` parser).
+#[derive(Debug, Clone)]
+pub struct ActionItemDraft {
+    pub title: String,
+    pub owner_speaker_key: Option<String>,
+    pub owner_name: Option<String>,
+    pub due_date: Option<String>,
+    pub evidence_start_ms: Option<i64>,
+}
+
+#[derive(Debug, Clone, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ActionItemInput {
+    pub meeting_id: String,
+    pub title: String,
+    pub owner_name: Option<String>,
+    pub due_date: Option<String>,
+}
+
+#[derive(Debug, Clone, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ActionItemPatch {
+    pub title: Option<String>,
+    pub owner_name: Option<Option<String>>,
+    pub due_date: Option<Option<String>>,
+    pub status: Option<String>,
+}
+
+fn action_item_from_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<ActionItem> {
+    Ok(ActionItem {
+        id: row.get(0)?,
+        meeting_id: row.get(1)?,
+        title: row.get(2)?,
+        owner_speaker_key: row.get(3)?,
+        owner_name: row.get(4)?,
+        due_date: row.get(5)?,
+        status: row.get(6)?,
+        evidence_start_ms: row.get(7)?,
+        source: row.get(8)?,
+        created_at: row.get(9)?,
+        updated_at: row.get(10)?,
+    })
+}
+
+const ACTION_ITEM_COLUMNS: &str =
+    "id, meeting_id, title, owner_speaker_key, owner_name, due_date, status, evidence_start_ms, source, created_at, updated_at";
+const ACTION_ITEM_ORDER: &str =
+    "ORDER BY CASE WHEN status = 'done' THEN 1 ELSE 0 END, due_date IS NULL, due_date ASC, created_at ASC";
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -311,12 +400,15 @@ impl Database {
         Ok(Some(dest))
     }
 
-    // `conn` is unused until the first post-baseline migration exists.
-    #[allow(unused_variables)]
     fn apply_migrations(conn: &Connection, from_version: i64) -> AppResult<()> {
-        for version in from_version..SCHEMA_VERSION {
+        let mut version = from_version;
+        while version < SCHEMA_VERSION {
             match version {
-                // Add the v1 -> v2 arm here when SCHEMA_VERSION bumps.
+                1 => {
+                    conn.execute_batch(ACTION_ITEMS_TABLE_SQL)?;
+                    conn.pragma_update(None, "user_version", 2)?;
+                    version = 2;
+                }
                 _ => {
                     return Err(AppError::InvalidState(format!(
                         "No migration path from schema v{version} to v{SCHEMA_VERSION}."
@@ -380,6 +472,353 @@ impl Database {
             |row| row.get(0),
         )?;
         Ok(count > 0)
+    }
+
+    /// Stable identity for reconciliation: sha256 of the normalized title
+    /// plus owner name, so re-extraction matches rows across sessions.
+    fn action_item_fingerprint(title: &str, owner_name: Option<&str>) -> String {
+        use sha2::Digest;
+        let normalize = |s: &str| -> String {
+            s.to_lowercase()
+                .split_whitespace()
+                .collect::<Vec<_>>()
+                .join(" ")
+        };
+        let material = format!(
+            "{}|{}",
+            normalize(title),
+            normalize(owner_name.unwrap_or(""))
+        );
+        let digest = sha2::Sha256::digest(material.as_bytes());
+        digest.iter().map(|b| format!("{b:02x}")).collect()
+    }
+
+    fn validate_due_date(due_date: &str) -> AppResult<String> {
+        let trimmed = due_date.trim();
+        chrono::NaiveDate::parse_from_str(trimmed, "%Y-%m-%d")
+            .map(|d| d.format("%Y-%m-%d").to_string())
+            .map_err(|_| {
+                AppError::InvalidState(format!(
+                    "Invalid due date '{due_date}'; expected YYYY-MM-DD."
+                ))
+            })
+    }
+
+    fn resolve_owner_speaker_key(
+        conn: &Connection,
+        meeting_id: &str,
+        owner_name: &str,
+    ) -> AppResult<Option<String>> {
+        let owner = owner_name.trim();
+        if owner.is_empty() {
+            return Ok(None);
+        }
+        let mut stmt = conn.prepare(
+            "SELECT speaker_key, display_name FROM speakers WHERE meeting_id = ?1",
+        )?;
+        let rows = stmt.query_map(params![meeting_id], |r| {
+            Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?))
+        })?;
+        let speakers: Vec<(String, String)> =
+            rows.collect::<Result<Vec<_>, _>>()?;
+        if let Some((key, _)) = speakers.iter().find(|(_, name)| name == owner) {
+            return Ok(Some(key.clone()));
+        }
+        if let Some((key, _)) = speakers
+            .iter()
+            .find(|(_, name)| name.eq_ignore_ascii_case(owner))
+        {
+            return Ok(Some(key.clone()));
+        }
+        Ok(None)
+    }
+
+    pub fn list_action_items(
+        &self,
+        meeting_id: Option<&str>,
+        status: Option<&str>,
+    ) -> AppResult<Vec<ActionItem>> {
+        let conn = self.conn.lock().unwrap();
+        let sql = match meeting_id {
+            Some(_) => format!(
+                "SELECT {ACTION_ITEM_COLUMNS} FROM action_items WHERE meeting_id = ?1 {ACTION_ITEM_ORDER}"
+            ),
+            None => format!(
+                "SELECT {ACTION_ITEM_COLUMNS} FROM action_items {ACTION_ITEM_ORDER}"
+            ),
+        };
+        let mut stmt = conn.prepare(&sql)?;
+        let rows = match meeting_id {
+            Some(id) => stmt.query_map(params![id], action_item_from_row)?,
+            None => stmt.query_map([], action_item_from_row)?,
+        };
+        let mut items = Vec::new();
+        for row in rows {
+            let item = row?;
+            if let Some(wanted) = status {
+                if item.status != wanted {
+                    continue;
+                }
+            }
+            items.push(item);
+        }
+        Ok(items)
+    }
+
+    pub fn get_action_item(&self, id: &str) -> AppResult<ActionItem> {
+        let conn = self.conn.lock().unwrap();
+        conn.query_row(
+            &format!("SELECT {ACTION_ITEM_COLUMNS} FROM action_items WHERE id = ?1"),
+            params![id],
+            action_item_from_row,
+        )
+        .optional()?
+        .ok_or_else(|| AppError::NotFound(format!("Action item {id} not found")))
+    }
+
+    pub fn add_action_item(&self, input: &ActionItemInput) -> AppResult<ActionItem> {
+        let title = input.title.trim().to_string();
+        if title.is_empty() {
+            return Err(AppError::InvalidState(
+                "Action item title cannot be empty.".into(),
+            ));
+        }
+        let due_date = match input.due_date.as_deref() {
+            Some(raw) if !raw.trim().is_empty() => Some(Self::validate_due_date(raw)?),
+            _ => None,
+        };
+        let owner_name = input
+            .owner_name
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(str::to_string);
+        let conn = self.conn.lock().unwrap();
+        let meeting_exists: bool = conn.query_row(
+            "SELECT EXISTS(SELECT 1 FROM meetings WHERE id = ?1)",
+            params![input.meeting_id],
+            |r| r.get(0),
+        )?;
+        if !meeting_exists {
+            return Err(AppError::NotFound(format!(
+                "Meeting {} not found",
+                input.meeting_id
+            )));
+        }
+        let owner_key = match owner_name.as_deref() {
+            Some(name) => Self::resolve_owner_speaker_key(&conn, &input.meeting_id, name)?,
+            None => None,
+        };
+        let id = Uuid::new_v4().to_string();
+        let now = Utc::now().to_rfc3339();
+        let fingerprint = Self::action_item_fingerprint(&title, owner_name.as_deref());
+        conn.execute(
+            "INSERT INTO action_items (id, meeting_id, title, owner_speaker_key, owner_name, due_date, status, evidence_start_ms, fingerprint, source, created_at, updated_at)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, 'open', NULL, ?7, 'user', ?8, ?8)",
+            params![
+                id,
+                input.meeting_id,
+                title,
+                owner_key,
+                owner_name,
+                due_date,
+                fingerprint,
+                now
+            ],
+        )?;
+        drop(conn);
+        self.get_action_item(&id)
+    }
+
+    pub fn update_action_item(
+        &self,
+        id: &str,
+        patch: &ActionItemPatch,
+    ) -> AppResult<ActionItem> {
+        let mut item = self.get_action_item(id)?;
+        let mut content_edited = false;
+        if let Some(title) = &patch.title {
+            let trimmed = title.trim().to_string();
+            if trimmed.is_empty() {
+                return Err(AppError::InvalidState(
+                    "Action item title cannot be empty.".into(),
+                ));
+            }
+            item.title = trimmed;
+            content_edited = true;
+        }
+        if let Some(owner_name) = &patch.owner_name {
+            item.owner_name = owner_name
+                .as_deref()
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .map(str::to_string);
+            content_edited = true;
+        }
+        if let Some(due_date) = &patch.due_date {
+            item.due_date = match due_date.as_deref() {
+                Some(raw) if !raw.trim().is_empty() => {
+                    Some(Self::validate_due_date(raw)?)
+                }
+                _ => None,
+            };
+            content_edited = true;
+        }
+        if let Some(status) = &patch.status {
+            if !matches!(status.as_str(), "open" | "done" | "dropped") {
+                return Err(AppError::InvalidState(format!(
+                    "Invalid action item status '{status}'."
+                )));
+            }
+            item.status = status.clone();
+        }
+        if content_edited {
+            item.source = "user".to_string();
+        }
+        let now = Utc::now().to_rfc3339();
+        {
+            let conn = self.conn.lock().unwrap();
+            item.owner_speaker_key = match item.owner_name.as_deref() {
+                Some(name) => {
+                    Self::resolve_owner_speaker_key(&conn, &item.meeting_id, name)?
+                }
+                None => None,
+            };
+            let fingerprint =
+                Self::action_item_fingerprint(&item.title, item.owner_name.as_deref());
+            conn.execute(
+                "UPDATE action_items SET title = ?2, owner_speaker_key = ?3, owner_name = ?4, due_date = ?5, status = ?6, fingerprint = ?7, source = ?8, updated_at = ?9 WHERE id = ?1",
+                params![
+                    item.id,
+                    item.title,
+                    item.owner_speaker_key,
+                    item.owner_name,
+                    item.due_date,
+                    item.status,
+                    fingerprint,
+                    item.source,
+                    now
+                ],
+            )?;
+        }
+        self.get_action_item(id)
+    }
+
+    pub fn delete_action_item(&self, id: &str) -> AppResult<bool> {
+        let conn = self.conn.lock().unwrap();
+        let changed = conn.execute("DELETE FROM action_items WHERE id = ?1", params![id])?;
+        Ok(changed > 0)
+    }
+
+    pub fn count_open_overdue_action_items(&self) -> AppResult<i64> {
+        let conn = self.conn.lock().unwrap();
+        let count: i64 = conn.query_row(
+            "SELECT COUNT(*) FROM action_items WHERE status = 'open' AND due_date IS NOT NULL AND due_date < date('now', 'localtime')",
+            [],
+            |row| row.get(0),
+        )?;
+        Ok(count)
+    }
+
+    /// Merges one extraction pass into the stored items by fingerprint.
+    /// User-edited and completed rows are never overwritten or deleted;
+    /// stale open LLM rows absent from this pass are removed. Returns the
+    /// number of open items afterwards.
+    pub fn reconcile_action_items(
+        &self,
+        meeting_id: &str,
+        drafts: &[ActionItemDraft],
+    ) -> AppResult<usize> {
+        let mut conn = self.conn.lock().unwrap();
+        let tx = conn.transaction()?;
+
+        let existing: Vec<(String, String, String, String)> = {
+            let mut stmt = tx.prepare(
+                "SELECT id, fingerprint, status, source FROM action_items WHERE meeting_id = ?1",
+            )?;
+            let rows = stmt.query_map(params![meeting_id], |r| {
+                Ok((
+                    r.get::<_, String>(0)?,
+                    r.get::<_, String>(1)?,
+                    r.get::<_, String>(2)?,
+                    r.get::<_, String>(3)?,
+                ))
+            })?;
+            rows.collect::<Result<Vec<_>, _>>()?
+        };
+        let mut by_fingerprint: HashMap<String, (String, String, String)> = HashMap::new();
+        for (id, fingerprint, status, source) in &existing {
+            by_fingerprint
+                .entry(fingerprint.clone())
+                .or_insert_with(|| (id.clone(), status.clone(), source.clone()));
+        }
+
+        let now = Utc::now().to_rfc3339();
+        let mut extracted_fingerprints: std::collections::HashSet<String> =
+            std::collections::HashSet::new();
+        for draft in drafts {
+            let title = draft.title.trim().to_string();
+            if title.is_empty() {
+                continue;
+            }
+            let fingerprint =
+                Self::action_item_fingerprint(&title, draft.owner_name.as_deref());
+            if !extracted_fingerprints.insert(fingerprint.clone()) {
+                continue;
+            }
+            match by_fingerprint.get(&fingerprint) {
+                Some((existing_id, status, source)) => {
+                    if source == "llm" && status == "open" {
+                        tx.execute(
+                            "UPDATE action_items SET title = ?2, owner_speaker_key = ?3, owner_name = ?4, due_date = ?5, evidence_start_ms = ?6, updated_at = ?7 WHERE id = ?1",
+                            params![
+                                existing_id,
+                                title,
+                                draft.owner_speaker_key,
+                                draft.owner_name,
+                                draft.due_date,
+                                draft.evidence_start_ms,
+                                now
+                            ],
+                        )?;
+                    }
+                }
+                None => {
+                    tx.execute(
+                        "INSERT INTO action_items (id, meeting_id, title, owner_speaker_key, owner_name, due_date, status, evidence_start_ms, fingerprint, source, created_at, updated_at)
+                         VALUES (?1, ?2, ?3, ?4, ?5, ?6, 'open', ?7, ?8, 'llm', ?9, ?9)",
+                        params![
+                            Uuid::new_v4().to_string(),
+                            meeting_id,
+                            title,
+                            draft.owner_speaker_key,
+                            draft.owner_name,
+                            draft.due_date,
+                            draft.evidence_start_ms,
+                            fingerprint,
+                            now
+                        ],
+                    )?;
+                }
+            }
+        }
+
+        for (id, fingerprint, status, source) in &existing {
+            if source == "llm"
+                && status == "open"
+                && !extracted_fingerprints.contains(fingerprint)
+            {
+                tx.execute("DELETE FROM action_items WHERE id = ?1", params![id])?;
+            }
+        }
+        tx.commit()?;
+
+        let count: i64 = conn.query_row(
+            "SELECT COUNT(*) FROM action_items WHERE meeting_id = ?1 AND status = 'open'",
+            params![meeting_id],
+            |row| row.get(0),
+        )?;
+        Ok(count.max(0) as usize)
     }
 
     fn init_baseline_schema(&self, conn: &Connection) -> AppResult<()> {
@@ -496,6 +935,7 @@ impl Database {
             );
             "#,
         )?;
+        conn.execute_batch(ACTION_ITEMS_TABLE_SQL)?;
 
         Self::seed_builtin_templates(&conn)?;
         Self::seed_default_settings(&conn)?;
@@ -839,6 +1279,7 @@ impl Database {
                         speakers: Vec::new(),
                         segments: Vec::new(),
                         qa_messages: Vec::new(),
+                        action_items: Vec::new(),
                     })
                 },
             )
@@ -898,6 +1339,14 @@ impl Database {
         })?;
         for m in qa_rows {
             detail.qa_messages.push(m?);
+        }
+
+        let mut item_stmt = conn.prepare(&format!(
+            "SELECT {ACTION_ITEM_COLUMNS} FROM action_items WHERE meeting_id = ?1 {ACTION_ITEM_ORDER}"
+        ))?;
+        let item_rows = item_stmt.query_map(params![id], action_item_from_row)?;
+        for item in item_rows {
+            detail.action_items.push(item?);
         }
 
         Ok(detail)
@@ -2993,7 +3442,7 @@ mod tests {
         let db = Database::open_in_memory().unwrap();
         let conn = db.conn.lock().unwrap();
         assert_eq!(Database::schema_version(&conn).unwrap(), SCHEMA_VERSION);
-        assert_eq!(SCHEMA_VERSION, 1);
+        assert_eq!(SCHEMA_VERSION, 2);
     }
 
     #[test]
@@ -3076,5 +3525,193 @@ mod tests {
         }
         assert!(Database::open(&path).is_err());
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    fn draft(title: &str, owner: Option<&str>) -> ActionItemDraft {
+        ActionItemDraft {
+            title: title.to_string(),
+            owner_speaker_key: None,
+            owner_name: owner.map(str::to_string),
+            due_date: None,
+            evidence_start_ms: Some(252_000),
+        }
+    }
+
+    #[test]
+    fn migrates_v1_database_to_v2_with_pre_migration_backup() {
+        let dir = temp_db_dir("folio_test_db_migrate_v2");
+        let path = dir.join("folio.db");
+        {
+            let db = Database::open(&path).unwrap();
+            db.create_meeting(Some("V1 Era Sync".into()), "live", false, None, None, None)
+                .unwrap();
+        }
+        // Roll the file back to a v1 shape: no action_items table, version 1.
+        {
+            let conn = Connection::open(&path).unwrap();
+            conn.execute_batch("DROP TABLE action_items;").unwrap();
+            conn.pragma_update(None, "user_version", 1).unwrap();
+        }
+
+        let db = Database::open(&path).unwrap();
+        let conn = db.conn.lock().unwrap();
+        assert_eq!(Database::schema_version(&conn).unwrap(), 2);
+        drop(conn);
+        assert_eq!(db.list_meetings(None).unwrap().len(), 1);
+        assert!(dir.join("folio.db.pre-migration-v1").is_file());
+        let meeting = db.list_meetings(None).unwrap()[0].clone();
+        let item = db
+            .add_action_item(&ActionItemInput {
+                meeting_id: meeting.id.clone(),
+                title: "Post-migration item".into(),
+                owner_name: None,
+                due_date: None,
+            })
+            .unwrap();
+        assert_eq!(item.source, "user");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn reconcile_preserves_user_edited_and_completed_items() {
+        let db = Database::open_in_memory().unwrap();
+        let meeting = db
+            .create_meeting(Some("Planning Sync".into()), "live", false, None, None, None)
+            .unwrap();
+        let open = db
+            .reconcile_action_items(
+                &meeting.id,
+                &[
+                    draft("Send pricing page", Some("Elena")),
+                    draft("Book venue", Some("You")),
+                ],
+            )
+            .unwrap();
+        assert_eq!(open, 2);
+
+        let items = db.list_action_items(Some(&meeting.id), None).unwrap();
+        let pricing = items.iter().find(|i| i.title == "Send pricing page").unwrap().clone();
+        let venue = items.iter().find(|i| i.title == "Book venue").unwrap().clone();
+
+        // User completes the pricing item and edits the venue item's title.
+        db.update_action_item(
+            &pricing.id,
+            &ActionItemPatch {
+                title: None,
+                owner_name: None,
+                due_date: None,
+                status: Some("done".into()),
+            },
+        )
+        .unwrap();
+        db.update_action_item(
+            &venue.id,
+            &ActionItemPatch {
+                title: Some("Book the bigger venue".into()),
+                owner_name: None,
+                due_date: None,
+                status: None,
+            },
+        )
+        .unwrap();
+
+        // Re-extraction: same pricing item, original venue wording, plus a new one.
+        let open = db
+            .reconcile_action_items(
+                &meeting.id,
+                &[
+                    draft("Send pricing page", Some("Elena")),
+                    draft("Book venue", Some("You")),
+                    draft("Order lunch", None),
+                ],
+            )
+            .unwrap();
+        // The edited row keeps its fingerprint, so the re-extracted original
+        // wording arrives as a new LLM row (user can delete the duplicate);
+        // the completed pricing row is neither reopened nor overwritten.
+        assert_eq!(open, 3);
+
+        let items = db.list_action_items(Some(&meeting.id), None).unwrap();
+        let pricing_after = items.iter().find(|i| i.title == "Send pricing page").unwrap();
+        assert_eq!(pricing_after.status, "done");
+        assert!(items.iter().any(|i| i.title == "Book the bigger venue"));
+        assert!(items.iter().any(|i| i.title == "Book venue"));
+        assert!(items.iter().any(|i| i.title == "Order lunch"));
+
+        // A later pass that drops everything still keeps user/done rows,
+        // but removes the stale open LLM row (lunch).
+        let open = db.reconcile_action_items(&meeting.id, &[]).unwrap();
+        assert_eq!(open, 1);
+        let titles: Vec<String> = db
+            .list_action_items(Some(&meeting.id), None)
+            .unwrap()
+            .iter()
+            .map(|i| i.title.clone())
+            .collect();
+        assert_eq!(titles, vec!["Book the bigger venue", "Send pricing page"]);
+    }
+
+    #[test]
+    fn action_item_validation_and_overdue_count() {
+        let db = Database::open_in_memory().unwrap();
+        let meeting = db
+            .create_meeting(Some("Ops Sync".into()), "live", false, None, None, None)
+            .unwrap();
+
+        assert!(db
+            .add_action_item(&ActionItemInput {
+                meeting_id: meeting.id.clone(),
+                title: "   ".into(),
+                owner_name: None,
+                due_date: None,
+            })
+            .is_err());
+        assert!(db
+            .add_action_item(&ActionItemInput {
+                meeting_id: meeting.id.clone(),
+                title: "Valid title".into(),
+                owner_name: None,
+                due_date: Some("next Friday".into()),
+            })
+            .is_err());
+
+        let yesterday = (chrono::Local::now().date_naive() - chrono::Duration::days(1))
+            .format("%Y-%m-%d")
+            .to_string();
+        let item = db
+            .add_action_item(&ActionItemInput {
+                meeting_id: meeting.id.clone(),
+                title: "Overdue task".into(),
+                owner_name: None,
+                due_date: Some(yesterday),
+            })
+            .unwrap();
+        assert_eq!(db.count_open_overdue_action_items().unwrap(), 1);
+
+        db.update_action_item(
+            &item.id,
+            &ActionItemPatch {
+                title: None,
+                owner_name: None,
+                due_date: None,
+                status: Some("done".into()),
+            },
+        )
+        .unwrap();
+        assert_eq!(db.count_open_overdue_action_items().unwrap(), 0);
+
+        assert!(db
+            .update_action_item(
+                &item.id,
+                &ActionItemPatch {
+                    title: None,
+                    owner_name: None,
+                    due_date: Some(Some("not-a-date".into())),
+                    status: None,
+                },
+            )
+            .is_err());
+        assert!(db.delete_action_item(&item.id).unwrap());
+        assert!(!db.delete_action_item(&item.id).unwrap());
     }
 }

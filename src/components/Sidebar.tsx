@@ -2,6 +2,7 @@ import React from "react";
 import {
   Cpu,
   FileAudio,
+  ListChecks,
   Lock,
   PanelLeftClose,
   Plus,
@@ -29,6 +30,7 @@ interface SidebarProps {
   onOpenModels: () => void;
   onOpenSettings: () => void;
   strictLocalOnly: boolean;
+  overdueActionCount?: number;
 }
 
 function groupMeetings(items: MeetingSummary[]) {
@@ -450,6 +452,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
   onOpenModels,
   onOpenSettings,
   strictLocalOnly,
+  overdueActionCount = 0,
 }) => {
   if (!isOpen) return null;
 
@@ -480,6 +483,19 @@ export const Sidebar: React.FC<SidebarProps> = ({
         onSearchChange={onSearchChange}
         onSelectTag={onSelectTag}
       />
+      {overdueActionCount > 0 && (
+        <div className="px-3.5 pb-1.5">
+          <div
+            className="flex items-center gap-1.5 text-[12px] font-medium"
+            style={{ color: "var(--recording)" }}
+            title="Open action items past their due date"
+          >
+            <ListChecks className="w-3.5 h-3.5 shrink-0" />
+            {overdueActionCount} overdue{" "}
+            {overdueActionCount === 1 ? "action item" : "action items"}
+          </div>
+        </div>
+      )}
       <SidebarMeetingList
         groups={groups}
         hasFilter={hasFilter}

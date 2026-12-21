@@ -66,13 +66,38 @@ pub fn build_webhook_payload(format: &str, payload: &SyncPayload, is_update: boo
                     }
                 }));
             }
+            if !payload.action_items_markdown.trim().is_empty() {
+                for chunk in split_chunks(payload.action_items_markdown.trim(), 2900)
+                    .into_iter()
+                    .take(5)
+                {
+                    blocks.push(json!({
+                        "type": "section",
+                        "text": {
+                            "type": "mrkdwn",
+                            "text": chunk
+                        }
+                    }));
+                }
+            }
             json!({
                 "text": format!("{}: {}", payload.title, payload.duration_formatted),
                 "blocks": blocks
             })
         }
         "discord" => {
-            let description: String = payload.enhanced_notes.trim().chars().take(4000).collect();
+            let description: String = if payload.action_items_markdown.trim().is_empty() {
+                payload.enhanced_notes.trim().chars().take(4000).collect()
+            } else {
+                format!(
+                    "{}\n\n{}",
+                    payload.enhanced_notes.trim(),
+                    payload.action_items_markdown.trim()
+                )
+                .chars()
+                .take(4000)
+                .collect()
+            };
             let mut fields = vec![json!({
                 "name": "Duration",
                 "value": payload.duration_formatted,
@@ -119,6 +144,7 @@ pub fn build_webhook_payload(format: &str, payload: &SyncPayload, is_update: boo
                 "tags": payload.tags,
                 "speakers": payload.speakers,
                 "enhancedNotes": payload.enhanced_notes,
+                "actionItemsMarkdown": payload.action_items_markdown,
             }
         }),
     }
@@ -206,6 +232,7 @@ pub async fn test_connection(
         tags: vec!["test".into()],
         speakers: vec!["You".into()],
         enhanced_notes: "## Overview\nConnection test from Folio by Za-Labs.".into(),
+        action_items_markdown: String::new(),
     };
     let body = build_webhook_payload(format, &sample, false);
     let headers = build_auth_headers(config, secret).map_err(|e| AppError::Sync(e.message))?;
@@ -312,6 +339,7 @@ mod tests {
             tags: vec!["eng".into(), "arch".into()],
             speakers: vec!["You".into(), "Elena".into()],
             enhanced_notes: "## Decisions\nUse Rust reqwest.".into(),
+            action_items_markdown: "## Action Items\n\n- [ ] **Elena:** Ship it".into(),
         }
     }
 

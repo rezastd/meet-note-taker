@@ -1,6 +1,7 @@
-use crate::db::{MeetingDetail, QaMessage, Template};
+use crate::db::{ActionItemDraft, MeetingDetail, QaMessage, Template};
 use crate::export::format_timestamp_ms;
 use crate::llm::client::ChatMessage;
+use serde::Deserialize;
 use std::collections::HashMap;
 
 pub fn format_transcript_for_llm(meeting: &MeetingDetail) -> String {
@@ -304,6 +305,181 @@ pub fn build_live_update_messages(meeting: &MeetingDetail, template: &Template) 
     ]
 }
 
+/// Parses an `MM:SS` or `HH:MM:SS` evidence timestamp into milliseconds.
+/// Mirrors the frontend parser: elapsed minutes may exceed 59 in the
+/// two-part form; seconds (and minutes in the three-part form) must be < 60.
+pub fn parse_timestamp_to_ms(raw: &str) -> Option<i64> {
+    let parts: Vec<&str> = raw.trim().split(':').collect();
+    let parse_part = |s: &str, exact_len: Option<usize>| -> Option<i64> {
+        if s.is_empty()
+            || !s.chars().all(|c| c.is_ascii_digit())
+            || exact_len.is_some_and(|len| s.len() != len)
+        {
+            return None;
+        }
+        s.parse::<i64>().ok()
+    };
+    let seconds = match parts.as_slice() {
+        [mins, secs] => {
+            let mins = parse_part(mins, None)?;
+            let secs = parse_part(secs, Some(2))?;
+            if secs >= 60 {
+                return None;
+            }
+            mins * 60 + secs
+        }
+        [hours, mins, secs] => {
+            let hours = parse_part(hours, None)?;
+            let mins = parse_part(mins, Some(2))?;
+            let secs = parse_part(secs, Some(2))?;
+            if mins >= 60 || secs >= 60 {
+                return None;
+            }
+            hours * 3600 + mins * 60 + secs
+        }
+        _ => return None,
+    };
+    Some(seconds * 1000)
+}
+
+pub fn build_action_items_messages(meeting: &MeetingDetail) -> Vec<ChatMessage> {
+    let speaker_names: Vec<String> = meeting
+        .speakers
+        .iter()
+        .map(|s| s.display_name.trim().to_string())
+        .filter(|s| !s.is_empty())
+        .collect();
+    let meeting_date = meeting.created_at.chars().take(10).collect::<String>();
+    let system_prompt = format!(
+        "You extract action items from a meeting. Output ONLY a JSON object, no prose, no code fences:\n\
+         {{\"items\": [{{\"title\": \"...\", \"owner\": \"...\", \"due\": \"YYYY-MM-DD\", \"evidence\": \"MM:SS\"}}]}}\n\
+         Rules:\n\
+         - Include ONLY commitments explicitly agreed in the notes or transcript. Never invent tasks, owners, or dates.\n\
+         - title: one short imperative phrase (max 120 characters) describing the commitment.\n\
+         - owner: the exact display name of the responsible speaker from this list: [{}]. Use null when nobody was assigned.\n\
+         - due: a specific calendar date ONLY when one was stated; resolve relative dates against the meeting date {}. Fuzzy dates like \"next week\" or \"soon\" must be null.\n\
+         - evidence: the [MM:SS] timestamp where the commitment was made, or null.\n\
+         - When there are no commitments, output {{\"items\": []}}.",
+        speaker_names.join(", "),
+        meeting_date,
+    );
+
+    let notes_context = if !meeting.enhanced_notes.trim().is_empty() {
+        meeting.enhanced_notes.trim()
+    } else {
+        meeting.manual_notes.trim()
+    };
+    let transcript = format_transcript_for_llm(meeting);
+    let user_prompt = format!(
+        "Meeting Title: {}\nMeeting Date: {}\n\n=== NOTES ===\n{}\n\n=== TRANSCRIPT ===\n{}",
+        meeting.title,
+        meeting_date,
+        if notes_context.is_empty() { "(none)" } else { notes_context },
+        transcript,
+    );
+
+    vec![
+        ChatMessage {
+            role: "system".into(),
+            content: system_prompt,
+        },
+        ChatMessage {
+            role: "user".into(),
+            content: user_prompt,
+        },
+    ]
+}
+
+#[derive(Debug, Deserialize)]
+struct RawActionItem {
+    title: Option<String>,
+    owner: Option<String>,
+    due: Option<String>,
+    evidence: Option<String>,
+}
+
+#[derive(Debug, Deserialize)]
+struct RawActionItemsResponse {
+    items: Option<Vec<RawActionItem>>,
+}
+
+/// Parses the strict-JSON extraction response into drafts. Returns `None`
+/// when the response is not parseable JSON with an `items` array (callers
+/// must leave stored items untouched in that case); individual malformed
+/// rows are dropped, valid rows survive. Owners are resolved against the
+/// meeting's speakers (exact, then case-insensitive); unmatched free text
+/// is kept as `owner_name` with no speaker key.
+pub fn parse_action_item_drafts(
+    raw: &str,
+    meeting: &MeetingDetail,
+) -> Option<Vec<ActionItemDraft>> {
+    let trimmed = raw.trim();
+    let unfenced = trimmed
+        .strip_prefix("```json")
+        .or_else(|| trimmed.strip_prefix("```"))
+        .map(str::trim)
+        .unwrap_or(trimmed);
+    let start = unfenced.find('{')?;
+    let end = unfenced.rfind('}')?;
+    if end < start {
+        return None;
+    }
+    let parsed: RawActionItemsResponse = serde_json::from_str(&unfenced[start..=end]).ok()?;
+    let items = parsed.items?;
+
+    let mut drafts = Vec::new();
+    for item in items {
+        let Some(title_raw) = item.title else { continue };
+        let title = title_raw.trim().to_string();
+        if title.is_empty() {
+            continue;
+        }
+        let title: String = title.chars().take(300).collect();
+
+        let owner_raw = item.owner.as_deref().map(str::trim).unwrap_or("");
+        let (owner_speaker_key, owner_name) = if owner_raw.is_empty() {
+            (None, None)
+        } else {
+            let matched = meeting
+                .speakers
+                .iter()
+                .find(|s| s.display_name == owner_raw)
+                .or_else(|| {
+                    meeting
+                        .speakers
+                        .iter()
+                        .find(|s| s.display_name.eq_ignore_ascii_case(owner_raw))
+                });
+            match matched {
+                Some(speaker) => (
+                    Some(speaker.speaker_key.clone()),
+                    Some(speaker.display_name.clone()),
+                ),
+                None => (None, Some(owner_raw.to_string())),
+            }
+        };
+
+        let due_date = item.due.as_deref().and_then(|raw_due| {
+            chrono::NaiveDate::parse_from_str(raw_due.trim(), "%Y-%m-%d")
+                .ok()
+                .map(|d| d.format("%Y-%m-%d").to_string())
+        });
+        let evidence_start_ms = item
+            .evidence
+            .as_deref()
+            .and_then(parse_timestamp_to_ms);
+
+        drafts.push(ActionItemDraft {
+            title,
+            owner_speaker_key,
+            owner_name,
+            due_date,
+            evidence_start_ms,
+        });
+    }
+    Some(drafts)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -354,6 +530,7 @@ mod tests {
                 pass: "live".into(),
             }],
             qa_messages: vec![],
+            action_items: vec![],
         };
         let tpl = Template {
             id: "tpl-general".into(),
@@ -380,5 +557,97 @@ mod tests {
         );
         assert_eq!(sanitize_generated_title("   "), None);
         assert_eq!(sanitize_generated_title("A"), None);
+    }
+
+    fn meeting_with_speakers() -> MeetingDetail {
+        let mut meeting = build_live_update_prompt_preserving_notes_helper_meeting();
+        meeting.speakers.push(Speaker {
+            id: "s2".into(),
+            meeting_id: "m1".into(),
+            speaker_key: "remote_0".into(),
+            display_name: "Elena Park".into(),
+            color: "#3B6E8C".into(),
+        });
+        meeting
+    }
+
+    fn build_live_update_prompt_preserving_notes_helper_meeting() -> MeetingDetail {
+        MeetingDetail {
+            id: "m1".into(),
+            title: "Sprint Sync".into(),
+            created_at: "2026-12-16T10:00:00Z".into(),
+            updated_at: "2026-12-16T10:05:00Z".into(),
+            duration_secs: 0,
+            status: "ready".into(),
+            audio_path: None,
+            local_only: false,
+            language: "auto".into(),
+            summary_language: "same".into(),
+            template_id: "tpl-general".into(),
+            manual_notes: "".into(),
+            enhanced_notes: "## Next steps\n- Elena sends pricing".into(),
+            source_type: "live".into(),
+            tags: vec![],
+            speakers: vec![Speaker {
+                id: "s1".into(),
+                meeting_id: "m1".into(),
+                speaker_key: "you".into(),
+                display_name: "You".into(),
+                color: "#1F5E4B".into(),
+            }],
+            segments: vec![],
+            qa_messages: vec![],
+            action_items: vec![],
+        }
+    }
+
+    #[test]
+    fn parses_timestamp_evidence() {
+        assert_eq!(parse_timestamp_to_ms("04:12"), Some(252_000));
+        assert_eq!(parse_timestamp_to_ms("04:05"), Some(245_000));
+        assert_eq!(parse_timestamp_to_ms("1:02:03"), Some(3_723_000));
+        assert_eq!(parse_timestamp_to_ms("75:30"), Some(4_530_000));
+        assert_eq!(parse_timestamp_to_ms("99:99"), None);
+        assert_eq!(parse_timestamp_to_ms("1:60:00"), None);
+        assert_eq!(parse_timestamp_to_ms("12:5"), None);
+        assert_eq!(parse_timestamp_to_ms("soon"), None);
+    }
+
+    #[test]
+    fn parses_action_item_drafts_from_fenced_json() {
+        let meeting = meeting_with_speakers();
+        let raw = "```json\n{\"items\": [\n  {\"title\": \"Send pricing page\", \"owner\": \"elena park\", \"due\": \"2026-12-24\", \"evidence\": \"04:12\"},\n  {\"title\": \"Book venue\", \"owner\": \"the team\", \"due\": \"next week\", \"evidence\": \"bogus\"},\n  {\"title\": \"  \", \"owner\": null, \"due\": null, \"evidence\": null}\n]}\n```";
+        let drafts = parse_action_item_drafts(raw, &meeting).unwrap();
+        assert_eq!(drafts.len(), 2);
+
+        assert_eq!(drafts[0].title, "Send pricing page");
+        assert_eq!(drafts[0].owner_speaker_key.as_deref(), Some("remote_0"));
+        assert_eq!(drafts[0].owner_name.as_deref(), Some("Elena Park"));
+        assert_eq!(drafts[0].due_date.as_deref(), Some("2026-12-24"));
+        assert_eq!(drafts[0].evidence_start_ms, Some(252_000));
+
+        assert_eq!(drafts[1].owner_speaker_key, None);
+        assert_eq!(drafts[1].owner_name.as_deref(), Some("the team"));
+        assert_eq!(drafts[1].due_date, None);
+        assert_eq!(drafts[1].evidence_start_ms, None);
+    }
+
+    #[test]
+    fn malformed_extraction_responses_return_none() {
+        let meeting = meeting_with_speakers();
+        assert!(parse_action_item_drafts("not json at all", &meeting).is_none());
+        assert!(parse_action_item_drafts("{\"done\": true}", &meeting).is_none());
+        assert!(parse_action_item_drafts("{\"items\": \"nope\"}", &meeting).is_none());
+        let empty = parse_action_item_drafts("{\"items\": []}", &meeting).unwrap();
+        assert!(empty.is_empty());
+    }
+
+    #[test]
+    fn extraction_prompt_lists_speakers_and_strict_json_rules() {
+        let meeting = meeting_with_speakers();
+        let msgs = build_action_items_messages(&meeting);
+        assert!(msgs[0].content.contains("Elena Park"));
+        assert!(msgs[0].content.contains("ONLY a JSON object"));
+        assert!(msgs[1].content.contains("Meeting Date: 2026-12-16"));
     }
 }

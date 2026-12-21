@@ -554,6 +554,9 @@ fn build_page_blocks(payload: &SyncPayload, include_metadata_callout: bool) -> V
         }));
     }
     blocks.extend(markdown_to_notion_blocks(&payload.enhanced_notes));
+    if !payload.action_items_markdown.trim().is_empty() {
+        blocks.extend(markdown_to_notion_blocks(&payload.action_items_markdown));
+    }
     blocks
 }
 
@@ -863,6 +866,7 @@ mod tests {
             tags: vec!["eng".into(), "q4,plan".into()],
             speakers: vec!["You".into(), "Elena".into()],
             enhanced_notes: "## Overview\nDone.".into(),
+            action_items_markdown: String::new(),
         };
 
         let (props, mapped_extra) = build_database_properties(&schema, &payload);
