@@ -2,6 +2,7 @@ use crate::db::{AppSettings, Database, MeetingDetail};
 use crate::error::AppError;
 use crate::llm::client::stream_chat_completion_cancelable;
 use crate::llm::prompts::build_live_update_messages;
+use crate::sync::SyncManager;
 use crate::ConfigRevisions;
 use chrono::Utc;
 use serde::Serialize;
@@ -60,6 +61,7 @@ impl LiveLlmKey {
 pub fn spawn_live_notes_worker(
     app: AppHandle,
     db: Arc<Database>,
+    sync_manager: Arc<SyncManager>,
     meeting_id: String,
     stop_flag: Arc<AtomicBool>,
     pause_flag: Arc<AtomicBool>,
@@ -316,6 +318,11 @@ pub fn spawn_live_notes_worker(
                             message: None,
                         },
                     );
+                    // Mid-meeting auto-sync: push fresh live notes to Auto-sync
+                    // destinations now (DESIGN.md §10, Q1-C/Q3). Debounce 0 —
+                    // the live-notes interval is the cadence and content-hash
+                    // dedup skips unchanged notes.
+                    sync_manager.schedule_auto_sync(app.clone(), db.clone(), meeting_id.clone(), 0);
                 }
                 Ok(_) => {}
                 Err(AppError::Cancelled) => {

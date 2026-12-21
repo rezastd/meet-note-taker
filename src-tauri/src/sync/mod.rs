@@ -228,10 +228,22 @@ impl SyncManager {
     }
 
     pub async fn sync_meeting_auto(self: &Arc<Self>, app: &AppHandle, db: &Database, meeting_id: &str) {
+        self.sync_meeting_auto_with(Some(app), db, meeting_id).await;
+    }
+
+    async fn sync_meeting_auto_with(
+        self: &Arc<Self>,
+        app: Option<&AppHandle>,
+        db: &Database,
+        meeting_id: &str,
+    ) {
         let Ok(meeting) = db.get_meeting(meeting_id) else {
             return;
         };
-        if meeting.status == "recording" || meeting.enhanced_notes.trim().is_empty() {
+        // Recording is allowed: live notes update mid-meeting and sync as they
+        // land (DESIGN.md §10, Q1-C/Q3). Toggle, tag filter, local-only, and
+        // content-hash dedup gates still apply in sync_meeting_to_target_inner.
+        if meeting.enhanced_notes.trim().is_empty() {
             return;
         }
         let Ok(targets) = db.list_sync_targets() else {
@@ -245,7 +257,7 @@ impl SyncManager {
                 continue;
             }
             let _ = self
-                .sync_meeting_to_target(app, db, meeting_id, &target.id, false)
+                .sync_meeting_to_target_with(app, db, meeting_id, &target.id, false)
                 .await;
         }
     }
@@ -381,6 +393,18 @@ impl SyncManager {
         target_id: &str,
         force: bool,
     ) -> AppResult<Option<MeetingSyncState>> {
+        self.sync_meeting_to_target_with(Some(app), db, meeting_id, target_id, force)
+            .await
+    }
+
+    async fn sync_meeting_to_target_with(
+        self: &Arc<Self>,
+        app: Option<&AppHandle>,
+        db: &Database,
+        meeting_id: &str,
+        target_id: &str,
+        force: bool,
+    ) -> AppResult<Option<MeetingSyncState>> {
         let key = (meeting_id.to_string(), target_id.to_string());
         {
             let mut guard = self.in_flight.lock().unwrap();
@@ -400,14 +424,16 @@ impl SyncManager {
 
     async fn sync_meeting_to_target_inner(
         &self,
-        app: &AppHandle,
+        app: Option<&AppHandle>,
         db: &Database,
         meeting_id: &str,
         target_id: &str,
         force: bool,
     ) -> AppResult<Option<MeetingSyncState>> {
         let meeting = db.get_meeting(meeting_id)?;
-        if (!force && meeting.status == "recording") || meeting.enhanced_notes.trim().is_empty() {
+        // No recording-state refusal: live notes sync mid-meeting on the auto
+        // path (DESIGN.md §10). `force` only bypasses content-hash dedup.
+        if meeting.enhanced_notes.trim().is_empty() {
             return Ok(None);
         }
 
@@ -557,19 +583,21 @@ impl SyncManager {
 }
 
 fn emit_sync_updated(
-    app: &AppHandle,
+    app: Option<&AppHandle>,
     meeting_id: &str,
     target_id: &str,
     state: Option<MeetingSyncState>,
 ) {
-    let _ = app.emit(
-        "meeting-sync-updated",
-        MeetingSyncUpdatedPayload {
-            meeting_id: meeting_id.to_string(),
-            target_id: target_id.to_string(),
-            state,
-        },
-    );
+    if let Some(app) = app {
+        let _ = app.emit(
+            "meeting-sync-updated",
+            MeetingSyncUpdatedPayload {
+                meeting_id: meeting_id.to_string(),
+                target_id: target_id.to_string(),
+                state,
+            },
+        );
+    }
 }
 
 pub fn spawn_retry_worker(app: AppHandle, db: Arc<Database>, sync_manager: Arc<SyncManager>) {
@@ -702,5 +730,121 @@ mod tests {
         };
         assert!(check_sync_network_policy(&cloud_webhook, true).is_err());
         assert!(check_sync_network_policy(&cloud_webhook, false).is_ok());
+    }
+
+    fn recording_meeting_with_notes(db: &Database, local_only: bool) -> MeetingDetail {
+        let m = db
+            .create_meeting(Some("Live Meeting".into()), "live", local_only, None, None, None)
+            .unwrap();
+        db.update_meeting_fields(
+            &m.id,
+            None,
+            None,
+            Some("# Live notes".into()),
+            None,
+            None,
+            None,
+            None,
+            None,
+        )
+        .unwrap();
+        db.set_meeting_audio_and_status(&m.id, None, Some(60), "recording")
+            .unwrap();
+        db.get_meeting(&m.id).unwrap()
+    }
+
+    fn notion_target(db: &Database, auto_sync: bool, filter_tags: Vec<String>) -> SyncTarget {
+        db.upsert_sync_target(crate::db::SyncTargetInput {
+            id: None,
+            kind: "notion".into(),
+            name: "Notion".into(),
+            enabled: true,
+            auto_sync,
+            filter_tags,
+            config: json!({ "targetId": "12345678-90ab-cdef-1234-567890abcdef" }),
+            secret: None,
+            clear_secret: None,
+        })
+        .unwrap()
+    }
+
+    #[tokio::test]
+    async fn auto_sync_during_recording_reaches_policy_gate_for_local_only_meeting() {
+        // Proves the recording-state refusal is gone on the auto path: the
+        // local-only meeting gets a skipped_local state instead of silence.
+        let db = Database::open_in_memory().unwrap();
+        let m = recording_meeting_with_notes(&db, true);
+        let target = notion_target(&db, true, vec![]);
+        let sm = Arc::new(SyncManager::new());
+
+        sm.sync_meeting_auto_with(None, &db, &m.id).await;
+
+        let state = db
+            .get_meeting_sync_state(&m.id, &target.id)
+            .unwrap()
+            .expect("recording auto-sync should reach the network-policy gate");
+        assert_eq!(state.status, "skipped_local");
+    }
+
+    #[tokio::test]
+    async fn auto_sync_during_recording_dedups_unchanged_notes() {
+        // Unchanged content must short-circuit on the hash before any network
+        // call, including while recording.
+        let db = Database::open_in_memory().unwrap();
+        let m = recording_meeting_with_notes(&db, false);
+        let target = notion_target(&db, true, vec![]);
+        let fresh_target = db.get_sync_target(&target.id).unwrap();
+        let payload = build_sync_payload(&db, &m);
+        let hash = compute_content_hash(&payload, &fresh_target);
+        db.upsert_meeting_sync_state(
+            &m.id,
+            &target.id,
+            "synced",
+            Some("page-1"),
+            Some("https://notion.so/page-1"),
+            Some(&hash),
+            Some("2026-01-01T00:00:00Z"),
+            None,
+            0,
+            None,
+        )
+        .unwrap();
+
+        let sm = Arc::new(SyncManager::new());
+        let result = sm
+            .sync_meeting_to_target_with(None, &db, &m.id, &target.id, false)
+            .await
+            .unwrap()
+            .expect("dedup should return the existing synced state");
+
+        assert_eq!(result.status, "synced");
+        assert_eq!(result.remote_id.as_deref(), Some("page-1"));
+    }
+
+    #[tokio::test]
+    async fn auto_sync_during_recording_skips_toggle_off_tag_mismatch_and_empty_notes() {
+        let db = Database::open_in_memory().unwrap();
+        let m = recording_meeting_with_notes(&db, false);
+        let off = notion_target(&db, false, vec![]);
+        let tagged = notion_target(&db, true, vec!["sales".into()]);
+        let sm = Arc::new(SyncManager::new());
+
+        sm.sync_meeting_auto_with(None, &db, &m.id).await;
+
+        assert!(db.get_meeting_sync_state(&m.id, &off.id).unwrap().is_none());
+        assert!(db
+            .get_meeting_sync_state(&m.id, &tagged.id)
+            .unwrap()
+            .is_none());
+
+        // No enhanced notes yet -> nothing to sync, recording or not.
+        let empty = db
+            .create_meeting(Some("Empty".into()), "live", false, None, None, None)
+            .unwrap();
+        db.set_meeting_audio_and_status(&empty.id, None, Some(60), "recording")
+            .unwrap();
+        let on = notion_target(&db, true, vec![]);
+        sm.sync_meeting_auto_with(None, &db, &empty.id).await;
+        assert!(db.get_meeting_sync_state(&empty.id, &on.id).unwrap().is_none());
     }
 }

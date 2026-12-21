@@ -173,7 +173,7 @@ export const SyncPopover: React.FC<SyncPopoverProps> = ({
               }}
             >
               {meeting.status === "recording"
-                ? "Auto-sync runs once recording and enhancement finish."
+                ? "Auto-sync runs as live notes are generated, and again when recording finishes."
                 : "Generate Enhanced Notes first to enable syncing."}
             </div>
           ) : (
@@ -185,8 +185,8 @@ export const SyncPopover: React.FC<SyncPopoverProps> = ({
                   color: "var(--ink-secondary)",
                 }}
               >
-                Recording in progress — sync live notes manually now, or wait for auto-sync when
-                recording stops.
+                Recording in progress — live notes sync automatically as they update to
+                destinations with Auto-sync on. You can also sync manually now.
               </div>
             )
           )}

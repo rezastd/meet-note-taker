@@ -278,6 +278,7 @@ fn merge_speakers(
 
 #[tauri::command]
 fn update_transcript_segment(
+    app: AppHandle,
     state: State<'_, AppState>,
     meeting_id: String,
     segment_id: String,
@@ -287,11 +288,19 @@ fn update_transcript_segment(
     let seg = state
         .db
         .update_transcript_segment(&meeting_id, &segment_id, text, speaker_key)?;
-    if let Ok(settings) = state.db.get_settings() {
-        if !settings.obsidian_vault_path.trim().is_empty() {
-            if let Ok(detail) = state.db.get_meeting(&meeting_id) {
+    if let Ok(detail) = state.db.get_meeting(&meeting_id) {
+        if let Ok(settings) = state.db.get_settings() {
+            if !settings.obsidian_vault_path.trim().is_empty() {
                 let _ = sync_to_obsidian(&detail, &settings.obsidian_vault_path);
             }
+        }
+        // Speaker/text fixes can change the sync payload; re-sync debounced.
+        // During recording the next live-notes write syncs instead (same guard
+        // as the other meeting-edit paths).
+        if detail.status != "recording" && !detail.enhanced_notes.trim().is_empty() {
+            state
+                .sync_manager
+                .schedule_auto_sync(app, state.db.clone(), meeting_id, 3000);
         }
     }
     Ok(seg)
@@ -470,6 +479,7 @@ async fn start_recording(
     spawn_live_notes_worker(
         app.clone(),
         state.db.clone(),
+        state.sync_manager.clone(),
         meeting.id.clone(),
         handle.stop_flag(),
         handle.pause_flag(),
@@ -767,14 +777,17 @@ async fn retranscribe_meeting(
     state: State<'_, AppState>,
     meeting_id: String,
 ) -> AppResult<()> {
+    // Same post-meeting automation as a fresh recording: auto-enhance/auto-title
+    // (when enabled) regenerate from the new transcript, then auto-sync fires
+    // (DESIGN.md §10 gap #2).
     run_post_meeting_transcription(
         &app,
         &state.db,
         &state.app_data_dir,
         &meeting_id,
-        None,
-        None,
-        false,
+        Some(state.active_streams.clone()),
+        Some(state.sync_manager.clone()),
+        true,
     )
     .await
 }

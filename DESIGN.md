@@ -108,3 +108,59 @@ Configured in `src/styles/tokens.css` with `system`, `light`, and `dark` theme m
   - `models/`: `catalog.rs` and `manager.rs`.
 - **`src-tauri/macos/sck_audio.swift`:** Standalone Swift ScreenCaptureKit audio capture helper compiled by `src-tauri/build.rs` on macOS.
 - **`src/`:** `App.tsx`, `types.ts`, `lib/tauri.ts`, `lib/languages.ts`, `styles/tokens.css`, `styles/app.css`, and `components/` (`Sidebar.tsx`, `MeetingWorkspace.tsx`, `RightDrawer.tsx`, `RecordingBar.tsx`, `SettingsModal.tsx`, `ModelManagerModal.tsx`, `OnboardingWizard.tsx`, `MeetingDetectedBanner.tsx`).
+
+---
+
+## 10. Notion Auto-Sync — Decision Record (Final)
+
+> **Status: Final.** Accepted by the user on 2026-12-21 ("yes, accepted") after Q1–Q5 settled. Implementation still requires a separate explicit request.
+
+### 10.1 Current state (verified in code, 2026-12-21)
+
+Auto-sync already exists end-to-end; the report "I have to sync manually" therefore comes from a specific trigger/gate path, not a missing feature:
+
+- **Per-target opt-in:** `SyncTarget.auto_sync` (`src-tauri/src/db.rs`, DB default `1`); Settings → Sync & Integrations checkbox "Auto-sync when notes update" defaults **on** for new targets (`src/components/settings/SyncTab.tsx`). Manual sync (`sync_meeting_now`) ignores the toggle but requires the target enabled + tag-filter match.
+- **Engine:** `SyncManager::schedule_auto_sync` / `sync_meeting_auto` (`src-tauri/src/sync/mod.rs`) fire only when: target enabled **and** `auto_sync` on, tag filter matches, meeting status is not `recording`, enhanced notes non-empty. Strict-local / per-meeting `local_only` yields `skipped_local`; content-hash dedup skips unchanged notes; failures retry with backoff (max 5).
+- **Trigger points today:** manual Enhance (`enhance_meeting_notes`, `src-tauri/src/lib.rs:857`); meeting edits to title/notes/tags or turning local-only off (`update_meeting`, 3 s debounce); speaker rename/merge (3 s debounce); stop-recording (`schedule_sync_if_notes_exist`) and the post-meeting automation that runs after auto-enhance + auto-title (`src-tauri/src/stt/pipeline.rs:996`) — this last path covers both recorded and imported meetings, since import spawns the same pipeline with a sync manager attached.
+- **Known gaps (candidate causes of manual-only behaviour):**
+  1. **Live notes during recording never auto-sync:** live-notes generation writes `enhanced_notes` mid-meeting, but the `status == "recording"` guard skips auto-sync; only manual sync works until recording stops and the final pass completes.
+  2. **Manual retranscribe never auto-syncs:** `retranscribe_meeting` passes `sync_manager = None` and `allow_post_automation = false` (`src-tauri/src/lib.rs:770`).
+  3. **Transcript-segment edits don't schedule sync** (`update_transcript_segment` syncs Obsidian only), so a Notion page can go stale after transcript/speaker fixes until another trigger fires.
+  4. **User-side state the repo cannot show:** an existing target saved with Auto-sync off, a tag filter that doesn't match, or a local-only/strict-local meeting would each silently produce "manual only" behaviour.
+
+### 10.2 Settled decisions
+
+- [x] **Q1 — Meaning of "auto sync after automatic notes are generated" (settled): A + C.** (A) After the meeting finishes, auto-sync to targets with Auto-sync on, closing trigger gaps (retranscribe, transcript edits) so it fires reliably; per-target toggle, tag filters, and local-only/strict-local protection stay in force. (C) Additionally, during recording, sync as live notes update. B (ignore the toggle) rejected.
+- [x] **Q2 — User's generation path (settled): live notes during recording.** This is gap #1 (§10.1): live-notes writes land while `status == "recording"`, where auto-sync is currently refused, leaving manual sync as the only mid-meeting option. Whether Auto-sync is currently checked on the user's existing Notion target was not confirmed; implementation keeps the toggle (Q1), so verification must confirm the live-sync path with the toggle on.
+- [x] **Q3 — Live-sync cadence during recording (settled): A — sync on every live-notes write.** Live-notes interval (30 s–3 m, default 1 m) is the cadence; content-hash dedup skips unchanged notes, so no separate coalescing timer. Final post-meeting sync (Q1-A) still runs after stop/final pass.
+- [x] **Q4 — Failure behaviour (settled): A — keep current behaviour.** Background retry with backoff (30 s → 2 m → 10 m → 30 m → 1 h, max 5), state visible in the Sync popover, no new notification/toast surface.
+- [x] **Q5 — Done criteria (settled): A — automated tests + suites green + one live in-app check by the user.** Rust tests prove the new triggering behaviour; `cargo test` and frontend typecheck/build green; user confirms on a real recording (live notes on, Auto-sync checked) that the Notion page updates mid-meeting and again after stop. Live Notion verification cannot be done from the repo (token lives in the user's app keychain).
+
+### 10.3 Unresolved decisions
+
+_None — Q1–Q5 settled; §10.4 accepted by the user on 2026-12-21._
+
+### 10.4 Scope contract
+
+**Goal:** notes generated automatically during a recording sync to Notion automatically — mid-meeting as live notes update, and a final sync after stop — with no manual step, for targets with Auto-sync on.
+
+**In scope (artifact boundary):**
+
+- `src-tauri/src/llm/live_notes.rs` + its spawn site in `src-tauri/src/lib.rs`: schedule auto-sync after each live-notes write that lands during recording.
+- `src-tauri/src/sync/mod.rs`: allow the *auto* path during `recording` (manual/`force` semantics unchanged); existing gates stay — `enabled`, `auto_sync`, tag filter, non-empty notes, strict-local/local-only → `skipped_local`, content-hash dedup, in-flight guard, retry backoff.
+- `src-tauri/src/lib.rs`: `retranscribe_meeting` passes the sync manager instead of `None`; `update_transcript_segment` schedules auto-sync (closes §10.1 gaps #2–#3). Post-meeting automation, stop-recording, Enhance, and meeting-edit triggers already schedule and are unchanged except as needed by the recording-guard relaxation.
+- `src/components/workspace/SyncPopover.tsx`: copy that currently says auto-sync waits for recording to finish / sync live notes manually.
+- Rust tests for the above in `src-tauri/src/sync/mod.rs` (and callers as needed).
+
+**Out of scope:** removing/ignoring the per-target Auto-sync toggle (Q1-B rejected); a coalescing timer beyond the live-notes interval (Q3-B rejected); new failure notifications/toasts (Q4-B/C rejected); Notion API/payload changes; webhook behaviour changes; §9 audio-import decisions (separate interview, still Draft).
+
+**Done means:**
+
+- [ ] Automated Rust tests: recording-state live auto-sync fires for an Auto-sync target; toggle-off, tag-mismatch, and local-only targets still skip during recording; unchanged notes dedup; retranscribe and transcript-edit paths schedule a sync.
+- [ ] `cargo test --manifest-path src-tauri/Cargo.toml` green; `npm run typecheck` and `npm run build` green.
+- [ ] User live check: real recording, live notes on, Auto-sync checked on the Notion target — page updates mid-meeting and again after stop.
+- [x] This section accepted → Final.
+
+**Constraints / risks:** each mid-meeting sync rewrites the Notion page's blocks (existing page-target behaviour); in-flight guard + debounce prevent overlap, but collaborators may briefly see partial notes — inherent to Q1-C. Live-notes interval (≥30 s) bounds write frequency, well under Notion rate limits. Auto-sync checkbox state on the user's existing target is unconfirmed (Q2); the live check requires it on.
+
+**Non-goals:** syncing meetings with no generated notes; syncing local-only meetings; guaranteeing delivery after max retries (surfaced in Sync popover per Q4).
