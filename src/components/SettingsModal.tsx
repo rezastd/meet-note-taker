@@ -10,6 +10,8 @@ import { AudioTab } from "./settings/AudioTab";
 import { TemplatesTab } from "./settings/TemplatesTab";
 import { SyncTab } from "./settings/SyncTab";
 import { PrivacyTab } from "./settings/PrivacyTab";
+import { AboutTab } from "./settings/AboutTab";
+import type { UseUpdaterReturn } from "../useUpdater";
 import type { SyncTarget } from "../types";
 
 interface SettingsModalProps {
@@ -20,6 +22,7 @@ interface SettingsModalProps {
   templates: Template[];
   activeRecordingLocalOnly?: boolean;
   syncTargets: SyncTarget[];
+  updater?: UseUpdaterReturn;
   onSettingsUpdated: (s: AppSettings) => void;
   onTemplatesUpdated: (t: Template[]) => void;
   onSyncTargetsUpdated: (targets: SyncTarget[]) => void;
@@ -33,6 +36,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
   templates,
   activeRecordingLocalOnly = false,
   syncTargets,
+  updater,
   onSettingsUpdated,
   onTemplatesUpdated,
   onSyncTargetsUpdated,
@@ -98,6 +102,24 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
     if (typeof selected === "string") {
       setForm((f) => ({ ...f, obsidianVaultPath: selected }));
     }
+  };
+
+  const handlePickBackupFolder = async () => {
+    if (!isTauriEnv()) return;
+    const selected = await open({ directory: true, multiple: false });
+    if (typeof selected === "string") {
+      setForm((f) => ({ ...f, backupFolder: selected }));
+    }
+  };
+
+  const handlePickBackupFile = async (): Promise<string | null> => {
+    if (!isTauriEnv()) return null;
+    const selected = await open({
+      directory: false,
+      multiple: false,
+      filters: [{ name: "Folio backup", extensions: ["folio-backup", "enc", "zip"] }],
+    });
+    return typeof selected === "string" ? selected : null;
   };
 
   const handleCreateTemplate = async (tpl: {
@@ -246,7 +268,13 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
             <PrivacyTab
               form={form}
               onChangeForm={setForm}
+              onPickBackupFolder={handlePickBackupFolder}
+              onPickBackupFile={handlePickBackupFile}
             />
+          )}
+
+          {tab === "about" && (
+            <AboutTab updater={updater} strictLocalOnly={form.strictLocalOnly} />
           )}
         </div>
 

@@ -3,6 +3,7 @@ import { listen, type UnlistenFn } from "@tauri-apps/api/event";
 import type {
   AppSettings,
   AudioDeviceInfo,
+  BackupManifest,
   HardwareInfo,
   MeetingDetail,
   MeetingSummary,
@@ -11,6 +12,7 @@ import type {
   NotionSearchTarget,
   QaMessage,
   RecordingStatus,
+  RestoreReport,
   Speaker,
   SyncBatchSummary,
   SyncTarget,
@@ -74,6 +76,9 @@ const mockSettings: AppSettings = {
   liveNotesIntervalSecs: 60,
   autoEnhanceAfterTranscription: true,
   autoTitleEnabled: true,
+  backupFolder: "",
+  backupInterval: "manual",
+  backupLastAt: "",
 };
 
 const mockMeeting: MeetingDetail = {
@@ -333,6 +338,54 @@ export const api = {
 
   exportMeetingAudio: (meetingId: string, targetPath: string): Promise<void> =>
     invoke("export_meeting_audio", { meetingId, targetPath }),
+
+  createBackup: (params: {
+    destPath: string;
+    passphrase: string | null;
+  }): Promise<BackupManifest> =>
+    isTauriEnv()
+      ? invoke("create_backup", { destPath: params.destPath, passphrase: params.passphrase })
+      : Promise.resolve({
+          appVersion: "0.1.0",
+          schemaVersion: 1,
+          createdAt: new Date().toISOString(),
+          meetingCount: 0,
+          recordingCount: 0,
+          hasAudio: false,
+        }),
+
+  inspectBackup: (params: {
+    path: string;
+    passphrase: string | null;
+  }): Promise<BackupManifest> =>
+    isTauriEnv()
+      ? invoke("inspect_backup", { path: params.path, passphrase: params.passphrase })
+      : Promise.resolve({
+          appVersion: "0.1.0",
+          schemaVersion: 1,
+          createdAt: new Date().toISOString(),
+          meetingCount: 0,
+          recordingCount: 0,
+          hasAudio: false,
+        }),
+
+  restoreBackup: (params: {
+    path: string;
+    passphrase: string | null;
+  }): Promise<RestoreReport> =>
+    isTauriEnv()
+      ? invoke("restore_backup", { path: params.path, passphrase: params.passphrase })
+      : Promise.resolve({
+          manifest: {
+            appVersion: "0.1.0",
+            schemaVersion: 1,
+            createdAt: new Date().toISOString(),
+            meetingCount: 0,
+            recordingCount: 0,
+            hasAudio: false,
+          },
+          preRestorePath: "",
+        }),
 
   getHardwareInfo: (): Promise<HardwareInfo> =>
     isTauriEnv()

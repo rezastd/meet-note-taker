@@ -23,6 +23,7 @@ import {
   SettingsModal,
   Sidebar,
   ToastContainer,
+  UpdateBanner,
 } from "./components";
 import { useAppBootstrap } from "./useAppBootstrap";
 import { useLlmActions } from "./useLlmActions";
@@ -31,6 +32,7 @@ import { useMeetingExports } from "./useMeetingExports";
 import { useRecording } from "./useRecording";
 import { useTauriEvents } from "./useTauriEvents";
 import { useToasts } from "./useToasts";
+import { useUpdater, type UseUpdaterReturn } from "./useUpdater";
 
 function resolveActiveLlmViewState(
   activeId: string | null,
@@ -75,6 +77,7 @@ function AppOverlays({
   onCompleteOnboarding,
   onOpenSettings,
   onCloseModels,
+  updater,
 }: {
   detectedApp: string | null;
   toasts: ToastItem[];
@@ -98,6 +101,7 @@ function AppOverlays({
   onCompleteOnboarding: () => Promise<void>;
   onOpenSettings: () => void;
   onCloseModels: () => void;
+  updater: UseUpdaterReturn;
 }) {
   const deleteDescription = pendingDeleteMeeting
     ? `Permanently delete "${pendingDeleteMeeting.title}", including its notes, transcript, and saved audio recording? This cannot be undone.`
@@ -112,6 +116,8 @@ function AppOverlays({
           onDismiss={onDismissBanner}
         />
       )}
+
+      <UpdateBanner updater={updater} />
 
       <ToastContainer toasts={toasts} onDismiss={onDismissToast} />
 
@@ -135,6 +141,7 @@ function AppOverlays({
             templates={templates}
             activeRecordingLocalOnly={activeRecordingLocalOnly}
             syncTargets={syncTargets}
+            updater={updater}
             onSettingsUpdated={onSettingsUpdated}
             onTemplatesUpdated={onTemplatesUpdated}
             onSyncTargetsUpdated={onSyncTargetsUpdated}
@@ -379,6 +386,11 @@ export function App() {
     llm.qaError
   );
   const prefs = resolveAppPrefs(settings);
+  const updater = useUpdater({
+    strictLocalOnly: prefs.strictLocalOnly,
+    onboardingCompleted: settings?.onboardingCompleted ?? false,
+    isBusy: recording.isRecording || transcriptionProgress !== null,
+  });
   const canResumeMeeting =
     !recording.isRecording && activeMeeting !== null && activeMeeting.status === "ready";
   const activeRecordingLocalOnly =
@@ -520,6 +532,7 @@ export function App() {
         onCompleteOnboarding={meetingActions.completeOnboarding}
         onOpenSettings={() => openSettingsTab("providers")}
         onCloseModels={() => setShowModels(false)}
+        updater={updater}
       />
     </div>
   );

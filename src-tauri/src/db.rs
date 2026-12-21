@@ -3,13 +3,18 @@ use chrono::{DateTime, Duration, Utc};
 use rusqlite::{params, Connection, OptionalExtension};
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeSet, HashMap};
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::sync::Mutex;
 use uuid::Uuid;
 
 pub struct Database {
     conn: Mutex<Connection>,
+    path: Option<PathBuf>,
 }
+
+/// Current SQLite schema version, stored in `PRAGMA user_version`.
+/// Bump when adding a migration in `apply_migrations`.
+pub const SCHEMA_VERSION: i64 = 1;
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -175,6 +180,11 @@ pub struct AppSettings {
     pub live_notes_interval_secs: i64,
     pub auto_enhance_after_transcription: bool,
     pub auto_title_enabled: bool,
+    pub backup_folder: String,
+    /// "manual" | "daily" | "weekly"
+    pub backup_interval: String,
+    /// RFC3339 timestamp of the last successful backup; empty if never.
+    pub backup_last_at: String,
 }
 
 const SPEAKER_COLORS: &[&str] = &[
@@ -227,6 +237,7 @@ impl Database {
         let conn = Connection::open(path)?;
         let db = Self {
             conn: Mutex::new(conn),
+            path: Some(path.to_path_buf()),
         };
         db.init_schema()?;
         Ok(db)
@@ -236,13 +247,142 @@ impl Database {
         let conn = Connection::open_in_memory()?;
         let db = Self {
             conn: Mutex::new(conn),
+            path: None,
         };
         db.init_schema()?;
         Ok(db)
     }
 
+    fn schema_version(conn: &Connection) -> AppResult<i64> {
+        Ok(conn.pragma_query_value(None, "user_version", |row| row.get(0))?)
+    }
+
     fn init_schema(&self) -> AppResult<()> {
         let conn = self.conn.lock().unwrap();
+        self.init_schema_locked(&conn)
+    }
+
+    fn init_schema_locked(&self, conn: &Connection) -> AppResult<()> {
+        let version = Self::schema_version(conn)?;
+        if version > SCHEMA_VERSION {
+            return Err(AppError::InvalidState(format!(
+                "Database schema v{version} is newer than this app supports (v{SCHEMA_VERSION}); refusing to open."
+            )));
+        }
+        if version == 0 {
+            // Legacy or fresh database: `user_version` 0 predates the
+            // migration runner, so the baseline schema applies as-is.
+            self.init_baseline_schema(&conn)?;
+            conn.pragma_update(None, "user_version", SCHEMA_VERSION)?;
+            return Ok(());
+        }
+        if version < SCHEMA_VERSION {
+            self.backup_before_migration(&conn, version)?;
+            Self::apply_migrations(&conn, version)?;
+        }
+        Self::seed_builtin_templates(&conn)?;
+        Self::seed_default_settings(&conn)?;
+        Ok(())
+    }
+
+    /// Snapshots the database file to `<name>.pre-migration-v<N>` next to it
+    /// before a migration runs. An existing snapshot is never overwritten.
+    /// In-memory databases have nothing to back up.
+    fn backup_before_migration(
+        &self,
+        conn: &Connection,
+        from_version: i64,
+    ) -> AppResult<Option<PathBuf>> {
+        let Some(path) = &self.path else {
+            return Ok(None);
+        };
+        let (Some(parent), Some(file_name)) = (path.parent(), path.file_name()) else {
+            return Ok(None);
+        };
+        let dest = parent.join(format!(
+            "{}.pre-migration-v{from_version}",
+            file_name.to_string_lossy()
+        ));
+        if dest.exists() {
+            return Ok(Some(dest));
+        }
+        let escaped = dest.to_string_lossy().replace('\'', "''");
+        conn.execute_batch(&format!("VACUUM INTO '{escaped}'"))?;
+        Ok(Some(dest))
+    }
+
+    // `conn` is unused until the first post-baseline migration exists.
+    #[allow(unused_variables)]
+    fn apply_migrations(conn: &Connection, from_version: i64) -> AppResult<()> {
+        for version in from_version..SCHEMA_VERSION {
+            match version {
+                // Add the v1 -> v2 arm here when SCHEMA_VERSION bumps.
+                _ => {
+                    return Err(AppError::InvalidState(format!(
+                        "No migration path from schema v{version} to v{SCHEMA_VERSION}."
+                    )))
+                }
+            }
+        }
+        Ok(())
+    }
+
+    /// Writes a consistent single-file snapshot via `VACUUM INTO`
+    /// (WAL-safe; never copy the live `-wal`/`-shm` files directly).
+    pub fn snapshot_to(&self, dest: &Path) -> AppResult<()> {
+        if dest.exists() {
+            std::fs::remove_file(dest)?;
+        }
+        if let Some(parent) = dest.parent() {
+            std::fs::create_dir_all(parent)?;
+        }
+        let conn = self.conn.lock().unwrap();
+        let escaped = dest.to_string_lossy().replace('\'', "''");
+        conn.execute_batch(&format!("VACUUM INTO '{escaped}'"))?;
+        Ok(())
+    }
+
+    /// Releases the underlying database file by swapping in an in-memory
+    /// connection. Backup restore needs this so the file can be moved on
+    /// Windows, where open files are locked.
+    pub fn detach_file(&self) {
+        let mut conn = self.conn.lock().unwrap();
+        *conn = Connection::open_in_memory().expect("in-memory database connection");
+    }
+
+    /// Reopens the database at `path` and runs schema init/migrations.
+    pub fn reattach_file(&self, path: &Path) -> AppResult<()> {
+        *self.conn.lock().unwrap() = Connection::open(path)?;
+        let conn = self.conn.lock().unwrap();
+        self.init_schema_locked(&conn)
+    }
+
+    /// Rewrites `audio_path` for the given meetings (backup restore points
+    /// them at the restored recordings directory).
+    pub fn set_audio_paths(&self, updates: &[(String, Option<String>)]) -> AppResult<()> {
+        let mut conn = self.conn.lock().unwrap();
+        let tx = conn.transaction()?;
+        for (id, path) in updates {
+            tx.execute(
+                "UPDATE meetings SET audio_path = ?2 WHERE id = ?1",
+                params![id, path.as_deref()],
+            )?;
+        }
+        tx.commit()?;
+        Ok(())
+    }
+
+    pub fn has_transcribing_meetings(&self) -> AppResult<bool> {
+        let conn = self.conn.lock().unwrap();
+        let count: i64 = conn.query_row(
+            "SELECT COUNT(*) FROM meetings WHERE status = 'transcribing'",
+            [],
+            |row| row.get(0),
+        )?;
+        Ok(count > 0)
+    }
+
+    fn init_baseline_schema(&self, conn: &Connection) -> AppResult<()> {
         conn.execute_batch(
             r#"
             PRAGMA journal_mode = WAL;
@@ -444,6 +584,9 @@ impl Database {
             ("live_notes_interval_secs", "60"),
             ("auto_enhance_after_transcription", "true"),
             ("auto_title_enabled", "true"),
+            ("backup_folder", ""),
+            ("backup_interval", "manual"),
+            ("backup_last_at", ""),
         ];
 
         for (k, v) in defaults {
@@ -501,6 +644,9 @@ impl Database {
                 .clamp(15, 600),
             auto_enhance_after_transcription: get_bool("auto_enhance_after_transcription", true),
             auto_title_enabled: get_bool("auto_title_enabled", true),
+            backup_folder: get("backup_folder", ""),
+            backup_interval: get("backup_interval", "manual"),
+            backup_last_at: get("backup_last_at", ""),
         })
     }
 
@@ -2821,5 +2967,114 @@ mod tests {
             .get_meeting_sync_state(&ready_with_notes.id, &target.id)
             .unwrap()
             .is_none());
+    }
+
+    fn temp_db_dir(name: &str) -> std::path::PathBuf {
+        let dir = std::env::temp_dir().join(name);
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        dir
+    }
+
+    fn raw_user_version(path: &Path) -> i64 {
+        let conn = Connection::open(path).unwrap();
+        conn.pragma_query_value(None, "user_version", |r| r.get(0))
+            .unwrap()
+    }
+
+    fn raw_meeting_count(path: &Path) -> i64 {
+        let conn = Connection::open(path).unwrap();
+        conn.query_row("SELECT COUNT(*) FROM meetings", [], |r| r.get(0))
+            .unwrap()
+    }
+
+    #[test]
+    fn fresh_database_stamps_current_schema_version() {
+        let db = Database::open_in_memory().unwrap();
+        let conn = db.conn.lock().unwrap();
+        assert_eq!(Database::schema_version(&conn).unwrap(), SCHEMA_VERSION);
+        assert_eq!(SCHEMA_VERSION, 1);
+    }
+
+    #[test]
+    fn legacy_database_without_user_version_is_baselined_and_preserves_rows() {
+        let dir = temp_db_dir("folio_test_db_legacy");
+        let path = dir.join("folio.db");
+        {
+            let db = Database::open(&path).unwrap();
+            db.create_meeting(Some("Legacy Era Sync".into()), "live", false, None, None, None)
+                .unwrap();
+        }
+        // Simulate a pre-migration-runner database file.
+        {
+            let conn = Connection::open(&path).unwrap();
+            conn.pragma_update(None, "user_version", 0).unwrap();
+        }
+        assert_eq!(raw_user_version(&path), 0);
+
+        let db = Database::open(&path).unwrap();
+        let conn = db.conn.lock().unwrap();
+        assert_eq!(Database::schema_version(&conn).unwrap(), SCHEMA_VERSION);
+        drop(conn);
+        assert_eq!(db.list_meetings(None).unwrap().len(), 1);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn reopening_current_database_is_idempotent() {
+        let dir = temp_db_dir("folio_test_db_reopen");
+        let path = dir.join("folio.db");
+        let template_count = {
+            let db = Database::open(&path).unwrap();
+            db.create_meeting(Some("Stable Sync".into()), "live", false, None, None, None)
+                .unwrap();
+            db.list_templates().unwrap().len()
+        };
+        let db = Database::open(&path).unwrap();
+        assert_eq!(db.list_meetings(None).unwrap().len(), 1);
+        assert_eq!(db.list_templates().unwrap().len(), template_count);
+        assert_eq!(raw_user_version(&path), SCHEMA_VERSION);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn pre_migration_backup_snapshots_rows_and_never_overwrites() {
+        let dir = temp_db_dir("folio_test_db_backup");
+        let path = dir.join("folio.db");
+        let db = Database::open(&path).unwrap();
+        db.create_meeting(Some("Backup Sync".into()), "live", false, None, None, None)
+            .unwrap();
+
+        let dest = {
+            let conn = db.conn.lock().unwrap();
+            db.backup_before_migration(&conn, 1).unwrap().unwrap()
+        };
+        assert_eq!(dest, dir.join("folio.db.pre-migration-v1"));
+        assert_eq!(raw_meeting_count(&dest), 1);
+
+        db.create_meeting(Some("Second Sync".into()), "live", false, None, None, None)
+            .unwrap();
+        {
+            let conn = db.conn.lock().unwrap();
+            db.backup_before_migration(&conn, 1).unwrap().unwrap();
+        }
+        assert_eq!(raw_meeting_count(&dest), 1);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn newer_schema_version_is_rejected() {
+        let dir = temp_db_dir("folio_test_db_newer");
+        let path = dir.join("folio.db");
+        {
+            let _db = Database::open(&path).unwrap();
+        }
+        {
+            let conn = Connection::open(&path).unwrap();
+            conn.pragma_update(None, "user_version", SCHEMA_VERSION + 1)
+                .unwrap();
+        }
+        assert!(Database::open(&path).is_err());
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

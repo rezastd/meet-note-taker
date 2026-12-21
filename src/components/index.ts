@@ -6,6 +6,7 @@ export { SettingsModal } from "./SettingsModal";
 export { ModelManagerModal } from "./ModelManagerModal";
 export { OnboardingWizard } from "./OnboardingWizard";
 export { MeetingDetectedBanner } from "./MeetingDetectedBanner";
+export { UpdateBanner } from "./UpdateBanner";
 export { ConfirmDialog } from "./ConfirmDialog";
 export { EmptyWorkspace } from "./EmptyWorkspace";
 export { ToastContainer } from "./ToastContainer";

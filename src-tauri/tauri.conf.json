@@ -22,10 +22,14 @@
       }
     ],
     "security": {
-      "csp": null,
+      "csp": "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' asset: data: blob: https:; font-src 'self' data:; media-src 'self' http://127.0.0.1:* http://localhost:*; connect-src 'self' ipc: http://ipc.localhost https://ipc.localhost; object-src 'none'; base-uri 'self'; frame-ancestors 'none'",
+      "devCsp": "default-src 'self'; script-src 'self' 'unsafe-inline'; style-src 'self' 'unsafe-inline'; img-src 'self' asset: data: blob: https:; font-src 'self' data:; media-src 'self' http://127.0.0.1:* http://localhost:*; connect-src 'self' ws://localhost:* http://localhost:* ipc: http://ipc.localhost https://ipc.localhost; object-src 'none'; base-uri 'self'",
       "assetProtocol": {
         "enable": true,
-        "scope": ["$APPDATA/**", "$LOCALAPPDATA/**", "**"]
+        "scope": [
+          "$APPDATA/**",
+          "$LOCALAPPDATA/**"
+        ]
       }
     }
   },
@@ -39,5 +43,17 @@
       "icons/icon.icns",
       "icons/icon.ico"
     ]
+  },
+  "plugins": {
+    "updater": {
+      "pubkey": "dW50cnVzdGVkIGNvbW1lbnQ6IG1pbmlzaWduIHB1YmxpYyBrZXk6IDFCNTVBN0NGNDQzNDZFNzcKUldSM2JqUkV6NmRWRzJRZGxtREsza2hXdlZaZmVDRjVVQldYRzhkUGdWa05IdGRGRmhEZUo5eDIK",
+      "endpoints": [
+        "https://github.com/rezastd/meet-note-taker/releases/latest/download/latest.json"
+      ],
+      "dialog": false,
+      "windows": {
+        "installMode": "passive"
+      }
+    }
   }
 }

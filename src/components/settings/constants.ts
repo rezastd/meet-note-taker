@@ -1,6 +1,6 @@
 import type { AppSettings } from "../../types";
 
-export type SettingsTabId = "providers" | "audio" | "templates" | "sync" | "privacy";
+export type SettingsTabId = "providers" | "audio" | "templates" | "sync" | "privacy" | "about";
 
 export const SETTINGS_TABS: ReadonlyArray<{ id: SettingsTabId; label: string }> = [
   { id: "providers", label: "AI Providers" },
@@ -8,6 +8,7 @@ export const SETTINGS_TABS: ReadonlyArray<{ id: SettingsTabId; label: string }> 
   { id: "templates", label: "Templates" },
   { id: "sync", label: "Sync & Integrations" },
   { id: "privacy", label: "Privacy & General" },
+  { id: "about", label: "About" },
 ];
 
 export const LLM_PRESETS: ReadonlyArray<{
@@ -86,6 +87,8 @@ export function buildSettingsPatch(
     live_notes_interval_secs: String(form.liveNotesIntervalSecs),
     auto_enhance_after_transcription: String(form.autoEnhanceAfterTranscription),
     auto_title_enabled: String(form.autoTitleEnabled),
+    backup_folder: form.backupFolder,
+    backup_interval: form.backupInterval,
   };
   if (sttApiKey.trim()) patch.stt_api_key = sttApiKey.trim();
   if (llmApiKey.trim()) patch.llm_api_key = llmApiKey.trim();

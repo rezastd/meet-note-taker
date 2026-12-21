@@ -1,4 +1,5 @@
 pub mod audio;
+pub mod backup;
 pub mod db;
 pub mod error;
 pub mod export;
@@ -997,6 +998,47 @@ fn export_meeting_audio(
 }
 
 #[tauri::command]
+fn create_backup(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    dest_path: String,
+    passphrase: Option<String>,
+) -> AppResult<backup::BackupManifest> {
+    let version = app.package_info().version.to_string();
+    backup::create_backup(
+        &state.db,
+        &state.app_data_dir,
+        Path::new(&dest_path),
+        passphrase.as_deref(),
+        &version,
+        state.is_recording.load(Ordering::SeqCst),
+    )
+}
+
+#[tauri::command]
+fn inspect_backup(
+    path: String,
+    passphrase: Option<String>,
+) -> AppResult<backup::BackupManifest> {
+    backup::inspect_backup(Path::new(&path), passphrase.as_deref())
+}
+
+#[tauri::command]
+fn restore_backup(
+    state: State<'_, AppState>,
+    path: String,
+    passphrase: Option<String>,
+) -> AppResult<backup::RestoreReport> {
+    backup::restore_backup(
+        &state.db,
+        &state.app_data_dir,
+        Path::new(&path),
+        passphrase.as_deref(),
+        state.is_recording.load(Ordering::SeqCst),
+    )
+}
+
+#[tauri::command]
 fn get_hardware_info() -> HardwareInfo {
     detect_hardware()
 }
@@ -1266,6 +1308,8 @@ fn setup_tray(app: &AppHandle) -> tauri::Result<()> {
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
     tauri::Builder::default()
+        .plugin(tauri_plugin_process::init())
+        .plugin(tauri_plugin_updater::Builder::new().build())
         .plugin(tauri_plugin_dialog::init())
         .plugin(tauri_plugin_notification::init())
         .setup(|app| {
@@ -1297,6 +1341,26 @@ pub fn run() {
             spawn_retry_worker(app.handle().clone(), db.clone(), sync_manager.clone());
 
             let (config_tx, _) = tokio::sync::watch::channel(ConfigRevisions::default());
+
+            // Scheduled backups run once at startup when due (daily/weekly
+            // granularity makes a startup check sufficient for a desktop app).
+            {
+                let auto_db = db.clone();
+                let auto_dir = app_data_dir.clone();
+                let auto_recording = is_recording.clone();
+                let auto_version = app.handle().package_info().version.to_string();
+                tauri::async_runtime::spawn(async move {
+                    let _ = tokio::task::spawn_blocking(move || {
+                        let _ = backup::run_auto_backup_if_due(
+                            &auto_db,
+                            &auto_dir,
+                            &auto_version,
+                            auto_recording.load(Ordering::SeqCst),
+                        );
+                    })
+                    .await;
+                });
+            }
 
             app.manage(AppState {
                 db,
@@ -1356,6 +1420,9 @@ pub fn run() {
             clear_meeting_qa,
             export_meeting_markdown,
             export_meeting_audio,
+            create_backup,
+            inspect_backup,
+            restore_backup,
             get_hardware_info,
             list_models,
             download_model,

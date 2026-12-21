@@ -779,11 +779,15 @@ mod tests {
             },
         ];
 
-        let picked = select_release_asset("runtime-sherpa-onnx", &releases).unwrap();
+        let picked =
+            select_release_asset_for_os("runtime-sherpa-onnx", &releases, "windows").unwrap();
         assert_eq!(picked.0, "https://example.com/win-x64-shared.tar.bz2");
         assert_eq!(picked.1, "tar.bz2");
     }
 
+    // `resolve_whisper_cli` only looks for `whisper-cli.exe` on Windows
+    // (and otherwise falls back to PATH), so this scenario is Windows-only.
+    #[cfg(windows)]
     #[test]
     fn resolves_whisper_cli_ignoring_deprecated_main_exe() {
         let tmp = std::env::temp_dir().join("folio_test_whisper_cli_priority");

@@ -74,6 +74,9 @@ When starting your first live recording on macOS:
 # TypeScript typecheck
 npm run typecheck
 
+# Frontend unit tests (Vitest + Testing Library, jsdom)
+npm test
+
 # Frontend production build
 npm run build
 
@@ -83,6 +86,10 @@ npm run tauri build
 # Rust backend unit tests
 cargo test --manifest-path src-tauri/Cargo.toml
 ```
+
+Pull requests and pushes to `main` run all of the above in CI
+(`.github/workflows/ci.yml`): frontend typecheck/tests/build on Ubuntu, and
+Rust tests on macOS and Windows.
 
 ---
 

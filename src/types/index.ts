@@ -108,6 +108,23 @@ export interface AppSettings {
   liveNotesIntervalSecs: number;
   autoEnhanceAfterTranscription: boolean;
   autoTitleEnabled: boolean;
+  backupFolder: string;
+  backupInterval: string;
+  backupLastAt: string;
+}
+
+export interface BackupManifest {
+  appVersion: string;
+  schemaVersion: number;
+  createdAt: string;
+  meetingCount: number;
+  recordingCount: number;
+  hasAudio: boolean;
+}
+
+export interface RestoreReport {
+  manifest: BackupManifest;
+  preRestorePath: string;
 }
 
 export interface AudioDeviceInfo {
