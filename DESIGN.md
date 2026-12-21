@@ -111,6 +111,42 @@ Configured in `src/styles/tokens.css` with `system`, `light`, and `dark` theme m
 
 ---
 
+## 9. Audio Import — Decision Record (Draft)
+
+> **Status: Draft.** This section records the grilling interview for "add audio import feature". It becomes Final only on explicit user acceptance. Unresolved questions stay marked until settled.
+
+### 9.1 Current state (verified in code, 2026-12-21)
+
+Audio/video file import already exists end-to-end; it is not a greenfield feature:
+
+- **Decoder:** `src-tauri/src/audio/import.rs` — `decode_audio_to_16k_mono_wav()` uses Symphonia (`features = ["all"]`) to decode WAV, MP3, FLAC, OGG, M4A, and MP4 audio tracks, downmixing to mono and resampling to 16 kHz 16-bit WAV with no `ffmpeg` dependency. Unit test covers 48 kHz stereo WAV → 16 kHz mono.
+- **Command:** `import_audio_file` in `src-tauri/src/lib.rs` creates a meeting with `source_type = "import"`, title from the file stem, decodes to `recordings/<meeting_id>.wav`, sets status `transcribing`, and spawns the same post-meeting transcription pipeline used for live recordings.
+- **UI:** `api.importAudioFile()` in `src/lib/tauri.ts` + `handleImportAudio` in `src/useMeetingActions.ts` (Tauri dialog, single file, extensions `wav/mp3/m4a/flac/ogg/mp4/webm`), wired to buttons in `Sidebar.tsx` and `EmptyWorkspace.tsx`.
+
+Known gaps in the current implementation (candidates for enhancement, not yet decided):
+
+- Single-file only: no multi-select, no drag-and-drop, no batch queue.
+- No decode progress or cancel: decode is awaited inline before the meeting opens, with no importing state in the UI.
+- No pre-flight validation (size/duration) and no duplicate-file detection.
+- If decoding fails after the meeting row is created, an orphan meeting with no audio can remain.
+- Stereo imports are downmixed to mono, so per-channel speaker separation (Mic/Remote) is lost; diarization carries speaker identity instead.
+
+### 9.2 Settled decisions
+
+- [x] **Q1 — Intent (settled): Verify and close.** The existing import is to be verified end-to-end; no enhancement or rebuild unless verification fails. A failure converts the work into a scoped fix for that failure only.
+
+### 9.3 Unresolved decisions
+
+- [ ] **Q2 — Verification depth:** Full format matrix (every dialog-offered format imported for real), code-level tests only, or one representative live import plus unit tests?
+- [ ] **Q3 — Verification venue:** Automated decoder tests/fixtures run here, a manual in-app import by the user, or both?
+- [ ] **Q4 — Done criteria:** What observable conditions close this (per-format decode → meeting → transcript evidence, existing test suites green, docs updated)?
+
+### 9.4 Scope contract
+
+_Not yet settled — to be fixed in writing once Q1–Q6 are answered and explicitly accepted by the user._
+
+---
+
 ## 10. Notion Auto-Sync — Decision Record (Final)
 
 > **Status: Final.** Accepted by the user on 2026-12-21 ("yes, accepted") after Q1–Q5 settled. Implementation still requires a separate explicit request.
