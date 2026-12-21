@@ -170,6 +170,7 @@ function applyLlmStreamChunk(
   setters: {
     setEnhanceStreamText: React.Dispatch<React.SetStateAction<string>>;
     setQaStreamingText: React.Dispatch<React.SetStateAction<string>>;
+    setLibraryStreamingText: React.Dispatch<React.SetStateAction<string>>;
     setLiveNotesStreamText: React.Dispatch<React.SetStateAction<string>>;
   }
 ) {
@@ -189,6 +190,11 @@ function applyLlmStreamChunk(
     if (!askId || askId === activeId) {
       setters.setQaStreamingText((prev) => prev + chunk.delta);
     }
+    return;
+  }
+
+  if (chunk.streamId === refs.activeStreamIdRef.current.libqa) {
+    setters.setLibraryStreamingText((prev) => prev + chunk.delta);
     return;
   }
 
@@ -241,6 +247,7 @@ interface UseTauriEventsParams {
   setEnhancingMeetingId: React.Dispatch<React.SetStateAction<string | null>>;
   setEnhanceStreamText: React.Dispatch<React.SetStateAction<string>>;
   setQaStreamingText: React.Dispatch<React.SetStateAction<string>>;
+  setLibraryStreamingText: React.Dispatch<React.SetStateAction<string>>;
   setDetectedApp: React.Dispatch<React.SetStateAction<string | null>>;
   setActiveSyncStates: React.Dispatch<React.SetStateAction<MeetingSyncState[]>>;
   refreshMeetings: () => Promise<MeetingSummary[]>;
@@ -270,6 +277,7 @@ export function useTauriEvents(params: UseTauriEventsParams) {
     setEnhancingMeetingId,
     setEnhanceStreamText,
     setQaStreamingText,
+    setLibraryStreamingText,
     setDetectedApp,
     setActiveSyncStates,
     refreshMeetings,
@@ -435,7 +443,7 @@ export function useTauriEvents(params: UseTauriEventsParams) {
         applyLlmStreamChunk(
           chunk,
           { activeStreamIdRef, activeMeetingIdRef, enhancingMeetingIdRef, askingMeetingIdRef },
-          { setEnhanceStreamText, setQaStreamingText, setLiveNotesStreamText }
+          { setEnhanceStreamText, setQaStreamingText, setLibraryStreamingText, setLiveNotesStreamText }
         );
       })
     );

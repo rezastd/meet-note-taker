@@ -17,8 +17,8 @@ use crate::audio::server::{start_audio_server, AudioServerInfo};
 use crate::audio::wav_repair::{append_stereo_16k_wav, inspect_wav_frames_16k};
 use crate::db::{
     ActionItem, ActionItemInput, ActionItemPatch, AppSettings, CalendarEvent, Database,
-    MeetingDetail, MeetingSummary, MeetingSyncState, QaMessage, Speaker, SyncTarget,
-    SyncTargetInput, Template, TranscriptSegment,
+    LibraryQaMessage, MeetingDetail, MeetingSummary, MeetingSyncState, QaMessage, Speaker,
+    SyncTarget, SyncTargetInput, Template, TranscriptSegment,
 };
 use crate::error::{AppError, AppResult};
 use crate::export::{
@@ -27,6 +27,7 @@ use crate::export::{
 use crate::llm::client::{
     discover_models, stream_chat_completion_cancelable, StreamRegistry,
 };
+use crate::llm::library_qa;
 use crate::llm::live_notes::spawn_live_notes_worker;
 use crate::llm::prompts::{build_enhance_messages, build_qa_messages};
 use crate::models::catalog::{detect_hardware, HardwareInfo, ModelStatus};
@@ -885,6 +886,16 @@ async fn enhance_meeting_notes(
     // include the structured checklist. Failures never fail the enhance.
     let _ = crate::llm::action_items::extract_action_items_for_meeting(&state.db, &meeting_id)
         .await;
+
+    // Refresh the cross-meeting retrieval chunks with the new notes.
+    {
+        let db_c = state.db.clone();
+        let mid_c = meeting_id.clone();
+        let _ = tokio::task::spawn_blocking(move || {
+            library_qa::rebuild_meeting_chunks_by_id(&db_c, &mid_c);
+        })
+        .await;
+    }
     let updated = state.db.get_meeting(&meeting_id).unwrap_or(updated);
 
     if !settings.obsidian_vault_path.trim().is_empty() {
@@ -943,6 +954,118 @@ async fn ask_meeting_ai(
 
     state.db.add_qa_message(&meeting_id, "user", &question)?;
     state.db.add_qa_message(&meeting_id, "assistant", &reply)
+}
+
+/// Cross-meeting ("Ask AI across all meetings") question answering.
+/// Retrieval runs on a blocking thread (embedding HTTP), the answer streams
+/// over the shared `llm-stream-chunk` events with an empty meeting id.
+#[tauri::command]
+async fn ask_library_ai(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    question: String,
+    stream_id: String,
+) -> AppResult<LibraryQaMessage> {
+    let settings = state.db.get_settings()?;
+    let strict_local = settings.strict_local_only;
+    let db = state.db.clone();
+    let retrieve_question = question.clone();
+    let (provider, base_url, llm_model, configured_embedding) = (
+        settings.llm_provider.clone(),
+        settings.llm_base_url.clone(),
+        settings.llm_model.clone(),
+        settings.embedding_model.clone(),
+    );
+    let hits = tokio::task::spawn_blocking(move || {
+        let api_key = crate::security::get_api_key("llm_api_key").ok().flatten();
+        let model = library_qa::embedding_model_for(&provider, &llm_model, &configured_embedding);
+        library_qa::retrieve(
+            &db,
+            &retrieve_question,
+            &provider,
+            &base_url,
+            api_key.as_deref(),
+            model.as_deref(),
+            8,
+        )
+    })
+    .await
+    .map_err(|e| AppError::Llm(format!("Library retrieval task failed: {e}")))?;
+
+    let (prompt, citations) = library_qa::build_library_prompt(&question, &hits, "Local");
+    let messages = vec![crate::llm::client::ChatMessage {
+        role: "user".into(),
+        content: prompt,
+    }];
+
+    let (cancel_tx, cancel_rx) = tokio::sync::oneshot::channel::<()>();
+    state
+        .active_streams
+        .lock()
+        .unwrap()
+        .insert(stream_id.clone(), cancel_tx);
+
+    let result = stream_chat_completion_cancelable(
+        &app,
+        &stream_id,
+        "",
+        &settings.llm_base_url,
+        &settings.llm_model,
+        messages,
+        strict_local,
+        Some(cancel_rx),
+    )
+    .await;
+
+    state.active_streams.lock().unwrap().remove(&stream_id);
+    let reply = result?;
+
+    state.db.add_library_qa_message("user", &question, &[])?;
+    state.db.add_library_qa_message("assistant", &reply, &citations)
+}
+
+#[tauri::command]
+fn list_library_qa(state: State<'_, AppState>) -> AppResult<Vec<LibraryQaMessage>> {
+    state.db.list_library_qa_messages()
+}
+
+#[tauri::command]
+fn clear_library_qa(state: State<'_, AppState>) -> AppResult<()> {
+    state.db.clear_library_qa_messages()
+}
+
+/// Sidebar semantic search: fused BM25 + embedding hits across all meetings.
+#[tauri::command]
+fn search_meetings_semantic(
+    state: State<'_, AppState>,
+    query: String,
+) -> AppResult<Vec<library_qa::SemanticHit>> {
+    let settings = state.db.get_settings()?;
+    let api_key = crate::security::get_api_key("llm_api_key").ok().flatten();
+    let model = library_qa::embedding_model_for(
+        &settings.llm_provider,
+        &settings.llm_model,
+        &settings.embedding_model,
+    );
+    let hits = library_qa::retrieve(
+        &state.db,
+        &query,
+        &settings.llm_provider,
+        &settings.llm_base_url,
+        api_key.as_deref(),
+        model.as_deref(),
+        20,
+    );
+    Ok(hits
+        .into_iter()
+        .map(|hit| library_qa::SemanticHit {
+            meeting_id: hit.meeting_id,
+            meeting_title: hit.meeting_title,
+            snippet: library_qa::snippet_for(&hit.text, &query),
+            start_ms: hit.start_ms,
+            kind: hit.kind,
+        })
+        .collect())
 }
 
 #[tauri::command]
@@ -1536,6 +1659,10 @@ pub fn run() {
             discover_llm_models,
             enhance_meeting_notes,
             ask_meeting_ai,
+            ask_library_ai,
+            list_library_qa,
+            clear_library_qa,
+            search_meetings_semantic,
             cancel_llm_stream,
             take_recovered_meetings,
             clear_meeting_qa,

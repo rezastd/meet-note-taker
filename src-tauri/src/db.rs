@@ -14,7 +14,37 @@ pub struct Database {
 
 /// Current SQLite schema version, stored in `PRAGMA user_version`.
 /// Bump when adding a migration in `apply_migrations`.
-pub const SCHEMA_VERSION: i64 = 3;
+pub const SCHEMA_VERSION: i64 = 4;
+
+/// Retrieval index introduced in schema v4: transcript/notes chunks with a
+/// standalone FTS5 table (manually synced in `replace_chunks` since the
+/// standalone table does not cascade) plus cross-meeting QA history.
+const CHUNKS_TABLE_SQL: &str = "
+            CREATE TABLE IF NOT EXISTS chunks (
+                id TEXT PRIMARY KEY,
+                meeting_id TEXT NOT NULL REFERENCES meetings(id) ON DELETE CASCADE,
+                kind TEXT NOT NULL,
+                start_ms INTEGER,
+                end_ms INTEGER,
+                text TEXT NOT NULL,
+                embedding BLOB,
+                updated_at TEXT NOT NULL
+            );
+            CREATE INDEX IF NOT EXISTS idx_chunks_meeting
+                ON chunks(meeting_id, start_ms);
+            CREATE VIRTUAL TABLE IF NOT EXISTS chunks_fts USING fts5(
+                chunk_id UNINDEXED,
+                meeting_id UNINDEXED,
+                text
+            );
+            CREATE TABLE IF NOT EXISTS library_qa_messages (
+                id TEXT PRIMARY KEY,
+                role TEXT NOT NULL,
+                content TEXT NOT NULL,
+                citations_json TEXT NOT NULL DEFAULT '[]',
+                created_at TEXT NOT NULL
+            );
+";
 
 /// Calendar events introduced in schema v3 (used by both the baseline
 /// schema and the v2 -> v3 migration; the migration additionally adds the
@@ -182,6 +212,86 @@ fn calendar_event_from_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<Calendar
 const CALENDAR_EVENT_COLUMNS: &str =
     "id, title, start_at, end_at, attendees_json, location, url, source, external_id, created_at";
 
+/// One chunk to store during a rebuild (embedding computed by the caller).
+#[derive(Debug, Clone)]
+pub struct ChunkDraft {
+    pub kind: String,
+    pub start_ms: Option<i64>,
+    pub end_ms: Option<i64>,
+    pub text: String,
+    pub embedding: Option<Vec<f32>>,
+}
+
+/// A retrieved chunk with its meeting context for prompting/citations.
+#[derive(Debug, Clone)]
+pub struct ChunkHit {
+    pub chunk_id: String,
+    pub meeting_id: String,
+    pub meeting_title: String,
+    pub meeting_created_at: String,
+    pub local_only: bool,
+    pub kind: String,
+    pub start_ms: Option<i64>,
+    pub end_ms: Option<i64>,
+    pub text: String,
+    pub embedding: Option<Vec<f32>>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct LibraryCitation {
+    pub meeting_id: String,
+    pub meeting_title: String,
+    pub start_ms: Option<i64>,
+    pub kind: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct LibraryQaMessage {
+    pub id: String,
+    pub role: String,
+    pub content: String,
+    pub citations: Vec<LibraryCitation>,
+    pub created_at: String,
+}
+
+fn embedding_from_blob(blob: Option<Vec<u8>>) -> Option<Vec<f32>> {
+    blob.map(|bytes| {
+        bytes
+            .chunks_exact(4)
+            .map(|c| f32::from_le_bytes([c[0], c[1], c[2], c[3]]))
+            .collect()
+    })
+}
+
+fn embedding_to_blob(embedding: &[f32]) -> Vec<u8> {
+    let mut bytes = Vec::with_capacity(embedding.len() * 4);
+    for value in embedding {
+        bytes.extend_from_slice(&value.to_le_bytes());
+    }
+    bytes
+}
+
+fn chunk_hit_from_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<ChunkHit> {
+    let local_only_int: i64 = row.get(4)?;
+    Ok(ChunkHit {
+        chunk_id: row.get(0)?,
+        meeting_id: row.get(1)?,
+        meeting_title: row.get(2)?,
+        meeting_created_at: row.get(3)?,
+        local_only: local_only_int != 0,
+        kind: row.get(5)?,
+        start_ms: row.get(6)?,
+        end_ms: row.get(7)?,
+        text: row.get(8)?,
+        embedding: embedding_from_blob(row.get(9)?),
+    })
+}
+
+const CHUNK_HIT_COLUMNS: &str =
+    "c.id, c.meeting_id, m.title, m.created_at, m.local_only, c.kind, c.start_ms, c.end_ms, c.text, c.embedding";
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ActionItem {
@@ -343,6 +453,8 @@ pub struct AppSettings {
     pub backup_interval: String,
     /// Whether a secret iCal subscription URL is stored in the keychain.
     pub calendar_has_ics_url: bool,
+    /// Optional explicit embedding model override; empty = provider heuristic.
+    pub embedding_model: String,
     /// RFC3339 timestamp of the last successful backup; empty if never.
     pub backup_last_at: String,
 }
@@ -498,6 +610,11 @@ impl Database {
                     }
                     conn.pragma_update(None, "user_version", 3)?;
                     version = 3;
+                }
+                3 => {
+                    conn.execute_batch(CHUNKS_TABLE_SQL)?;
+                    conn.pragma_update(None, "user_version", 4)?;
+                    version = 4;
                 }
                 _ => {
                     return Err(AppError::InvalidState(format!(
@@ -920,6 +1037,133 @@ impl Database {
         Ok(())
     }
 
+    /// Atomically replaces a meeting's chunks (and their FTS rows).
+    pub fn replace_chunks(&self, meeting_id: &str, chunks: &[ChunkDraft]) -> AppResult<()> {
+        let mut conn = self.conn.lock().unwrap();
+        let tx = conn.transaction()?;
+        tx.execute(
+            "DELETE FROM chunks_fts WHERE meeting_id = ?1",
+            params![meeting_id],
+        )?;
+        tx.execute("DELETE FROM chunks WHERE meeting_id = ?1", params![meeting_id])?;
+        let now = Utc::now().to_rfc3339();
+        for chunk in chunks {
+            let id = Uuid::new_v4().to_string();
+            let embedding_blob = chunk
+                .embedding
+                .as_deref()
+                .map(embedding_to_blob);
+            tx.execute(
+                "INSERT INTO chunks (id, meeting_id, kind, start_ms, end_ms, text, embedding, updated_at)
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)",
+                params![
+                    id,
+                    meeting_id,
+                    chunk.kind,
+                    chunk.start_ms,
+                    chunk.end_ms,
+                    chunk.text,
+                    embedding_blob,
+                    now
+                ],
+            )?;
+            tx.execute(
+                "INSERT INTO chunks_fts (chunk_id, meeting_id, text) VALUES (?1, ?2, ?3)",
+                params![id, meeting_id, chunk.text],
+            )?;
+        }
+        tx.commit()?;
+        Ok(())
+    }
+
+    /// BM25-ranked chunk search over the FTS index.
+    pub fn search_chunks_bm25(&self, fts_expr: &str, limit: usize) -> AppResult<Vec<ChunkHit>> {
+        let conn = self.conn.lock().unwrap();
+        let mut stmt = conn.prepare(&format!(
+            "SELECT {CHUNK_HIT_COLUMNS} FROM chunks_fts \
+             JOIN chunks c ON c.id = chunks_fts.chunk_id \
+             JOIN meetings m ON m.id = c.meeting_id \
+             WHERE chunks_fts MATCH ?1 ORDER BY bm25(chunks_fts) LIMIT ?2"
+        ))?;
+        let rows = stmt.query_map(params![fts_expr, limit as i64], chunk_hit_from_row)?;
+        let mut hits = Vec::new();
+        for row in rows {
+            hits.push(row?);
+        }
+        Ok(hits)
+    }
+
+    /// Every chunk with its embedding (for in-Rust cosine ranking).
+    pub fn list_all_chunks(&self) -> AppResult<Vec<ChunkHit>> {
+        let conn = self.conn.lock().unwrap();
+        let mut stmt = conn.prepare(&format!(
+            "SELECT {CHUNK_HIT_COLUMNS} FROM chunks c JOIN meetings m ON m.id = c.meeting_id"
+        ))?;
+        let rows = stmt.query_map([], chunk_hit_from_row)?;
+        let mut hits = Vec::new();
+        for row in rows {
+            hits.push(row?);
+        }
+        Ok(hits)
+    }
+
+    pub fn add_library_qa_message(
+        &self,
+        role: &str,
+        content: &str,
+        citations: &[LibraryCitation],
+    ) -> AppResult<LibraryQaMessage> {
+        let conn = self.conn.lock().unwrap();
+        let message = LibraryQaMessage {
+            id: Uuid::new_v4().to_string(),
+            role: role.to_string(),
+            content: content.to_string(),
+            citations: citations.to_vec(),
+            created_at: Utc::now().to_rfc3339(),
+        };
+        conn.execute(
+            "INSERT INTO library_qa_messages (id, role, content, citations_json, created_at)
+             VALUES (?1, ?2, ?3, ?4, ?5)",
+            params![
+                message.id,
+                message.role,
+                message.content,
+                serde_json::to_string(&message.citations).unwrap_or_else(|_| "[]".into()),
+                message.created_at
+            ],
+        )?;
+        Ok(message)
+    }
+
+    pub fn list_library_qa_messages(&self) -> AppResult<Vec<LibraryQaMessage>> {
+        let conn = self.conn.lock().unwrap();
+        let mut stmt = conn.prepare(
+            "SELECT id, role, content, citations_json, created_at FROM library_qa_messages ORDER BY created_at DESC, rowid DESC LIMIT 50",
+        )?;
+        let rows = stmt.query_map([], |r| {
+            let citations_json: String = r.get(3)?;
+            Ok(LibraryQaMessage {
+                id: r.get(0)?,
+                role: r.get(1)?,
+                content: r.get(2)?,
+                citations: serde_json::from_str(&citations_json).unwrap_or_default(),
+                created_at: r.get(4)?,
+            })
+        })?;
+        let mut messages = Vec::new();
+        for row in rows {
+            messages.push(row?);
+        }
+        messages.reverse();
+        Ok(messages)
+    }
+
+    pub fn clear_library_qa_messages(&self) -> AppResult<()> {
+        let conn = self.conn.lock().unwrap();
+        conn.execute("DELETE FROM library_qa_messages", [])?;
+        Ok(())
+    }
+
     /// Merges one extraction pass into the stored items by fingerprint.
     /// User-edited and completed rows are never overwritten or deleted;
     /// stale open LLM rows absent from this pass are removed. Returns the
@@ -1138,6 +1382,7 @@ impl Database {
         )?;
         conn.execute_batch(ACTION_ITEMS_TABLE_SQL)?;
         conn.execute_batch(CALENDAR_EVENTS_TABLE_SQL)?;
+        conn.execute_batch(CHUNKS_TABLE_SQL)?;
 
         Self::seed_builtin_templates(&conn)?;
         Self::seed_default_settings(&conn)?;
@@ -1229,6 +1474,7 @@ impl Database {
             ("backup_folder", ""),
             ("backup_interval", "manual"),
             ("backup_last_at", ""),
+            ("embedding_model", ""),
         ];
 
         for (k, v) in defaults {
@@ -1290,6 +1536,7 @@ impl Database {
             backup_interval: get("backup_interval", "manual"),
             calendar_has_ics_url: crate::security::has_api_key("calendar_ics_url"),
             backup_last_at: get("backup_last_at", ""),
+            embedding_model: get("embedding_model", ""),
         })
     }
 
@@ -1701,6 +1948,7 @@ impl Database {
             .flatten();
 
         conn.execute("DELETE FROM meetings_fts WHERE meeting_id = ?1", params![id])?;
+        conn.execute("DELETE FROM chunks_fts WHERE meeting_id = ?1", params![id])?;
         conn.execute("DELETE FROM meetings WHERE id = ?1", params![id])?;
         Ok(audio_path)
     }
@@ -3647,7 +3895,7 @@ mod tests {
         let db = Database::open_in_memory().unwrap();
         let conn = db.conn.lock().unwrap();
         assert_eq!(Database::schema_version(&conn).unwrap(), SCHEMA_VERSION);
-        assert_eq!(SCHEMA_VERSION, 3);
+        assert_eq!(SCHEMA_VERSION, 4);
     }
 
     #[test]
@@ -3756,7 +4004,8 @@ mod tests {
         {
             let conn = Connection::open(&path).unwrap();
             conn.execute_batch(
-                "DROP TABLE action_items; DROP TABLE calendar_events; \
+                "DROP TABLE action_items; DROP TABLE calendar_events; DROP TABLE chunks_fts; \
+                 DROP TABLE chunks; DROP TABLE library_qa_messages; \
                  ALTER TABLE meetings DROP COLUMN calendar_event_id;",
             )
             .unwrap();
@@ -3765,7 +4014,7 @@ mod tests {
 
         let db = Database::open(&path).unwrap();
         let conn = db.conn.lock().unwrap();
-        assert_eq!(Database::schema_version(&conn).unwrap(), 3);
+        assert_eq!(Database::schema_version(&conn).unwrap(), 4);
         drop(conn);
         assert_eq!(db.list_meetings(None).unwrap().len(), 1);
         assert!(dir.join("folio.db.pre-migration-v1").is_file());
@@ -3795,7 +4044,9 @@ mod tests {
         {
             let conn = Connection::open(&path).unwrap();
             conn.execute_batch(
-                "DROP TABLE calendar_events; ALTER TABLE meetings DROP COLUMN calendar_event_id;",
+                "DROP TABLE calendar_events; DROP TABLE chunks_fts; DROP TABLE chunks; \
+                 DROP TABLE library_qa_messages; \
+                 ALTER TABLE meetings DROP COLUMN calendar_event_id;",
             )
             .unwrap();
             conn.pragma_update(None, "user_version", 2).unwrap();
@@ -3803,12 +4054,73 @@ mod tests {
 
         let db = Database::open(&path).unwrap();
         let conn = db.conn.lock().unwrap();
-        assert_eq!(Database::schema_version(&conn).unwrap(), 3);
+        assert_eq!(Database::schema_version(&conn).unwrap(), 4);
+        // v4 retrieval tables exist after migration.
+        let table_count: i64 = conn
+            .query_row(
+                "SELECT COUNT(*) FROM sqlite_master WHERE name IN ('chunks', 'chunks_fts', 'library_qa_messages')",
+                [],
+                |r| r.get(0),
+            )
+            .unwrap();
+        assert_eq!(table_count, 3);
         drop(conn);
         assert_eq!(db.list_meetings(None).unwrap().len(), 1);
         assert!(dir.join("folio.db.pre-migration-v2").is_file());
         assert!(db.list_calendar_events_between("2000-01-01", "2100-01-01").unwrap().is_empty());
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn chunks_replace_bm25_and_library_qa_round_trip() {
+        let db = Database::open_in_memory().unwrap();
+        let meeting = db
+            .create_meeting(Some("Launch Review".into()), "live", false, None, None, None)
+            .unwrap();
+        db.replace_chunks(
+            &meeting.id,
+            &[
+                ChunkDraft {
+                    kind: "transcript".into(),
+                    start_ms: Some(0),
+                    end_ms: Some(45000),
+                    text: "We will launch the pricing page on Friday".into(),
+                    embedding: Some(vec![0.1, 0.2]),
+                },
+                ChunkDraft {
+                    kind: "notes".into(),
+                    start_ms: None,
+                    end_ms: None,
+                    text: "Decision: hiring freeze continues".into(),
+                    embedding: None,
+                },
+            ],
+        )
+        .unwrap();
+        let hits = db.search_chunks_bm25("\"pricing\"", 5).unwrap();
+        assert_eq!(hits.len(), 1);
+        assert_eq!(hits[0].embedding, Some(vec![0.1, 0.2]));
+        // Replace drops the old chunks entirely.
+        db.replace_chunks(&meeting.id, &[]).unwrap();
+        assert!(db.search_chunks_bm25("\"pricing\"", 5).unwrap().is_empty());
+        assert!(db.list_all_chunks().unwrap().is_empty());
+
+        let msg = db
+            .add_library_qa_message(
+                "assistant",
+                "Friday launch",
+                &[LibraryCitation {
+                    meeting_id: meeting.id.clone(),
+                    meeting_title: "Launch Review".into(),
+                    start_ms: Some(0),
+                    kind: "transcript".into(),
+                }],
+            )
+            .unwrap();
+        assert_eq!(msg.citations.len(), 1);
+        assert_eq!(db.list_library_qa_messages().unwrap().len(), 1);
+        db.clear_library_qa_messages().unwrap();
+        assert!(db.list_library_qa_messages().unwrap().is_empty());
     }
 
     #[test]

@@ -1,6 +1,6 @@
 import React, { useState } from "react";
 import { ListChecks, MessageSquare, PanelRightClose, Users } from "lucide-react";
-import type { MeetingDetail, Speaker } from "../types";
+import type { LibraryQaMessage, MeetingDetail, Speaker } from "../types";
 import { TranscriptTab } from "./drawer/TranscriptTab";
 import { AskAiTab } from "./drawer/AskAiTab";
 import { ActionsTab } from "./drawer/ActionsTab";
@@ -28,6 +28,16 @@ interface RightDrawerProps {
   qaError: { question: string; message: string } | null;
   onRetryAskAi: () => void;
   onDismissQaError: () => void;
+  libraryMessages?: LibraryQaMessage[];
+  libraryStreamingText?: string;
+  isAskingLibrary?: boolean;
+  libraryError?: { question: string; message: string } | null;
+  onAskLibraryAi?: (question: string) => Promise<void>;
+  onCancelLibraryAskAi?: () => void;
+  onClearLibraryQa?: () => Promise<void>;
+  onRetryLibraryAskAi?: () => void;
+  onDismissLibraryError?: () => void;
+  onOpenCitation?: (meetingId: string, startMs: number | null) => void;
   transcriptionProgress: string | null;
   playbackTimeMs: number | null;
   isAudioPlaying: boolean;
@@ -54,6 +64,16 @@ export const RightDrawer: React.FC<RightDrawerProps> = ({
   qaError,
   onRetryAskAi,
   onDismissQaError,
+  libraryMessages,
+  libraryStreamingText,
+  isAskingLibrary,
+  libraryError,
+  onAskLibraryAi,
+  onCancelLibraryAskAi,
+  onClearLibraryQa,
+  onRetryLibraryAskAi,
+  onDismissLibraryError,
+  onOpenCitation,
   transcriptionProgress,
   playbackTimeMs,
   isAudioPlaying,
@@ -167,6 +187,16 @@ export const RightDrawer: React.FC<RightDrawerProps> = ({
           onRetryAskAi={onRetryAskAi}
           onDismissQaError={onDismissQaError}
           onJumpToTimestamp={onJumpToTimestamp}
+          libraryMessages={libraryMessages}
+          libraryStreamingText={libraryStreamingText}
+          isAskingLibrary={isAskingLibrary}
+          libraryError={libraryError}
+          onAskLibraryAi={onAskLibraryAi}
+          onCancelLibraryAskAi={onCancelLibraryAskAi}
+          onClearLibraryQa={onClearLibraryQa}
+          onRetryLibraryAskAi={onRetryLibraryAskAi}
+          onDismissLibraryError={onDismissLibraryError}
+          onOpenCitation={onOpenCitation}
         />
       ) : (
         <ActionsTab

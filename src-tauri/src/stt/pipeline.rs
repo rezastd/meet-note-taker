@@ -996,6 +996,17 @@ async fn run_post_meeting_automation(
 
     run_post_meeting_llm(&app, &db, active_streams, &meeting_id).await;
 
+    // Refresh cross-meeting retrieval chunks now that transcript + any
+    // auto-enhanced notes are final (best-effort, blocking embedding HTTP).
+    {
+        let db_c = db.clone();
+        let mid_c = meeting_id.clone();
+        let _ = tokio::task::spawn_blocking(move || {
+            crate::llm::library_qa::rebuild_meeting_chunks_by_id(&db_c, &mid_c);
+        })
+        .await;
+    }
+
     if let Some(sm) = sync_manager {
         sm.schedule_auto_sync(app, db, meeting_id, 0);
     }

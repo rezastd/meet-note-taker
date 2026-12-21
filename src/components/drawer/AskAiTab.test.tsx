@@ -56,6 +56,50 @@ describe("AskAiTab", () => {
     expect(screen.getByRole("button", { name: "04:12" })).toBeTruthy();
   });
 
+  it("switches to All meetings mode and opens citations", () => {
+    const onOpenCitation = vi.fn();
+    const props = makeProps({
+      libraryMessages: [
+        {
+          id: "lq1",
+          role: "user",
+          content: "What did we decide about pricing?",
+          citations: [],
+          createdAt: "2026-12-21T09:00:00Z",
+        },
+        {
+          id: "la1",
+          role: "assistant",
+          content: "Pricing was frozen in Q3.",
+          citations: [
+            {
+              meetingId: "m9",
+              meetingTitle: "Launch Review",
+              startMs: 61000,
+              kind: "transcript",
+            },
+          ],
+          createdAt: "2026-12-21T09:00:05Z",
+        },
+      ],
+      libraryStreamingText: "",
+      isAskingLibrary: false,
+      libraryError: null,
+      onAskLibraryAi: vi.fn().mockResolvedValue(undefined),
+      onCancelLibraryAskAi: vi.fn(),
+      onClearLibraryQa: vi.fn().mockResolvedValue(undefined),
+      onRetryLibraryAskAi: vi.fn(),
+      onDismissLibraryError: vi.fn(),
+      onOpenCitation,
+    });
+    render(<AskAiTab {...props} />);
+
+    fireEvent.click(screen.getByRole("button", { name: "All meetings" }));
+    expect(screen.getByText("Pricing was frozen in Q3.")).toBeTruthy();
+    fireEvent.click(screen.getByRole("button", { name: /Launch Review/ }));
+    expect(onOpenCitation).toHaveBeenCalledWith("m9", 61000);
+  });
+
   it("surfaces the error card and wires retry and dismiss", () => {
     const props = makeProps({
       qaError: { question: "Anything?", message: "LLM unreachable" },

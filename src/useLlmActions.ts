@@ -1,10 +1,17 @@
 import { useEffect, useRef, useState } from "react";
-import type { MeetingDetail, MeetingSummary, QaErrorState, ToastItem } from "./types";
+import type {
+  LibraryQaMessage,
+  MeetingDetail,
+  MeetingSummary,
+  QaErrorState,
+  ToastItem,
+} from "./types";
 import { api } from "./lib";
 
 export interface StreamIdsRefValue {
   enhance?: string;
   qa?: string;
+  libqa?: string;
 }
 
 function isCancelledError(err: unknown): boolean {
@@ -68,6 +75,30 @@ export function useLlmActions({
   const [qaStreamId, setQaStreamId] = useState<string | null>(null);
   const [qaStreamingText, setQaStreamingText] = useState("");
   const [qaError, setQaError] = useState<QaErrorState | null>(null);
+
+  // Cross-meeting library QA ("All meetings" mode in the Ask tab).
+  const [libraryMessages, setLibraryMessages] = useState<LibraryQaMessage[]>([]);
+  const [libraryStreamId, setLibraryStreamId] = useState<string | null>(null);
+  const [libraryStreamingText, setLibraryStreamingText] = useState("");
+  const [isAskingLibrary, setIsAskingLibrary] = useState(false);
+  const [libraryError, setLibraryError] = useState<{ question: string; message: string } | null>(
+    null
+  );
+
+  useEffect(() => {
+    let cancelled = false;
+    api
+      .listLibraryQa()
+      .then((msgs) => {
+        if (!cancelled) setLibraryMessages(msgs);
+      })
+      .catch(() => {
+        // Library history is best-effort on load.
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, []);
 
   const activeStreamIdRef = useRef<StreamIdsRefValue>({});
   const enhancingMeetingIdRef = useRef<string | null>(null);
@@ -146,6 +177,63 @@ export function useLlmActions({
     if (sid) api.cancelLlmStream(sid).catch(() => {});
   };
 
+  const handleAskLibraryAi = async (question: string) => {
+    const streamId = `libqa-${Date.now()}`;
+    const tempUserId = `tmp-lib-${Date.now()}`;
+    activeStreamIdRef.current.libqa = streamId;
+    setLibraryStreamId(streamId);
+    setIsAskingLibrary(true);
+    setLibraryStreamingText("");
+    setLibraryError(null);
+    setLibraryMessages((prev) => [
+      ...prev,
+      {
+        id: tempUserId,
+        role: "user",
+        content: question,
+        citations: [],
+        createdAt: new Date().toISOString(),
+      },
+    ]);
+
+    try {
+      const assistant = await api.askLibraryAi(question, streamId);
+      setLibraryMessages((prev) => [
+        ...prev.filter((m) => m.id !== tempUserId),
+        {
+          id: tempUserId,
+          role: "user",
+          content: question,
+          citations: [],
+          createdAt: new Date().toISOString(),
+        },
+        assistant,
+      ]);
+    } catch (e) {
+      setLibraryMessages((prev) => prev.filter((m) => m.id !== tempUserId));
+      if (isCancelledError(e)) pushToast("info", "Ask AI response stopped.");
+      else setLibraryError({ question, message: String(e) });
+    } finally {
+      if (activeStreamIdRef.current.libqa === streamId) {
+        activeStreamIdRef.current.libqa = undefined;
+      }
+      setLibraryStreamId((cur) => (cur === streamId ? null : cur));
+      setIsAskingLibrary(false);
+      setLibraryStreamingText("");
+    }
+  };
+
+  const handleCancelLibraryAskAi = () => {
+    const sid = libraryStreamId || activeStreamIdRef.current.libqa;
+    if (sid) api.cancelLlmStream(sid).catch(() => {});
+  };
+
+  const handleClearLibraryQa = async () => {
+    await api.clearLibraryQa();
+    setLibraryError(null);
+    setLibraryMessages([]);
+  };
+
   const handleClearQa = async () => {
     if (!activeMeeting) return;
     const targetId = activeMeeting.id;
@@ -177,5 +265,14 @@ export function useLlmActions({
     handleAskAi,
     handleCancelAskAi,
     handleClearQa,
+    libraryMessages,
+    libraryStreamingText,
+    setLibraryStreamingText,
+    isAskingLibrary,
+    libraryError,
+    setLibraryError,
+    handleAskLibraryAi,
+    handleCancelLibraryAskAi,
+    handleClearLibraryQa,
   };
 }

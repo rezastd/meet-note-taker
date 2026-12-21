@@ -40,6 +40,29 @@ export interface QaMessage {
   createdAt: string;
 }
 
+export interface LibraryCitation {
+  meetingId: string;
+  meetingTitle: string;
+  startMs: number | null;
+  kind: string;
+}
+
+export interface LibraryQaMessage {
+  id: string;
+  role: "user" | "assistant" | string;
+  content: string;
+  citations: LibraryCitation[];
+  createdAt: string;
+}
+
+export interface SemanticHit {
+  meetingId: string;
+  meetingTitle: string;
+  snippet: string;
+  startMs: number | null;
+  kind: string;
+}
+
 export interface MeetingDetail {
   id: string;
   title: string;
@@ -159,6 +182,7 @@ export interface AppSettings {
   backupFolder: string;
   backupInterval: string;
   backupLastAt: string;
+  embeddingModel: string;
   calendarHasIcsUrl: boolean;
 }
 

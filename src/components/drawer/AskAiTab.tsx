@@ -1,6 +1,6 @@
 import React, { useEffect, useRef, useState } from "react";
 import { RotateCcw, Send, Sparkles, Square, Trash2, X } from "lucide-react";
-import type { QaMessage } from "../../types";
+import type { LibraryCitation, LibraryQaMessage, QaMessage } from "../../types";
 import { MarkdownWithTimestamps } from "../MarkdownWithTimestamps";
 
 const SUGGESTED_PROMPTS = [
@@ -9,18 +9,38 @@ const SUGGESTED_PROMPTS = [
   "Draft a short follow-up email summarizing next steps",
 ];
 
-function AskAiEmptyState({ onAsk }: { onAsk: (prompt: string) => void }) {
+const LIBRARY_SUGGESTED_PROMPTS = [
+  "What did we decide about pricing?",
+  "Summarize open action items across my meetings",
+  "When is the launch date mentioned?",
+];
+
+function formatMs(ms: number): string {
+  const total = Math.max(0, Math.floor(ms / 1000));
+  return `${Math.floor(total / 60)}:${String(total % 60).padStart(2, "0")}`;
+}
+
+function AskAiEmptyState({
+  onAsk,
+  library = false,
+}: {
+  onAsk: (prompt: string) => void;
+  library?: boolean;
+}) {
+  const prompts = library ? LIBRARY_SUGGESTED_PROMPTS : SUGGESTED_PROMPTS;
   return (
     <div className="space-y-3 py-4">
       <div className="flex items-center gap-2 text-[13px] font-medium">
         <Sparkles className="w-4 h-4" style={{ color: "var(--accent)" }} />
-        Ask anything about this meeting
+        {library ? "Ask across all your meetings" : "Ask anything about this meeting"}
       </div>
       <p className="text-[12.5px] m-0" style={{ color: "var(--ink-secondary)" }}>
-        Questions are grounded strictly in this meeting&apos;s notes and transcript.
+        {library
+          ? "Answers are grounded in retrieved excerpts from your whole library, with citations."
+          : "Questions are grounded strictly in this meeting's notes and transcript."}
       </p>
       <div className="space-y-1.5 pt-1">
-        {SUGGESTED_PROMPTS.map((prompt) => (
+        {prompts.map((prompt) => (
           <button
             key={prompt}
             type="button"
@@ -43,11 +63,15 @@ function AskAiEmptyState({ onAsk }: { onAsk: (prompt: string) => void }) {
 function AskAiMessageBubble({
   msg,
   onJumpToTimestamp,
+  onOpenCitation,
 }: {
-  msg: QaMessage;
+  msg: QaMessage | LibraryQaMessage;
   onJumpToTimestamp: (seconds: number) => void;
+  onOpenCitation?: (meetingId: string, startMs: number | null) => void;
 }) {
   const isUser = msg.role === "user";
+  const citations: LibraryCitation[] =
+    "citations" in msg ? msg.citations : [];
   return (
     <div
       className={`rounded-xl px-3 py-2.5 text-[13.5px] min-w-0 break-words ${
@@ -61,11 +85,34 @@ function AskAiMessageBubble({
       {isUser ? (
         <span>{msg.content}</span>
       ) : (
-        <MarkdownWithTimestamps
-          content={msg.content}
-          onTimestampClick={onJumpToTimestamp}
-          className="folio-markdown text-[13.5px]"
-        />
+        <>
+          <MarkdownWithTimestamps
+            content={msg.content}
+            onTimestampClick={onJumpToTimestamp}
+            className="folio-markdown text-[13.5px]"
+          />
+          {citations.length > 0 && onOpenCitation && (
+            <div className="flex flex-wrap gap-1.5 pt-2">
+              {citations.map((c, i) => (
+                <button
+                  key={`${c.meetingId}-${c.startMs ?? "n"}-${i}`}
+                  type="button"
+                  onClick={() => onOpenCitation(c.meetingId, c.startMs)}
+                  className="text-[11px] px-2 py-0.5 rounded-full border cursor-pointer transition-colors"
+                  style={{
+                    backgroundColor: "var(--bg-surface)",
+                    borderColor: "var(--border-strong)",
+                    color: "var(--accent)",
+                  }}
+                  title={`Open “${c.meetingTitle}”`}
+                >
+                  {c.meetingTitle}
+                  {c.startMs != null ? ` · ${formatMs(c.startMs)}` : ""}
+                </button>
+              ))}
+            </div>
+          )}
+        </>
       )}
     </div>
   );
@@ -121,6 +168,7 @@ function AskAiComposer({
   question,
   canClear,
   isAskingAi,
+  placeholder,
   onChangeQuestion,
   onSubmit,
   onClearQa,
@@ -129,6 +177,7 @@ function AskAiComposer({
   question: string;
   canClear: boolean;
   isAskingAi: boolean;
+  placeholder: string;
   onChangeQuestion: (val: string) => void;
   onSubmit: (e: React.FormEvent) => void;
   onClearQa: () => void;
@@ -155,7 +204,7 @@ function AskAiComposer({
         type="text"
         value={question}
         onChange={(e) => onChangeQuestion(e.target.value)}
-        placeholder="Ask about this meeting..."
+        placeholder={placeholder}
         disabled={isAskingAi}
         className="flex-1 min-w-0 px-3 py-2 rounded-lg border text-[13px] outline-none"
         style={{
@@ -205,6 +254,17 @@ interface AskAiTabProps {
   onRetryAskAi: () => void;
   onDismissQaError: () => void;
   onJumpToTimestamp: (seconds: number) => void;
+  // Optional cross-meeting ("All meetings") mode; toggle hidden when absent.
+  libraryMessages?: LibraryQaMessage[];
+  libraryStreamingText?: string;
+  isAskingLibrary?: boolean;
+  libraryError?: { question: string; message: string } | null;
+  onAskLibraryAi?: (question: string) => Promise<void>;
+  onCancelLibraryAskAi?: () => void;
+  onClearLibraryQa?: () => Promise<void>;
+  onRetryLibraryAskAi?: () => void;
+  onDismissLibraryError?: () => void;
+  onOpenCitation?: (meetingId: string, startMs: number | null) => void;
 }
 
 export const AskAiTab: React.FC<AskAiTabProps> = ({
@@ -218,39 +278,95 @@ export const AskAiTab: React.FC<AskAiTabProps> = ({
   onRetryAskAi,
   onDismissQaError,
   onJumpToTimestamp,
+  libraryMessages = [],
+  libraryStreamingText = "",
+  isAskingLibrary = false,
+  libraryError = null,
+  onAskLibraryAi,
+  onCancelLibraryAskAi,
+  onClearLibraryQa,
+  onRetryLibraryAskAi,
+  onDismissLibraryError,
+  onOpenCitation,
 }) => {
   const [question, setQuestion] = useState("");
+  const [mode, setMode] = useState<"meeting" | "library">("meeting");
   const qaEndRef = useRef<HTMLDivElement | null>(null);
+
+  const libraryActive = mode === "library" && Boolean(onAskLibraryAi);
+  const messages: Array<QaMessage | LibraryQaMessage> = libraryActive
+    ? libraryMessages
+    : qaMessages;
+  const streamingText = libraryActive ? libraryStreamingText : qaStreamingText;
+  const asking = libraryActive ? isAskingLibrary : isAskingAi;
+  const error = libraryActive ? libraryError : qaError;
+  const ask = libraryActive && onAskLibraryAi ? onAskLibraryAi : onAskAi;
+  const cancel = libraryActive && onCancelLibraryAskAi ? onCancelLibraryAskAi : onCancelAskAi;
+  const clear = libraryActive && onClearLibraryQa ? onClearLibraryQa : onClearQa;
+  const retry =
+    libraryActive && onRetryLibraryAskAi ? onRetryLibraryAskAi : onRetryAskAi;
+  const dismiss =
+    libraryActive && onDismissLibraryError ? onDismissLibraryError : onDismissQaError;
 
   useEffect(() => {
     qaEndRef.current?.scrollIntoView({ behavior: "smooth" });
-  }, [qaMessages.length, qaStreamingText]);
+  }, [messages.length, streamingText]);
 
   const handleAskSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
     const q = question.trim();
-    if (!q || isAskingAi) return;
+    if (!q || asking) return;
     setQuestion("");
-    await onAskAi(q);
+    await ask(q);
   };
 
-  const showEmpty = qaMessages.length === 0 && !qaStreamingText && !qaError;
+  const showEmpty = messages.length === 0 && !streamingText && !error;
 
   return (
     <div className="flex-1 flex flex-col min-h-0">
+      {onAskLibraryAi && (
+        <div
+          className="px-3.5 pt-2.5 flex items-center gap-1.5"
+          role="group"
+          aria-label="Ask scope"
+        >
+          {(
+            [
+              ["meeting", "This meeting"],
+              ["library", "All meetings"],
+            ] as const
+          ).map(([value, label]) => (
+            <button
+              key={value}
+              type="button"
+              onClick={() => setMode(value)}
+              aria-pressed={mode === value}
+              className="text-[11.5px] font-medium px-2 py-1 rounded-full border cursor-pointer transition-colors"
+              style={{
+                backgroundColor: mode === value ? "var(--bg-active)" : "transparent",
+                borderColor: mode === value ? "var(--accent)" : "var(--border-hairline)",
+                color: mode === value ? "var(--accent)" : "var(--ink-secondary)",
+              }}
+            >
+              {label}
+            </button>
+          ))}
+        </div>
+      )}
       <div className="flex-1 overflow-y-auto px-3.5 py-3 space-y-3">
         {showEmpty ? (
-          <AskAiEmptyState onAsk={(p) => void onAskAi(p)} />
+          <AskAiEmptyState library={libraryActive} onAsk={(p) => void ask(p)} />
         ) : (
           <>
-            {qaMessages.map((msg) => (
+            {messages.map((msg) => (
               <AskAiMessageBubble
                 key={msg.id}
                 msg={msg}
                 onJumpToTimestamp={onJumpToTimestamp}
+                onOpenCitation={libraryActive ? onOpenCitation : undefined}
               />
             ))}
-            {qaStreamingText && (
+            {streamingText && (
               <div
                 className="rounded-xl px-3 py-2.5 text-[13.5px] mr-2 border"
                 style={{
@@ -259,17 +375,17 @@ export const AskAiTab: React.FC<AskAiTabProps> = ({
                 }}
               >
                 <MarkdownWithTimestamps
-                  content={qaStreamingText}
+                  content={streamingText}
                   onTimestampClick={onJumpToTimestamp}
                   className="folio-markdown text-[13.5px]"
                 />
               </div>
             )}
-            {qaError && (
+            {error && (
               <AskAiErrorCard
-                message={qaError.message}
-                onRetry={onRetryAskAi}
-                onDismiss={onDismissQaError}
+                message={error.message}
+                onRetry={retry}
+                onDismiss={dismiss}
               />
             )}
           </>
@@ -279,12 +395,15 @@ export const AskAiTab: React.FC<AskAiTabProps> = ({
 
       <AskAiComposer
         question={question}
-        canClear={qaMessages.length > 0 && !isAskingAi}
-        isAskingAi={isAskingAi}
+        canClear={messages.length > 0 && !asking}
+        isAskingAi={asking}
+        placeholder={
+          libraryActive ? "Ask across all meetings..." : "Ask about this meeting..."
+        }
         onChangeQuestion={setQuestion}
         onSubmit={(e) => void handleAskSubmit(e)}
-        onClearQa={() => void onClearQa()}
-        onCancelAskAi={onCancelAskAi}
+        onClearQa={() => void clear()}
+        onCancelAskAi={cancel}
       />
     </div>
   );

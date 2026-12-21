@@ -1,8 +1,8 @@
 # Folio — P0/P1 Improvement Specs
 
-Status: Specs 0, P0-1, P0-3, and P0-4 implemented; P1 specs are draft for review. Written against the current code (Tauri v2 + React 19,
+Status: all specs implemented (Spec 0, P0-1–P0-4, P1-5–P1-7). Written against the current code (Tauri v2 + React 19,
 `src-tauri/src/db.rs`, `src-tauri/src/lib.rs`, `.github/workflows/release.yml`).
-Nothing here is implemented yet; each spec is sized to be built independently.
+Each spec was built independently and verified with the full local gates.
 
 | # | Spec | Priority | Est. | Depends on |
 |---|------|----------|------|------------|
@@ -444,6 +444,15 @@ Local-Only blocks URL subscription refresh without breaking file import.
 ---
 
 ## P1-7. Cross-meeting Ask AI + semantic search
+
+**Status: implemented.** Schema v4 chunks (`chunks`, `chunks_fts`,
+`library_qa_messages`), rebuild hooks after transcription automation and
+manual/auto enhance, BM25 + optional provider-embedding retrieval fused by
+reciprocal-rank fusion, Ask-tab "All meetings" mode with citation chips,
+and a sidebar semantic-search toggle. `local_only` chunks are excluded for
+non-loopback providers (and never embedded remotely). Known phase-1 limits:
+chunks go stale after manual transcript edits until the next rebuild, and
+the sidebar toggle reorders within the existing date groups.
 
 **Problem.** `build_qa_messages` (`llm/prompts.rs`) stuffs one meeting’s
 entire notes + transcript into the system prompt, and `qa_messages` is keyed

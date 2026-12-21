@@ -170,6 +170,7 @@ export function App() {
   const [selectedTag, setSelectedTag] = useState<string | null>(null);
   const [activeMeeting, setActiveMeeting] = useState<MeetingDetail | null>(null);
   const [searchQuery, setSearchQuery] = useState("");
+  const [semanticSearchEnabled, setSemanticSearchEnabled] = useState(false);
   const [isSidebarOpen, setIsSidebarOpen] = useState(true);
   const [isDrawerOpen, setIsDrawerOpen] = useState(true);
   const [jumpRequest, setJumpRequest] = useState<{ ms: number; seq: number } | null>(null);
@@ -262,6 +263,44 @@ export function App() {
     [searchQuery]
   );
 
+  // Semantic sidebar search: when enabled, order the list by fused
+  // BM25+embedding hits instead of the default FTS ordering.
+  useEffect(() => {
+    if (!semanticSearchEnabled || !searchQuery.trim()) {
+      if (semanticSearchEnabled) void refreshMeetings();
+      return;
+    }
+    let cancelled = false;
+    const timer = window.setTimeout(() => {
+      (async () => {
+        try {
+          const [hits, all] = await Promise.all([
+            api.searchMeetingsSemantic(searchQuery.trim()),
+            api.listMeetings(""),
+          ]);
+          if (cancelled) return;
+          const byId = new Map(all.map((m) => [m.id, m]));
+          const seen = new Set<string>();
+          const ordered = hits.flatMap((h) => {
+            const summary = byId.get(h.meetingId);
+            if (!summary || seen.has(h.meetingId)) return [];
+            seen.add(h.meetingId);
+            return [summary];
+          });
+          setMeetings(ordered);
+        } catch {
+          // Fall back to the standard search results.
+          if (!cancelled) void refreshMeetings();
+        }
+      })();
+    }, 400);
+    return () => {
+      cancelled = true;
+      window.clearTimeout(timer);
+    };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [semanticSearchEnabled, searchQuery]);
+
   const selectMeeting = useCallback(async (id: string) => {
     setPlaybackTimeMs(null);
     setIsAudioPlaying(false);
@@ -349,6 +388,7 @@ export function App() {
     setEnhancingMeetingId: llm.setEnhancingMeetingId,
     setEnhanceStreamText: llm.setEnhanceStreamText,
     setQaStreamingText: llm.setQaStreamingText,
+    setLibraryStreamingText: llm.setLibraryStreamingText,
     setDetectedApp: recording.setDetectedApp,
     setActiveSyncStates,
     refreshMeetings,
@@ -373,6 +413,46 @@ export function App() {
     setIsDrawerOpen(true);
     setJumpRequest((prev) => ({ ms: targetSecs * 1000, seq: (prev ? prev.seq : 0) + 1 }));
   };
+
+  // Cross-meeting citation jumps may target a non-active meeting: select it,
+  // then seek once its audio element is loaded (best-effort polling).
+  const pendingCitationSeekRef = useRef<{ meetingId: string; ms: number } | null>(null);
+
+  const handleOpenCitation = useCallback(
+    (meetingId: string, startMs: number | null) => {
+      if (meetingId === activeMeetingIdRef.current) {
+        if (startMs != null) handleJumpToTimestamp(startMs / 1000);
+        else setIsDrawerOpen(true);
+        return;
+      }
+      pendingCitationSeekRef.current =
+        startMs != null ? { meetingId, ms: startMs } : null;
+      void selectMeeting(meetingId);
+    },
+    // handleJumpToTimestamp is stable enough for this app's wiring.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+    [selectMeeting]
+  );
+
+  useEffect(() => {
+    const pending = pendingCitationSeekRef.current;
+    if (!pending || pending.meetingId !== activeMeeting?.id) return;
+    let attempts = 0;
+    const timer = window.setInterval(() => {
+      attempts += 1;
+      const audio = audioRef.current;
+      if (audio && audio.readyState >= 1) {
+        window.clearInterval(timer);
+        pendingCitationSeekRef.current = null;
+        handleJumpToTimestamp(pending.ms / 1000);
+      } else if (attempts >= 25) {
+        window.clearInterval(timer);
+        pendingCitationSeekRef.current = null;
+      }
+    }, 200);
+    return () => window.clearInterval(timer);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [activeMeeting?.id]);
 
   const handlePlaybackUpdate = useCallback((currentTimeMs: number, playing: boolean) => {
     setPlaybackTimeMs(currentTimeMs);
@@ -431,6 +511,8 @@ export function App() {
         activeMeetingId={activeId}
         recordingMeetingId={recording.recordingMeetingId}
         searchQuery={searchQuery}
+        semanticEnabled={semanticSearchEnabled}
+        onSemanticToggle={setSemanticSearchEnabled}
         isOpen={isSidebarOpen}
         onClose={() => setIsSidebarOpen(false)}
         onSearchChange={setSearchQuery}
@@ -499,6 +581,18 @@ export function App() {
               if (llmView.activeQaError) void llm.handleAskAi(llmView.activeQaError.question);
             }}
             onDismissQaError={() => llm.setQaError(null)}
+            libraryMessages={llm.libraryMessages}
+            libraryStreamingText={llm.libraryStreamingText}
+            isAskingLibrary={llm.isAskingLibrary}
+            libraryError={llm.libraryError}
+            onAskLibraryAi={llm.handleAskLibraryAi}
+            onCancelLibraryAskAi={llm.handleCancelLibraryAskAi}
+            onClearLibraryQa={llm.handleClearLibraryQa}
+            onRetryLibraryAskAi={() => {
+              if (llm.libraryError) void llm.handleAskLibraryAi(llm.libraryError.question);
+            }}
+            onDismissLibraryError={() => llm.setLibraryError(null)}
+            onOpenCitation={handleOpenCitation}
             transcriptionProgress={transcriptionProgress}
             playbackTimeMs={playbackTimeMs}
             isAudioPlaying={isAudioPlaying}

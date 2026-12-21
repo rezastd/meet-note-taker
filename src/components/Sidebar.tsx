@@ -8,6 +8,7 @@ import {
   Plus,
   Search,
   Settings,
+  Sparkles,
   Trash2,
 } from "lucide-react";
 import type { MeetingSummary } from "../types";
@@ -31,6 +32,8 @@ interface SidebarProps {
   onOpenSettings: () => void;
   strictLocalOnly: boolean;
   overdueActionCount?: number;
+  semanticEnabled?: boolean;
+  onSemanticToggle?: (enabled: boolean) => void;
 }
 
 function groupMeetings(items: MeetingSummary[]) {
@@ -153,12 +156,16 @@ function SidebarSearchAndTags({
   selectedTag,
   onSearchChange,
   onSelectTag,
+  semanticEnabled = false,
+  onSemanticToggle,
 }: {
   searchQuery: string;
   allTags: string[];
   selectedTag: string | null;
   onSearchChange: (q: string) => void;
   onSelectTag: (tag: string | null) => void;
+  semanticEnabled?: boolean;
+  onSemanticToggle?: (enabled: boolean) => void;
 }) {
   return (
     <div className="px-3 pb-3 space-y-2">
@@ -177,6 +184,25 @@ function SidebarSearchAndTags({
           placeholder="Search notes & transcripts..."
           className="w-full min-w-0 bg-transparent text-[13px] border-none outline-none placeholder:opacity-60"
         />
+        {onSemanticToggle && (
+          <button
+            type="button"
+            onClick={() => onSemanticToggle(!semanticEnabled)}
+            aria-pressed={semanticEnabled}
+            title={
+              semanticEnabled
+                ? "Semantic search on: results ranked across all meetings"
+                : "Semantic search: rank results by meaning across all meetings"
+            }
+            className="p-0.5 rounded cursor-pointer shrink-0"
+            style={{
+              color: semanticEnabled ? "var(--accent)" : "var(--ink-muted)",
+              backgroundColor: semanticEnabled ? "var(--bg-active)" : "transparent",
+            }}
+          >
+            <Sparkles className="w-3.5 h-3.5" />
+          </button>
+        )}
       </div>
       {allTags.length > 0 && (
         <div className="flex flex-wrap items-center gap-1 max-h-[64px] overflow-y-auto">
@@ -453,6 +479,8 @@ export const Sidebar: React.FC<SidebarProps> = ({
   onOpenSettings,
   strictLocalOnly,
   overdueActionCount = 0,
+  semanticEnabled = false,
+  onSemanticToggle,
 }) => {
   if (!isOpen) return null;
 
@@ -482,6 +510,8 @@ export const Sidebar: React.FC<SidebarProps> = ({
         selectedTag={selectedTag}
         onSearchChange={onSearchChange}
         onSelectTag={onSelectTag}
+        semanticEnabled={semanticEnabled}
+        onSemanticToggle={onSemanticToggle}
       />
       {overdueActionCount > 0 && (
         <div className="px-3.5 pb-1.5">

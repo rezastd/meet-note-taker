@@ -9,6 +9,7 @@ import type {
   BackupManifest,
   CalendarEvent,
   HardwareInfo,
+  LibraryQaMessage,
   MeetingBrief,
   MeetingDetail,
   MeetingSummary,
@@ -18,6 +19,7 @@ import type {
   QaMessage,
   RecordingStatus,
   RestoreReport,
+  SemanticHit,
   Speaker,
   SyncBatchSummary,
   SyncTarget,
@@ -84,6 +86,7 @@ const mockSettings: AppSettings = {
   backupFolder: "",
   backupInterval: "manual",
   backupLastAt: "",
+  embeddingModel: "",
   calendarHasIcsUrl: false,
 };
 
@@ -417,6 +420,16 @@ export const api = {
     streamId: string
   ): Promise<QaMessage> =>
     invoke("ask_meeting_ai", { meetingId, question, streamId }),
+
+  askLibraryAi: (question: string, streamId: string): Promise<LibraryQaMessage> =>
+    invoke("ask_library_ai", { question, streamId }),
+
+  listLibraryQa: (): Promise<LibraryQaMessage[]> => invoke("list_library_qa"),
+
+  clearLibraryQa: (): Promise<void> => invoke("clear_library_qa"),
+
+  searchMeetingsSemantic: (query: string): Promise<SemanticHit[]> =>
+    invoke("search_meetings_semantic", { query }),
 
   cancelLlmStream: (streamId: string): Promise<boolean> =>
     isTauriEnv() ? invoke("cancel_llm_stream", { streamId }) : Promise.resolve(false),
