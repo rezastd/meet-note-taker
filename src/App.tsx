@@ -512,6 +512,7 @@ export function App() {
           onStartRecording={() => void recording.handleStartRecording(false)}
           onImportAudio={meetingActions.handleImportAudio}
           onNewMeeting={meetingActions.handleNewMeeting}
+          onOpenMeeting={(id) => void selectMeeting(id)}
         />
       )}
 

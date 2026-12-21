@@ -230,6 +230,7 @@ mod tests {
             }],
             qa_messages: vec![],
             action_items: vec![],
+            calendar_event_id: None,
         };
 
         let md = render_meeting_markdown(&detail);
@@ -264,6 +265,7 @@ mod tests {
             segments: vec![],
             qa_messages: vec![],
             action_items: vec![],
+            calendar_event_id: None,
         };
 
         let vault = tmp.to_string_lossy().to_string();

@@ -990,6 +990,10 @@ async fn run_post_meeting_automation(
     sync_manager: Option<Arc<SyncManager>>,
     meeting_id: String,
 ) {
+    // Attendee-based speaker naming hints run before LLM post-processing so
+    // prompts/export see the resolved names.
+    let _ = crate::calendar::apply_attendee_name_hints(&db, &meeting_id);
+
     run_post_meeting_llm(&app, &db, active_streams, &meeting_id).await;
 
     if let Some(sm) = sync_manager {

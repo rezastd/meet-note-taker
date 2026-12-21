@@ -376,7 +376,27 @@ logged warning, never an error to the user; export shows the checklist.
 
 ---
 
-## P1-6. Calendar context
+## P1-6. Calendar context — PHASE 1 IMPLEMENTED (OAuth phase 2 deferred)
+
+Implemented on schema v3 (`calendar_events` + `meetings.calendar_event_id`):
+.ics file import and secret-URL subscription (keychain slot
+`calendar_ics_url`, refreshed at startup and every 6 h, blocked under
+Strict Local-Only) parsed with the `icalendar` crate
+(chrono-tz + recurrence features): UTC/TZID/floating/all-day starts,
+RRULE/RDATE/EXDATE expansion into per-occurrence rows over a rolling
+[-30d, +180d] window, idempotent upserts by `(source, external_id)`.
+Record-start matching (±10 min tolerance) links new meetings and adopts
+the event title when the meeting title is still the generated default.
+Attendee speaker hints run after transcription: unique first-token
+matches upgrade partial names to full attendee names, and exact-count
+generic speakers are assigned remaining attendees in order (local speaker
+never renamed). Settings → Calendar manages sources and lists the next 14
+days; the empty workspace shows the next 3 events with a pre-meeting
+brief (most recent earlier meeting sharing an attendee or title tokens,
+plus its open action items). Google/Outlook OAuth remains phase 2 as
+specced. Covered by parser (TZID conversion, recurrence, all-day),
+upsert-idempotency, window-tolerance, hints, brief, and v2→v3 migration
+tests plus CalendarTab/EmptyWorkspace component tests.
 
 **Problem.** Folio knows a call started (meeting detection) but nothing about
 *which* call: titles stay `Meeting Dec 17, 09:16`, attendees are unknown, and

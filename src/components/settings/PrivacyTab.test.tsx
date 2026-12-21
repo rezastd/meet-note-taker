@@ -34,6 +34,7 @@ function makeForm(overrides: Partial<AppSettings> = {}): AppSettings {
     backupFolder: "",
     backupInterval: "manual",
     backupLastAt: "",
+    calendarHasIcsUrl: false,
     ...overrides,
   };
 }

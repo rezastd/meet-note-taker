@@ -60,6 +60,25 @@ export interface MeetingDetail {
   segments: TranscriptSegment[];
   qaMessages: QaMessage[];
   actionItems: ActionItem[];
+  calendarEventId: string | null;
+}
+
+export interface CalendarEvent {
+  id: string;
+  title: string;
+  startAt: string;
+  endAt: string;
+  attendees: string[];
+  location: string | null;
+  url: string | null;
+  source: string;
+  externalId: string;
+  createdAt: string;
+}
+
+export interface MeetingBrief {
+  meeting: MeetingSummary;
+  openActionItems: ActionItem[];
 }
 
 export interface ActionItem {
@@ -140,6 +159,7 @@ export interface AppSettings {
   backupFolder: string;
   backupInterval: string;
   backupLastAt: string;
+  calendarHasIcsUrl: boolean;
 }
 
 export interface BackupManifest {

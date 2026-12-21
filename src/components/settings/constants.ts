@@ -1,6 +1,13 @@
 import type { AppSettings } from "../../types";
 
-export type SettingsTabId = "providers" | "audio" | "templates" | "sync" | "privacy" | "about";
+export type SettingsTabId =
+  | "providers"
+  | "audio"
+  | "templates"
+  | "sync"
+  | "privacy"
+  | "calendar"
+  | "about";
 
 export const SETTINGS_TABS: ReadonlyArray<{ id: SettingsTabId; label: string }> = [
   { id: "providers", label: "AI Providers" },
@@ -8,6 +15,7 @@ export const SETTINGS_TABS: ReadonlyArray<{ id: SettingsTabId; label: string }> 
   { id: "templates", label: "Templates" },
   { id: "sync", label: "Sync & Integrations" },
   { id: "privacy", label: "Privacy & General" },
+  { id: "calendar", label: "Calendar" },
   { id: "about", label: "About" },
 ];
 

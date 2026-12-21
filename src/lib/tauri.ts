@@ -7,7 +7,9 @@ import type {
   AppSettings,
   AudioDeviceInfo,
   BackupManifest,
+  CalendarEvent,
   HardwareInfo,
+  MeetingBrief,
   MeetingDetail,
   MeetingSummary,
   MeetingSyncState,
@@ -82,6 +84,7 @@ const mockSettings: AppSettings = {
   backupFolder: "",
   backupInterval: "manual",
   backupLastAt: "",
+  calendarHasIcsUrl: false,
 };
 
 const mockMeeting: MeetingDetail = {
@@ -144,6 +147,7 @@ const mockMeeting: MeetingDetail = {
   ],
   qaMessages: [],
   actionItems: [],
+  calendarEventId: null,
 };
 
 function isoDateDaysFromNow(days: number): string {
@@ -192,6 +196,33 @@ let mockActionItems: ActionItem[] = [
     source: "user",
     createdAt: new Date().toISOString(),
     updatedAt: new Date().toISOString(),
+  },
+];
+
+let mockCalendarEvents: CalendarEvent[] = [
+  {
+    id: "mock-cal-1",
+    title: "Design Review with Elena",
+    startAt: new Date(Date.now() + 2 * 60 * 60 * 1000).toISOString(),
+    endAt: new Date(Date.now() + 3 * 60 * 60 * 1000).toISOString(),
+    attendees: ["Elena Park", "Sam Ortiz"],
+    location: "Room A",
+    url: null,
+    source: "ics_file",
+    externalId: "mock-cal-1#2026",
+    createdAt: new Date().toISOString(),
+  },
+  {
+    id: "mock-cal-2",
+    title: "Sprint Planning",
+    startAt: new Date(Date.now() + 26 * 60 * 60 * 1000).toISOString(),
+    endAt: new Date(Date.now() + 27 * 60 * 60 * 1000).toISOString(),
+    attendees: ["You", "Priya Nair"],
+    location: null,
+    url: "https://example.com/meet",
+    source: "ics_url",
+    externalId: "mock-cal-2#2026",
+    createdAt: new Date().toISOString(),
   },
 ];
 
@@ -524,6 +555,55 @@ export const api = {
             (i) => i.status === "open" && i.dueDate !== null && i.dueDate < isoDateDaysFromNow(0),
           ).length,
         ),
+
+  importCalendarFile: (path: string): Promise<number> =>
+    isTauriEnv()
+      ? invoke("import_calendar_file", { path })
+      : Promise.resolve(mockCalendarEvents.length),
+
+  setCalendarIcsUrl: (url: string | null): Promise<boolean> =>
+    isTauriEnv()
+      ? invoke("set_calendar_ics_url", { url })
+      : Promise.resolve(Boolean(url?.trim())),
+
+  listCalendarEvents: (): Promise<CalendarEvent[]> =>
+    isTauriEnv()
+      ? invoke("list_calendar_events")
+      : Promise.resolve([...mockCalendarEvents].sort((a, b) => (a.startAt < b.startAt ? -1 : 1))),
+
+  deleteCalendarEvent: (id: string): Promise<boolean> =>
+    isTauriEnv()
+      ? invoke("delete_calendar_event", { id })
+      : Promise.resolve().then(() => {
+          const before = mockCalendarEvents.length;
+          mockCalendarEvents = mockCalendarEvents.filter((e) => e.id !== id);
+          return mockCalendarEvents.length < before;
+        }),
+
+  refreshCalendarIcsUrl: (): Promise<number> =>
+    isTauriEnv()
+      ? invoke("refresh_calendar_ics_url")
+      : Promise.resolve(mockCalendarEvents.length),
+
+  getMeetingBrief: (eventId: string): Promise<MeetingBrief | null> =>
+    isTauriEnv()
+      ? invoke("get_meeting_brief", { eventId })
+      : Promise.resolve({
+          meeting: {
+            id: mockMeeting.id,
+            title: mockMeeting.title,
+            createdAt: mockMeeting.createdAt,
+            updatedAt: mockMeeting.updatedAt,
+            durationSecs: mockMeeting.durationSecs,
+            status: mockMeeting.status,
+            localOnly: mockMeeting.localOnly,
+            sourceType: mockMeeting.sourceType,
+            preview: "",
+            speakerCount: 2,
+            tags: [],
+          },
+          openActionItems: mockActionItems.filter((i) => i.status === "open"),
+        }),
 
   getHardwareInfo: (): Promise<HardwareInfo> =>
     isTauriEnv()

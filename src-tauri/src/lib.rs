@@ -1,5 +1,6 @@
 pub mod audio;
 pub mod backup;
+pub mod calendar;
 pub mod db;
 pub mod error;
 pub mod export;
@@ -15,9 +16,9 @@ use crate::audio::meeting_detect::spawn_meeting_detector;
 use crate::audio::server::{start_audio_server, AudioServerInfo};
 use crate::audio::wav_repair::{append_stereo_16k_wav, inspect_wav_frames_16k};
 use crate::db::{
-    ActionItem, ActionItemInput, ActionItemPatch, AppSettings, Database, MeetingDetail,
-    MeetingSummary, MeetingSyncState, QaMessage, Speaker, SyncTarget, SyncTargetInput, Template,
-    TranscriptSegment,
+    ActionItem, ActionItemInput, ActionItemPatch, AppSettings, CalendarEvent, Database,
+    MeetingDetail, MeetingSummary, MeetingSyncState, QaMessage, Speaker, SyncTarget,
+    SyncTargetInput, Template, TranscriptSegment,
 };
 use crate::error::{AppError, AppResult};
 use crate::export::{
@@ -394,6 +395,7 @@ async fn start_recording(
     }
 
     let settings = state.db.get_settings()?;
+    let is_new_meeting = meeting_id.is_none();
     let meeting = match meeting_id {
         Some(id) => {
             let m = state.db.get_meeting(&id)?;
@@ -409,6 +411,27 @@ async fn start_recording(
             .db
             .create_meeting(None, "live", settings.strict_local_only, None, None, None)?,
     };
+
+    // Link a brand-new recording to the calendar event in progress (when
+    // any) and adopt its title if the meeting still has a default one.
+    if is_new_meeting {
+        if let Some(event) = calendar::find_event_for_time(&state.db, chrono::Utc::now()) {
+            let _ = state.db.set_meeting_calendar_event(&meeting.id, Some(&event.id));
+            if crate::llm::prompts::is_default_meeting_title(&meeting.title) {
+                let _ = state.db.update_meeting_fields(
+                    &meeting.id,
+                    Some(event.title.clone()),
+                    None,
+                    None,
+                    None,
+                    None,
+                    None,
+                    None,
+                    None,
+                );
+            }
+        }
+    }
 
     let recordings_dir = state.app_data_dir.join("recordings");
     std::fs::create_dir_all(&recordings_dir)?;
@@ -1084,6 +1107,47 @@ fn count_open_overdue_action_items(state: State<'_, AppState>) -> AppResult<i64>
 }
 
 #[tauri::command]
+fn import_calendar_file(state: State<'_, AppState>, path: String) -> AppResult<usize> {
+    calendar::import_calendar_file(&state.db, Path::new(&path))
+}
+
+#[tauri::command]
+fn set_calendar_ics_url(url: Option<String>) -> AppResult<bool> {
+    let trimmed = url.unwrap_or_default();
+    let trimmed = trimmed.trim();
+    if trimmed.is_empty() {
+        crate::security::set_api_key(calendar::ICS_URL_SLOT, "")?;
+        Ok(false)
+    } else {
+        crate::security::set_api_key(calendar::ICS_URL_SLOT, trimmed)?;
+        Ok(true)
+    }
+}
+
+#[tauri::command]
+fn list_calendar_events(state: State<'_, AppState>) -> AppResult<Vec<CalendarEvent>> {
+    calendar::list_upcoming_events(&state.db)
+}
+
+#[tauri::command]
+fn delete_calendar_event(state: State<'_, AppState>, id: String) -> AppResult<bool> {
+    state.db.delete_calendar_event(&id)
+}
+
+#[tauri::command]
+async fn refresh_calendar_ics_url(state: State<'_, AppState>) -> AppResult<usize> {
+    calendar::refresh_ics_url(&state.db).await
+}
+
+#[tauri::command]
+fn get_meeting_brief(
+    state: State<'_, AppState>,
+    event_id: String,
+) -> AppResult<Option<calendar::MeetingBrief>> {
+    calendar::find_meeting_brief(&state.db, &event_id)
+}
+
+#[tauri::command]
 fn get_hardware_info() -> HardwareInfo {
     detect_hardware()
 }
@@ -1407,6 +1471,18 @@ pub fn run() {
                 });
             }
 
+            // Calendar subscription refresh: once at startup, then every 6h.
+            // No-ops when no URL is configured or Strict Local-Only is on.
+            {
+                let cal_db = db.clone();
+                tauri::async_runtime::spawn(async move {
+                    loop {
+                        let _ = calendar::refresh_ics_url(&cal_db).await;
+                        tokio::time::sleep(std::time::Duration::from_secs(6 * 60 * 60)).await;
+                    }
+                });
+            }
+
             app.manage(AppState {
                 db,
                 app_data_dir,
@@ -1473,6 +1549,12 @@ pub fn run() {
             update_action_item,
             delete_action_item,
             count_open_overdue_action_items,
+            import_calendar_file,
+            set_calendar_ics_url,
+            list_calendar_events,
+            delete_calendar_event,
+            refresh_calendar_ics_url,
+            get_meeting_brief,
             get_hardware_info,
             list_models,
             download_model,

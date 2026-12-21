@@ -531,6 +531,7 @@ mod tests {
             }],
             qa_messages: vec![],
             action_items: vec![],
+            calendar_event_id: None,
         };
         let tpl = Template {
             id: "tpl-general".into(),
@@ -598,6 +599,7 @@ mod tests {
             segments: vec![],
             qa_messages: vec![],
             action_items: vec![],
+            calendar_event_id: None,
         }
     }
 

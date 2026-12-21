@@ -11,6 +11,7 @@ import { TemplatesTab } from "./settings/TemplatesTab";
 import { SyncTab } from "./settings/SyncTab";
 import { PrivacyTab } from "./settings/PrivacyTab";
 import { AboutTab } from "./settings/AboutTab";
+import { CalendarTab } from "./settings/CalendarTab";
 import type { UseUpdaterReturn } from "../useUpdater";
 import type { SyncTarget } from "../types";
 
@@ -110,6 +111,16 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
     if (typeof selected === "string") {
       setForm((f) => ({ ...f, backupFolder: selected }));
     }
+  };
+
+  const handlePickCalendarFile = async (): Promise<string | null> => {
+    if (!isTauriEnv()) return null;
+    const selected = await open({
+      directory: false,
+      multiple: false,
+      filters: [{ name: "Calendar file", extensions: ["ics"] }],
+    });
+    return typeof selected === "string" ? selected : null;
   };
 
   const handlePickBackupFile = async (): Promise<string | null> => {
@@ -270,6 +281,16 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
               onChangeForm={setForm}
               onPickBackupFolder={handlePickBackupFolder}
               onPickBackupFile={handlePickBackupFile}
+            />
+          )}
+
+          {tab === "calendar" && (
+            <CalendarTab
+              form={form}
+              onPickCalendarFile={handlePickCalendarFile}
+              onCalendarChanged={async () => {
+                onSettingsUpdated(await api.getSettings());
+              }}
             />
           )}
 

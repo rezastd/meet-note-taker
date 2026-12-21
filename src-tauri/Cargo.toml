@@ -39,6 +39,8 @@ chacha20poly1305 = "0.11.0"
 argon2 = "0.6.0"
 getrandom = "0.4.4"
 sha2 = "0.11.3"
+icalendar = { version = "0.17", features = ["chrono-tz", "recurrence"] }
+chrono-tz = "0.10.4"
 
 [target.'cfg(target_os = "windows")'.dependencies]
 wasapi = "0.17"
