@@ -14,7 +14,120 @@ pub struct Database {
 
 /// Current SQLite schema version, stored in `PRAGMA user_version`.
 /// Bump when adding a migration in `apply_migrations`.
-pub const SCHEMA_VERSION: i64 = 4;
+pub const SCHEMA_VERSION: i64 = 5;
+
+/// v1 baseline schema (shared by fresh installs and legacy `user_version = 0`
+/// upgrades before `apply_migrations` runs 1 -> 2 -> ... -> SCHEMA_VERSION).
+/// Keep `meetings` at its original 15 columns so later migrations remain the
+/// single source of truth for added columns such as `calendar_event_id`.
+const V1_SCHEMA_SQL: &str = "
+            CREATE TABLE IF NOT EXISTS meetings (
+                id TEXT PRIMARY KEY,
+                title TEXT NOT NULL,
+                created_at TEXT NOT NULL,
+                updated_at TEXT NOT NULL,
+                duration_secs INTEGER NOT NULL DEFAULT 0,
+                status TEXT NOT NULL DEFAULT 'draft',
+                audio_path TEXT,
+                local_only INTEGER NOT NULL DEFAULT 0,
+                language TEXT NOT NULL DEFAULT 'auto',
+                summary_language TEXT NOT NULL DEFAULT 'same',
+                template_id TEXT NOT NULL DEFAULT 'tpl-general',
+                manual_notes TEXT NOT NULL DEFAULT '',
+                enhanced_notes TEXT NOT NULL DEFAULT '',
+                source_type TEXT NOT NULL DEFAULT 'live',
+                tags TEXT NOT NULL DEFAULT '[]'
+            );
+
+            CREATE TABLE IF NOT EXISTS speakers (
+                id TEXT PRIMARY KEY,
+                meeting_id TEXT NOT NULL,
+                speaker_key TEXT NOT NULL,
+                display_name TEXT NOT NULL,
+                color TEXT NOT NULL,
+                UNIQUE(meeting_id, speaker_key),
+                FOREIGN KEY (meeting_id) REFERENCES meetings(id) ON DELETE CASCADE
+            );
+
+            CREATE TABLE IF NOT EXISTS transcript_segments (
+                id TEXT PRIMARY KEY,
+                meeting_id TEXT NOT NULL,
+                channel TEXT NOT NULL,
+                speaker_key TEXT NOT NULL,
+                start_ms INTEGER NOT NULL,
+                end_ms INTEGER NOT NULL,
+                text TEXT NOT NULL,
+                is_final INTEGER NOT NULL DEFAULT 1,
+                pass TEXT NOT NULL DEFAULT 'final',
+                FOREIGN KEY (meeting_id) REFERENCES meetings(id) ON DELETE CASCADE
+            );
+
+            CREATE INDEX IF NOT EXISTS idx_segments_meeting_time
+                ON transcript_segments(meeting_id, start_ms);
+
+            CREATE TABLE IF NOT EXISTS templates (
+                id TEXT PRIMARY KEY,
+                name TEXT NOT NULL,
+                description TEXT NOT NULL,
+                system_prompt TEXT NOT NULL,
+                is_builtin INTEGER NOT NULL DEFAULT 0,
+                created_at TEXT NOT NULL
+            );
+
+            CREATE TABLE IF NOT EXISTS qa_messages (
+                id TEXT PRIMARY KEY,
+                meeting_id TEXT NOT NULL,
+                role TEXT NOT NULL,
+                content TEXT NOT NULL,
+                created_at TEXT NOT NULL,
+                FOREIGN KEY (meeting_id) REFERENCES meetings(id) ON DELETE CASCADE
+            );
+
+            CREATE TABLE IF NOT EXISTS settings (
+                key TEXT PRIMARY KEY,
+                value TEXT NOT NULL
+            );
+
+            CREATE TABLE IF NOT EXISTS sync_targets (
+                id TEXT PRIMARY KEY,
+                kind TEXT NOT NULL,
+                name TEXT NOT NULL,
+                enabled INTEGER NOT NULL DEFAULT 1,
+                auto_sync INTEGER NOT NULL DEFAULT 1,
+                filter_tags TEXT NOT NULL DEFAULT '[]',
+                config_json TEXT NOT NULL DEFAULT '{}',
+                created_at TEXT NOT NULL,
+                updated_at TEXT NOT NULL
+            );
+
+            CREATE TABLE IF NOT EXISTS meeting_sync_states (
+                meeting_id TEXT NOT NULL,
+                target_id TEXT NOT NULL,
+                status TEXT NOT NULL DEFAULT 'pending',
+                remote_id TEXT,
+                remote_url TEXT,
+                content_hash TEXT,
+                last_synced_at TEXT,
+                last_error TEXT,
+                retry_count INTEGER NOT NULL DEFAULT 0,
+                next_retry_at TEXT,
+                updated_at TEXT NOT NULL,
+                PRIMARY KEY (meeting_id, target_id),
+                FOREIGN KEY (meeting_id) REFERENCES meetings(id) ON DELETE CASCADE,
+                FOREIGN KEY (target_id) REFERENCES sync_targets(id) ON DELETE CASCADE
+            );
+
+            CREATE INDEX IF NOT EXISTS idx_sync_states_retry
+                ON meeting_sync_states(status, next_retry_at);
+
+            CREATE VIRTUAL TABLE IF NOT EXISTS meetings_fts USING fts5(
+                meeting_id UNINDEXED,
+                title,
+                manual_notes,
+                enhanced_notes,
+                transcript_text
+            );
+";
 
 /// Retrieval index introduced in schema v4: transcript/notes chunks with a
 /// standalone FTS5 table (manually synced in `replace_chunks` since the
@@ -46,9 +159,9 @@ const CHUNKS_TABLE_SQL: &str = "
             );
 ";
 
-/// Calendar events introduced in schema v3 (used by both the baseline
-/// schema and the v2 -> v3 migration; the migration additionally adds the
-/// `meetings.calendar_event_id` column).
+/// Calendar events introduced in schema v3 (used by the v2 -> v3 migration
+/// and the v4 -> v5 repair migration, which also ensure the
+/// `meetings.calendar_event_id` column exists).
 const CALENDAR_EVENTS_TABLE_SQL: &str = "
             CREATE TABLE IF NOT EXISTS calendar_events (
                 id TEXT PRIMARY KEY,
@@ -529,6 +642,31 @@ impl Database {
         Ok(conn.pragma_query_value(None, "user_version", |row| row.get(0))?)
     }
 
+    fn has_table(conn: &Connection, table: &str) -> AppResult<bool> {
+        let exists: bool = conn.query_row(
+            "SELECT EXISTS(SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = ?1)",
+            params![table],
+            |row| row.get(0),
+        )?;
+        Ok(exists)
+    }
+
+    fn ensure_calendar_event_id_column(conn: &Connection) -> AppResult<()> {
+        let has_column = {
+            let mut stmt = conn.prepare("PRAGMA table_info(meetings)")?;
+            let cols = stmt
+                .query_map([], |r| r.get::<_, String>(1))?
+                .collect::<Result<Vec<String>, _>>()?;
+            cols.iter().any(|c| c == "calendar_event_id")
+        };
+        if !has_column {
+            conn.execute_batch(
+                "ALTER TABLE meetings ADD COLUMN calendar_event_id TEXT REFERENCES calendar_events(id) ON DELETE SET NULL;",
+            )?;
+        }
+        Ok(())
+    }
+
     fn init_schema(&self) -> AppResult<()> {
         let conn = self.conn.lock().unwrap();
         self.init_schema_locked(&conn)
@@ -541,19 +679,26 @@ impl Database {
                 "Database schema v{version} is newer than this app supports (v{SCHEMA_VERSION}); refusing to open."
             )));
         }
+        conn.execute_batch(
+            "PRAGMA journal_mode = WAL;\nPRAGMA foreign_keys = ON;",
+        )?;
         if version == 0 {
-            // Legacy or fresh database: `user_version` 0 predates the
-            // migration runner, so the baseline schema applies as-is.
-            self.init_baseline_schema(&conn)?;
-            conn.pragma_update(None, "user_version", SCHEMA_VERSION)?;
-            return Ok(());
+            // Legacy (`meetings` already exists) or fresh database: `user_version`
+            // 0 predates the migration runner. Always apply v1 DDL and run
+            // `apply_migrations` so legacy tables receive every later ALTER TABLE.
+            let is_legacy = Self::has_table(conn, "meetings")?;
+            if is_legacy {
+                self.backup_before_migration(conn, 0)?;
+            }
+            conn.execute_batch(V1_SCHEMA_SQL)?;
+            conn.pragma_update(None, "user_version", 1)?;
+            Self::apply_migrations(conn, 1)?;
+        } else if version < SCHEMA_VERSION {
+            self.backup_before_migration(conn, version)?;
+            Self::apply_migrations(conn, version)?;
         }
-        if version < SCHEMA_VERSION {
-            self.backup_before_migration(&conn, version)?;
-            Self::apply_migrations(&conn, version)?;
-        }
-        Self::seed_builtin_templates(&conn)?;
-        Self::seed_default_settings(&conn)?;
+        Self::seed_builtin_templates(conn)?;
+        Self::seed_default_settings(conn)?;
         Ok(())
     }
 
@@ -596,18 +741,7 @@ impl Database {
                     conn.execute_batch(CALENDAR_EVENTS_TABLE_SQL)?;
                     // Idempotent: an interrupted earlier run may have added
                     // the column without bumping `user_version` yet.
-                    let has_column = {
-                        let mut stmt = conn.prepare("PRAGMA table_info(meetings)")?;
-                        let cols = stmt
-                            .query_map([], |r| r.get::<_, String>(1))?
-                            .collect::<Result<Vec<String>, _>>()?;
-                        cols.iter().any(|c| c == "calendar_event_id")
-                    };
-                    if !has_column {
-                        conn.execute_batch(
-                            "ALTER TABLE meetings ADD COLUMN calendar_event_id TEXT REFERENCES calendar_events(id) ON DELETE SET NULL;",
-                        )?;
-                    }
+                    Self::ensure_calendar_event_id_column(conn)?;
                     conn.pragma_update(None, "user_version", 3)?;
                     version = 3;
                 }
@@ -615,6 +749,15 @@ impl Database {
                     conn.execute_batch(CHUNKS_TABLE_SQL)?;
                     conn.pragma_update(None, "user_version", 4)?;
                     version = 4;
+                }
+                4 => {
+                    // Repair legacy databases that were stamped straight to v3/v4 when
+                    // `version == 0` previously bypassed `apply_migrations` and skipped
+                    // adding `meetings.calendar_event_id`.
+                    conn.execute_batch(CALENDAR_EVENTS_TABLE_SQL)?;
+                    Self::ensure_calendar_event_id_column(conn)?;
+                    conn.pragma_update(None, "user_version", 5)?;
+                    version = 5;
                 }
                 _ => {
                     return Err(AppError::InvalidState(format!(
@@ -1263,130 +1406,6 @@ impl Database {
             |row| row.get(0),
         )?;
         Ok(count.max(0) as usize)
-    }
-
-    fn init_baseline_schema(&self, conn: &Connection) -> AppResult<()> {
-        conn.execute_batch(
-            r#"
-            PRAGMA journal_mode = WAL;
-            PRAGMA foreign_keys = ON;
-
-            CREATE TABLE IF NOT EXISTS meetings (
-                id TEXT PRIMARY KEY,
-                title TEXT NOT NULL,
-                created_at TEXT NOT NULL,
-                updated_at TEXT NOT NULL,
-                duration_secs INTEGER NOT NULL DEFAULT 0,
-                status TEXT NOT NULL DEFAULT 'draft',
-                audio_path TEXT,
-                local_only INTEGER NOT NULL DEFAULT 0,
-                language TEXT NOT NULL DEFAULT 'auto',
-                summary_language TEXT NOT NULL DEFAULT 'same',
-                template_id TEXT NOT NULL DEFAULT 'tpl-general',
-                manual_notes TEXT NOT NULL DEFAULT '',
-                enhanced_notes TEXT NOT NULL DEFAULT '',
-                source_type TEXT NOT NULL DEFAULT 'live',
-                tags TEXT NOT NULL DEFAULT '[]',
-                calendar_event_id TEXT REFERENCES calendar_events(id) ON DELETE SET NULL
-            );
-
-            CREATE TABLE IF NOT EXISTS speakers (
-                id TEXT PRIMARY KEY,
-                meeting_id TEXT NOT NULL,
-                speaker_key TEXT NOT NULL,
-                display_name TEXT NOT NULL,
-                color TEXT NOT NULL,
-                UNIQUE(meeting_id, speaker_key),
-                FOREIGN KEY (meeting_id) REFERENCES meetings(id) ON DELETE CASCADE
-            );
-
-            CREATE TABLE IF NOT EXISTS transcript_segments (
-                id TEXT PRIMARY KEY,
-                meeting_id TEXT NOT NULL,
-                channel TEXT NOT NULL,
-                speaker_key TEXT NOT NULL,
-                start_ms INTEGER NOT NULL,
-                end_ms INTEGER NOT NULL,
-                text TEXT NOT NULL,
-                is_final INTEGER NOT NULL DEFAULT 1,
-                pass TEXT NOT NULL DEFAULT 'final',
-                FOREIGN KEY (meeting_id) REFERENCES meetings(id) ON DELETE CASCADE
-            );
-
-            CREATE INDEX IF NOT EXISTS idx_segments_meeting_time
-                ON transcript_segments(meeting_id, start_ms);
-
-            CREATE TABLE IF NOT EXISTS templates (
-                id TEXT PRIMARY KEY,
-                name TEXT NOT NULL,
-                description TEXT NOT NULL,
-                system_prompt TEXT NOT NULL,
-                is_builtin INTEGER NOT NULL DEFAULT 0,
-                created_at TEXT NOT NULL
-            );
-
-            CREATE TABLE IF NOT EXISTS qa_messages (
-                id TEXT PRIMARY KEY,
-                meeting_id TEXT NOT NULL,
-                role TEXT NOT NULL,
-                content TEXT NOT NULL,
-                created_at TEXT NOT NULL,
-                FOREIGN KEY (meeting_id) REFERENCES meetings(id) ON DELETE CASCADE
-            );
-
-            CREATE TABLE IF NOT EXISTS settings (
-                key TEXT PRIMARY KEY,
-                value TEXT NOT NULL
-            );
-
-            CREATE TABLE IF NOT EXISTS sync_targets (
-                id TEXT PRIMARY KEY,
-                kind TEXT NOT NULL,
-                name TEXT NOT NULL,
-                enabled INTEGER NOT NULL DEFAULT 1,
-                auto_sync INTEGER NOT NULL DEFAULT 1,
-                filter_tags TEXT NOT NULL DEFAULT '[]',
-                config_json TEXT NOT NULL DEFAULT '{}',
-                created_at TEXT NOT NULL,
-                updated_at TEXT NOT NULL
-            );
-
-            CREATE TABLE IF NOT EXISTS meeting_sync_states (
-                meeting_id TEXT NOT NULL,
-                target_id TEXT NOT NULL,
-                status TEXT NOT NULL DEFAULT 'pending',
-                remote_id TEXT,
-                remote_url TEXT,
-                content_hash TEXT,
-                last_synced_at TEXT,
-                last_error TEXT,
-                retry_count INTEGER NOT NULL DEFAULT 0,
-                next_retry_at TEXT,
-                updated_at TEXT NOT NULL,
-                PRIMARY KEY (meeting_id, target_id),
-                FOREIGN KEY (meeting_id) REFERENCES meetings(id) ON DELETE CASCADE,
-                FOREIGN KEY (target_id) REFERENCES sync_targets(id) ON DELETE CASCADE
-            );
-
-            CREATE INDEX IF NOT EXISTS idx_sync_states_retry
-                ON meeting_sync_states(status, next_retry_at);
-
-            CREATE VIRTUAL TABLE IF NOT EXISTS meetings_fts USING fts5(
-                meeting_id UNINDEXED,
-                title,
-                manual_notes,
-                enhanced_notes,
-                transcript_text
-            );
-            "#,
-        )?;
-        conn.execute_batch(ACTION_ITEMS_TABLE_SQL)?;
-        conn.execute_batch(CALENDAR_EVENTS_TABLE_SQL)?;
-        conn.execute_batch(CHUNKS_TABLE_SQL)?;
-
-        Self::seed_builtin_templates(&conn)?;
-        Self::seed_default_settings(&conn)?;
-        Ok(())
     }
 
     fn seed_builtin_templates(conn: &Connection) -> AppResult<()> {
@@ -3895,21 +3914,34 @@ mod tests {
         let db = Database::open_in_memory().unwrap();
         let conn = db.conn.lock().unwrap();
         assert_eq!(Database::schema_version(&conn).unwrap(), SCHEMA_VERSION);
-        assert_eq!(SCHEMA_VERSION, 4);
+        assert_eq!(SCHEMA_VERSION, 5);
+        drop(conn);
+        let meeting = db
+            .create_meeting(Some("Fresh Sync".into()), "live", false, None, None, None)
+            .unwrap();
+        assert!(db.get_meeting(&meeting.id).unwrap().calendar_event_id.is_none());
     }
 
     #[test]
     fn legacy_database_without_user_version_is_baselined_and_preserves_rows() {
         let dir = temp_db_dir("folio_test_db_legacy");
         let path = dir.join("folio.db");
-        {
+        let meeting_id = {
             let db = Database::open(&path).unwrap();
             db.create_meeting(Some("Legacy Era Sync".into()), "live", false, None, None, None)
-                .unwrap();
-        }
-        // Simulate a pre-migration-runner database file.
+                .unwrap()
+                .id
+        };
+        // Simulate a true pre-migration-runner database file: no v2-v4 tables,
+        // no `calendar_event_id` column, and `user_version` 0.
         {
             let conn = Connection::open(&path).unwrap();
+            conn.execute_batch(
+                "DROP TABLE action_items; DROP TABLE calendar_events; DROP TABLE chunks_fts; \
+                 DROP TABLE chunks; DROP TABLE library_qa_messages; \
+                 ALTER TABLE meetings DROP COLUMN calendar_event_id;",
+            )
+            .unwrap();
             conn.pragma_update(None, "user_version", 0).unwrap();
         }
         assert_eq!(raw_user_version(&path), 0);
@@ -3918,7 +3950,9 @@ mod tests {
         let conn = db.conn.lock().unwrap();
         assert_eq!(Database::schema_version(&conn).unwrap(), SCHEMA_VERSION);
         drop(conn);
+        assert!(dir.join("folio.db.pre-migration-v0").is_file());
         assert_eq!(db.list_meetings(None).unwrap().len(), 1);
+        assert!(db.get_meeting(&meeting_id).unwrap().calendar_event_id.is_none());
         let _ = std::fs::remove_dir_all(&dir);
     }
 
@@ -3932,10 +3966,12 @@ mod tests {
                 .unwrap();
             db.list_templates().unwrap().len()
         };
+        assert!(!dir.join("folio.db.pre-migration-v0").exists());
         let db = Database::open(&path).unwrap();
         assert_eq!(db.list_meetings(None).unwrap().len(), 1);
         assert_eq!(db.list_templates().unwrap().len(), template_count);
         assert_eq!(raw_user_version(&path), SCHEMA_VERSION);
+        assert!(!dir.join("folio.db.pre-migration-v0").exists());
         let _ = std::fs::remove_dir_all(&dir);
     }
 
@@ -4014,11 +4050,12 @@ mod tests {
 
         let db = Database::open(&path).unwrap();
         let conn = db.conn.lock().unwrap();
-        assert_eq!(Database::schema_version(&conn).unwrap(), 4);
+        assert_eq!(Database::schema_version(&conn).unwrap(), SCHEMA_VERSION);
         drop(conn);
         assert_eq!(db.list_meetings(None).unwrap().len(), 1);
         assert!(dir.join("folio.db.pre-migration-v1").is_file());
         let meeting = db.list_meetings(None).unwrap()[0].clone();
+        assert!(db.get_meeting(&meeting.id).unwrap().calendar_event_id.is_none());
         let item = db
             .add_action_item(&ActionItemInput {
                 meeting_id: meeting.id.clone(),
@@ -4054,7 +4091,7 @@ mod tests {
 
         let db = Database::open(&path).unwrap();
         let conn = db.conn.lock().unwrap();
-        assert_eq!(Database::schema_version(&conn).unwrap(), 4);
+        assert_eq!(Database::schema_version(&conn).unwrap(), SCHEMA_VERSION);
         // v4 retrieval tables exist after migration.
         let table_count: i64 = conn
             .query_row(
@@ -4065,9 +4102,93 @@ mod tests {
             .unwrap();
         assert_eq!(table_count, 3);
         drop(conn);
-        assert_eq!(db.list_meetings(None).unwrap().len(), 1);
+        let meetings = db.list_meetings(None).unwrap();
+        assert_eq!(meetings.len(), 1);
+        assert!(db.get_meeting(&meetings[0].id).unwrap().calendar_event_id.is_none());
         assert!(dir.join("folio.db.pre-migration-v2").is_file());
         assert!(db.list_calendar_events_between("2000-01-01", "2100-01-01").unwrap().is_empty());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn repairs_v4_database_missing_calendar_event_id() {
+        let dir = temp_db_dir("folio_test_db_repair_v4");
+        let path = dir.join("folio.db");
+        let meeting_id = {
+            let db = Database::open(&path).unwrap();
+            db.create_meeting(Some("V4 Broken Sync".into()), "live", false, None, None, None)
+                .unwrap()
+                .id
+        };
+        // Simulate a legacy DB previously stamped to v4 without `calendar_event_id`.
+        {
+            let conn = Connection::open(&path).unwrap();
+            conn.execute_batch(
+                "DROP TABLE calendar_events; \
+                 ALTER TABLE meetings DROP COLUMN calendar_event_id;",
+            )
+            .unwrap();
+            conn.execute_batch(CALENDAR_EVENTS_TABLE_SQL).unwrap();
+            conn.pragma_update(None, "user_version", 4).unwrap();
+        }
+
+        let db = Database::open(&path).unwrap();
+        let conn = db.conn.lock().unwrap();
+        assert_eq!(Database::schema_version(&conn).unwrap(), SCHEMA_VERSION);
+        drop(conn);
+        assert!(dir.join("folio.db.pre-migration-v4").is_file());
+        assert!(db.get_meeting(&meeting_id).unwrap().calendar_event_id.is_none());
+
+        let event_id = db
+            .upsert_calendar_event(&CalendarEventInput {
+                title: "V4 Repair Event".into(),
+                start_at: "2026-12-23T10:00:00Z".into(),
+                end_at: "2026-12-23T11:00:00Z".into(),
+                attendees: vec!["Alice".into()],
+                location: None,
+                url: None,
+                source: "ics".into(),
+                external_id: "repair-v4-evt-1".into(),
+            })
+            .unwrap();
+        db.set_meeting_calendar_event(&meeting_id, Some(&event_id))
+            .unwrap();
+        assert_eq!(
+            db.get_meeting(&meeting_id).unwrap().calendar_event_id.as_deref(),
+            Some(event_id.as_str())
+        );
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn repairs_v3_database_missing_calendar_event_id() {
+        let dir = temp_db_dir("folio_test_db_repair_v3");
+        let path = dir.join("folio.db");
+        let meeting_id = {
+            let db = Database::open(&path).unwrap();
+            db.create_meeting(Some("V3 Broken Sync".into()), "live", false, None, None, None)
+                .unwrap()
+                .id
+        };
+        // Simulate a legacy DB previously stamped to v3 without `calendar_event_id`.
+        {
+            let conn = Connection::open(&path).unwrap();
+            conn.execute_batch(
+                "DROP TABLE calendar_events; DROP TABLE chunks_fts; DROP TABLE chunks; \
+                 DROP TABLE library_qa_messages; \
+                 ALTER TABLE meetings DROP COLUMN calendar_event_id;",
+            )
+            .unwrap();
+            conn.execute_batch(CALENDAR_EVENTS_TABLE_SQL).unwrap();
+            conn.pragma_update(None, "user_version", 3).unwrap();
+        }
+
+        let db = Database::open(&path).unwrap();
+        let conn = db.conn.lock().unwrap();
+        assert_eq!(Database::schema_version(&conn).unwrap(), SCHEMA_VERSION);
+        drop(conn);
+        assert!(dir.join("folio.db.pre-migration-v3").is_file());
+        assert!(db.get_meeting(&meeting_id).unwrap().calendar_event_id.is_none());
         let _ = std::fs::remove_dir_all(&dir);
     }
 
