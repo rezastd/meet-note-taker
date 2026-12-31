@@ -335,8 +335,7 @@ mod tests {
             },
         ];
 
-        let (speakers, merged) =
-            merge_channel_transcripts("m1", &mic, &remote, &turns, "system");
+        let (speakers, merged) = merge_channel_transcripts("m1", &mic, &remote, &turns, "system");
         assert_eq!(merged.len(), 3);
         assert_eq!(merged[0].speaker_key, "remote_0");
         assert_eq!(merged[1].speaker_key, "you");
@@ -376,8 +375,7 @@ mod tests {
             speaker_num: 0,
         }];
 
-        let (speakers, merged) =
-            merge_channel_transcripts("m1", &mic, &remote, &turns, "system");
+        let (speakers, merged) = merge_channel_transcripts("m1", &mic, &remote, &turns, "system");
         assert_eq!(merged.len(), 2);
         assert_eq!(merged[0].speaker_key, "remote_0");
         assert_eq!(merged[1].speaker_key, "you");

@@ -128,9 +128,8 @@ impl Drop for ChildDropGuard {
 
 impl WhisperServerHandle {
     pub async fn start(app_data_dir: &Path, model_id: &str) -> AppResult<Self> {
-        let bin = resolve_whisper_server(app_data_dir).ok_or_else(|| {
-            AppError::Stt("whisper-server binary is not installed.".into())
-        })?;
+        let bin = resolve_whisper_server(app_data_dir)
+            .ok_or_else(|| AppError::Stt("whisper-server binary is not installed.".into()))?;
         let model = resolve_whisper_model_path(app_data_dir, model_id).ok_or_else(|| {
             AppError::Stt(format!("Whisper model '{model_id}' is not installed."))
         })?;
@@ -140,11 +139,7 @@ impl WhisperServerHandle {
             .timeout(Duration::from_secs(60))
             .build()?;
 
-        let attempts = [
-            (false, true),
-            (false, false),
-            (true, false),
-        ];
+        let attempts = [(false, true), (false, false), (true, false)];
 
         let mut last_err = String::new();
         for (no_gpu, tuned_flags) in attempts {
@@ -264,9 +259,10 @@ impl WhisperServerHandle {
             )));
         }
 
-        let parsed: ServerVerboseResponse = resp.json().await.map_err(|e| {
-            AppError::Stt(format!("Failed to parse whisper-server response: {e}"))
-        })?;
+        let parsed: ServerVerboseResponse = resp
+            .json()
+            .await
+            .map_err(|e| AppError::Stt(format!("Failed to parse whisper-server response: {e}")))?;
 
         let mut pieces = Vec::new();
         let had_segments = parsed.segments.as_ref().is_some_and(|s| !s.is_empty());

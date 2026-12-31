@@ -48,7 +48,10 @@ pub fn detect_hardware() -> HardwareInfo {
             let mut vram_mb: Option<u64> = None;
 
             if let Ok(output) = Command::new("nvidia-smi")
-                .args(["--query-gpu=name,memory.total", "--format=csv,noheader,nounits"])
+                .args([
+                    "--query-gpu=name,memory.total",
+                    "--format=csv,noheader,nounits",
+                ])
                 .output()
             {
                 if output.status.success() {

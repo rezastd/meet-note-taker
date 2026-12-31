@@ -53,10 +53,10 @@ pub fn split_stereo_wav_channels(
 
     let mic_path = work_dir.join("ch_mic.wav");
     let sys_path = work_dir.join("ch_sys.wav");
-    let mut mic_writer = WavWriter::create(&mic_path, mono_spec)
-        .map_err(|e| AppError::Audio(e.to_string()))?;
-    let mut sys_writer = WavWriter::create(&sys_path, mono_spec)
-        .map_err(|e| AppError::Audio(e.to_string()))?;
+    let mut mic_writer =
+        WavWriter::create(&mic_path, mono_spec).map_err(|e| AppError::Audio(e.to_string()))?;
+    let mut sys_writer =
+        WavWriter::create(&sys_path, mono_spec).map_err(|e| AppError::Audio(e.to_string()))?;
 
     let mut samples = reader.samples::<i16>();
     let mut mic_energy: f64 = 0.0;
@@ -201,9 +201,7 @@ pub fn filter_whisper_hallucination(text: &str, prompt_used: &str) -> Option<Str
     // Prompt echo rejection
     let norm_prompt = normalize_for_filter(prompt_used);
     if !norm_prompt.is_empty() {
-        if norm_text.len() >= 10
-            && (norm_text == norm_prompt || norm_prompt.contains(&norm_text))
-        {
+        if norm_text.len() >= 10 && (norm_text == norm_prompt || norm_prompt.contains(&norm_text)) {
             return None;
         }
         if norm_prompt.len() >= 20
@@ -315,6 +313,7 @@ pub fn encode_f32_mono_wav_bytes(samples: &[f32], sample_rate: u32) -> AppResult
     Ok(cursor.into_inner())
 }
 
+#[allow(clippy::too_many_arguments)]
 fn run_whisper_cli(
     cli: &Path,
     model: &Path,
@@ -478,8 +477,14 @@ pub fn transcribe_wav_local_with_prompt(
     if !output.status.success() {
         let stderr = tail_chars(&String::from_utf8_lossy(&output.stderr), 600);
         let stdout = tail_chars(&String::from_utf8_lossy(&output.stdout), 600);
-        let cli_name = cli.file_name().and_then(|s| s.to_str()).unwrap_or("whisper-cli");
-        let model_name = model.file_name().and_then(|s| s.to_str()).unwrap_or(model_id);
+        let cli_name = cli
+            .file_name()
+            .and_then(|s| s.to_str())
+            .unwrap_or("whisper-cli");
+        let model_name = model
+            .file_name()
+            .and_then(|s| s.to_str())
+            .unwrap_or(model_id);
         return Err(AppError::Stt(format!(
             "{cli_name} ({model_name}) failed with {}: stderr=[{stderr}] stdout=[{stdout}]",
             output.status
@@ -526,16 +531,19 @@ pub async fn transcribe_wav_local_vad(
     server: Option<&WhisperServerHandle>,
 ) -> AppResult<Vec<RawTranscriptPiece>> {
     let wav_clone = wav_path.to_path_buf();
-    let (sample_rate, spans) = tokio::task::spawn_blocking(move || -> AppResult<(u32, Vec<(i64, Vec<i16>)>)> {
-        let mut reader = WavReader::open(&wav_clone)
-            .map_err(|e| AppError::Audio(format!("Failed to open WAV {}: {e}", wav_clone.display())))?;
-        let spec = reader.spec();
-        let samples: Vec<i16> = reader.samples::<i16>().map(|r| r.unwrap_or(0)).collect();
-        let spans = extract_speech_spans(&samples, spec.sample_rate);
-        Ok((spec.sample_rate, spans))
-    })
-    .await
-    .map_err(|e| AppError::Stt(e.to_string()))??;
+    type SpeechSpansResult = (u32, Vec<(i64, Vec<i16>)>);
+    let (sample_rate, spans) =
+        tokio::task::spawn_blocking(move || -> AppResult<SpeechSpansResult> {
+            let mut reader = WavReader::open(&wav_clone).map_err(|e| {
+                AppError::Audio(format!("Failed to open WAV {}: {e}", wav_clone.display()))
+            })?;
+            let spec = reader.spec();
+            let samples: Vec<i16> = reader.samples::<i16>().map(|r| r.unwrap_or(0)).collect();
+            let spans = extract_speech_spans(&samples, spec.sample_rate);
+            Ok((spec.sample_rate, spans))
+        })
+        .await
+        .map_err(|e| AppError::Stt(e.to_string()))??;
 
     if spans.is_empty() {
         return Ok(Vec::new());
@@ -550,7 +558,8 @@ pub async fn transcribe_wav_local_vad(
 
         let span_pieces = if let Some(srv) = server {
             let wav_bytes = encode_i16_mono_wav_bytes(&span_samples, sample_rate)?;
-            srv.transcribe_wav_bytes(wav_bytes, language, &prompt).await?
+            srv.transcribe_wav_bytes(wav_bytes, language, &prompt)
+                .await?
         } else {
             let span_wav = tmp_dir.join(format!("vad_{}.wav", Uuid::new_v4()));
             let wav_bytes = encode_i16_mono_wav_bytes(&span_samples, sample_rate)?;

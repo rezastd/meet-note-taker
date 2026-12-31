@@ -42,6 +42,7 @@ function makeMeeting(items: ActionItem[]): MeetingDetail {
     qaMessages: [],
     actionItems: items,
     calendarEventId: null,
+    bookmarks: [],
   };
 }
 

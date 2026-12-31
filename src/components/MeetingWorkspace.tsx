@@ -166,6 +166,7 @@ export const MeetingWorkspace: React.FC<MeetingWorkspaceProps> = ({
               audioRef={audioRef}
               audioSrc={audioSrc}
               fallbackDurationSecs={meeting.durationSecs}
+              bookmarks={meeting.bookmarks}
               onPlaybackUpdate={onPlaybackUpdate}
               onExportAudio={onExportAudio}
             />

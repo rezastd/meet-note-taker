@@ -1,0 +1,418 @@
+import React, { useEffect, useMemo, useRef, useState } from "react";
+import {
+  Bookmark,
+  Copy,
+  Cpu,
+  Download,
+  FileAudio,
+  ListChecks,
+  Lock,
+  Mic,
+  Pause,
+  Play,
+  Plus,
+  Search,
+  Settings,
+  Sparkles,
+  Square,
+} from "lucide-react";
+import type { MeetingSummary } from "../types";
+
+export interface CommandPaletteItem {
+  id: string;
+  group: string;
+  label: string;
+  hint?: string;
+  keywords?: string;
+  icon: React.ReactNode;
+  run: () => void;
+}
+
+interface CommandPaletteProps {
+  isOpen: boolean;
+  onClose: () => void;
+  meetings: MeetingSummary[];
+  hasActiveMeeting: boolean;
+  activeMeetingLocalOnly: boolean;
+  isRecording: boolean;
+  isPaused: boolean;
+  semanticSearchEnabled: boolean;
+  onSelectMeeting: (id: string) => void;
+  onOpenActionItems: () => void;
+  onNewMeeting: () => void;
+  onImportAudio: () => void;
+  onStartRecording: () => void;
+  onStopRecording: () => void;
+  onTogglePause: () => void;
+  onBookmarkMoment: () => void;
+  onToggleSemanticSearch: () => void;
+  onToggleDrawer: () => void;
+  onEnhanceNotes: () => void;
+  onCopyMarkdown: () => void;
+  onExportMarkdown: () => void;
+  onToggleLocalOnly: () => void;
+  onOpenSettings: () => void;
+  onOpenModels: () => void;
+}
+
+export const CommandPalette: React.FC<CommandPaletteProps> = ({
+  isOpen,
+  onClose,
+  meetings,
+  hasActiveMeeting,
+  activeMeetingLocalOnly,
+  isRecording,
+  isPaused,
+  semanticSearchEnabled,
+  onSelectMeeting,
+  onOpenActionItems,
+  onNewMeeting,
+  onImportAudio,
+  onStartRecording,
+  onStopRecording,
+  onTogglePause,
+  onBookmarkMoment,
+  onToggleSemanticSearch,
+  onToggleDrawer,
+  onEnhanceNotes,
+  onCopyMarkdown,
+  onExportMarkdown,
+  onToggleLocalOnly,
+  onOpenSettings,
+  onOpenModels,
+}) => {
+  const [query, setQuery] = useState("");
+  const [selectedIndex, setSelectedIndex] = useState(0);
+  const inputRef = useRef<HTMLInputElement | null>(null);
+
+  useEffect(() => {
+    if (!isOpen) return;
+    setQuery("");
+    setSelectedIndex(0);
+    const frame = window.requestAnimationFrame(() => inputRef.current?.focus());
+    return () => window.cancelAnimationFrame(frame);
+  }, [isOpen]);
+
+  const items = useMemo<CommandPaletteItem[]>(() => {
+    const list: CommandPaletteItem[] = [];
+
+    if (isRecording) {
+      list.push({
+        id: "rec-stop",
+        group: "Recording",
+        label: "Stop recording",
+        hint: "End call & transcribe",
+        icon: <Square className="w-4 h-4" style={{ color: "var(--recording)" }} />,
+        run: onStopRecording,
+      });
+      list.push({
+        id: "rec-pause",
+        group: "Recording",
+        label: isPaused ? "Resume recording" : "Pause recording",
+        icon: isPaused ? <Play className="w-4 h-4" /> : <Pause className="w-4 h-4" />,
+        run: onTogglePause,
+      });
+      list.push({
+        id: "rec-bookmark",
+        group: "Recording",
+        label: "Bookmark key moment",
+        hint: "Adds ★ timestamp to notes",
+        icon: <Bookmark className="w-4 h-4" style={{ color: "var(--accent)" }} />,
+        run: onBookmarkMoment,
+      });
+    } else {
+      list.push({
+        id: "rec-start",
+        group: "Recording",
+        label: "Start recording",
+        hint: "Mic + system audio",
+        icon: <Mic className="w-4 h-4" style={{ color: "var(--accent)" }} />,
+        run: onStartRecording,
+      });
+    }
+
+    list.push(
+      {
+        id: "nav-actions",
+        group: "Navigation",
+        label: "Open Action Items Inbox",
+        hint: "Cross-meeting tasks",
+        keywords: "tasks todos due overdue",
+        icon: <ListChecks className="w-4 h-4" />,
+        run: onOpenActionItems,
+      },
+      {
+        id: "nav-new",
+        group: "Navigation",
+        label: "New meeting note",
+        icon: <Plus className="w-4 h-4" />,
+        run: onNewMeeting,
+      },
+      {
+        id: "nav-import",
+        group: "Navigation",
+        label: "Import audio or video files...",
+        keywords: "wav mp3 m4a opus webm",
+        icon: <FileAudio className="w-4 h-4" />,
+        run: onImportAudio,
+      },
+      {
+        id: "nav-semantic",
+        group: "Navigation",
+        label: semanticSearchEnabled ? "Disable semantic search" : "Enable semantic search",
+        hint: "Rank across all meetings",
+        icon: <Sparkles className="w-4 h-4" />,
+        run: onToggleSemanticSearch,
+      },
+      {
+        id: "nav-drawer",
+        group: "Navigation",
+        label: "Toggle Transcript & Ask AI drawer",
+        icon: <Search className="w-4 h-4" />,
+        run: onToggleDrawer,
+      }
+    );
+
+    if (hasActiveMeeting) {
+      list.push(
+        {
+          id: "mtg-enhance",
+          group: "Current Meeting",
+          label: "Enhance notes with AI",
+          icon: <Sparkles className="w-4 h-4" style={{ color: "var(--accent)" }} />,
+          run: onEnhanceNotes,
+        },
+        {
+          id: "mtg-copy",
+          group: "Current Meeting",
+          label: "Copy Markdown",
+          icon: <Copy className="w-4 h-4" />,
+          run: onCopyMarkdown,
+        },
+        {
+          id: "mtg-export",
+          group: "Current Meeting",
+          label: "Export Markdown...",
+          icon: <Download className="w-4 h-4" />,
+          run: onExportMarkdown,
+        },
+        {
+          id: "mtg-local",
+          group: "Current Meeting",
+          label: activeMeetingLocalOnly
+            ? "Unlock meeting Local-only mode"
+            : "Lock meeting to Local-only",
+          icon: <Lock className="w-4 h-4" />,
+          run: onToggleLocalOnly,
+        }
+      );
+    }
+
+    list.push(
+      {
+        id: "sys-settings",
+        group: "System",
+        label: "Open Settings",
+        icon: <Settings className="w-4 h-4" />,
+        run: onOpenSettings,
+      },
+      {
+        id: "sys-models",
+        group: "System",
+        label: "Open AI Models Manager",
+        icon: <Cpu className="w-4 h-4" />,
+        run: onOpenModels,
+      }
+    );
+
+    const q = query.trim().toLowerCase();
+    const filteredActions = q
+      ? list.filter((item) =>
+          `${item.label} ${item.group} ${item.hint ?? ""} ${item.keywords ?? ""}`
+            .toLowerCase()
+            .includes(q)
+        )
+      : list;
+
+    const matchingMeetings = (q
+      ? meetings.filter((m) => `${m.title} ${m.preview} ${m.tags.join(" ")}`.toLowerCase().includes(q))
+      : meetings
+    ).slice(0, 8);
+
+    const meetingItems: CommandPaletteItem[] = matchingMeetings.map((m) => ({
+      id: `meeting-${m.id}`,
+      group: "Meetings",
+      label: m.title,
+      hint: new Date(m.createdAt).toLocaleDateString(undefined, {
+        month: "short",
+        day: "numeric",
+      }),
+      icon: m.localOnly ? <Lock className="w-3.5 h-3.5" /> : <Search className="w-3.5 h-3.5" />,
+      run: () => onSelectMeeting(m.id),
+    }));
+
+    return [...filteredActions, ...meetingItems];
+  }, [
+    isRecording,
+    isPaused,
+    hasActiveMeeting,
+    activeMeetingLocalOnly,
+    semanticSearchEnabled,
+    meetings,
+    query,
+    onStopRecording,
+    onTogglePause,
+    onBookmarkMoment,
+    onStartRecording,
+    onOpenActionItems,
+    onNewMeeting,
+    onImportAudio,
+    onToggleSemanticSearch,
+    onToggleDrawer,
+    onEnhanceNotes,
+    onCopyMarkdown,
+    onExportMarkdown,
+    onToggleLocalOnly,
+    onOpenSettings,
+    onOpenModels,
+    onSelectMeeting,
+  ]);
+
+  useEffect(() => {
+    setSelectedIndex((idx) => (items.length === 0 ? 0 : Math.min(idx, items.length - 1)));
+  }, [items.length]);
+
+  if (!isOpen) return null;
+
+  const grouped: Array<{ group: string; entries: Array<{ item: CommandPaletteItem; index: number }> }> = [];
+  items.forEach((item, index) => {
+    const existing = grouped.find((g) => g.group === item.group);
+    if (existing) existing.entries.push({ item, index });
+    else grouped.push({ group: item.group, entries: [{ item, index }] });
+  });
+
+  const execute = (item: CommandPaletteItem | undefined) => {
+    if (!item) return;
+    onClose();
+    item.run();
+  };
+
+  const handleKeyDown = (e: React.KeyboardEvent) => {
+    if (e.key === "Escape") {
+      e.preventDefault();
+      onClose();
+    } else if (e.key === "ArrowDown") {
+      e.preventDefault();
+      if (items.length > 0) setSelectedIndex((idx) => (idx + 1) % items.length);
+    } else if (e.key === "ArrowUp") {
+      e.preventDefault();
+      if (items.length > 0) setSelectedIndex((idx) => (idx - 1 + items.length) % items.length);
+    } else if (e.key === "Enter") {
+      e.preventDefault();
+      execute(items[selectedIndex]);
+    }
+  };
+
+  return (
+    <div
+      className="fixed inset-0 z-50 flex items-start justify-center pt-[12vh] px-4 bg-black/40 backdrop-blur-[2px]"
+      role="dialog"
+      aria-modal="true"
+      aria-label="Command palette"
+      onClick={onClose}
+    >
+      <div
+        className="w-full max-w-[560px] rounded-2xl border overflow-hidden"
+        style={{
+          backgroundColor: "var(--bg-elevated)",
+          borderColor: "var(--border-hairline)",
+          boxShadow: "var(--shadow-modal)",
+        }}
+        onClick={(e) => e.stopPropagation()}
+        onKeyDown={handleKeyDown}
+      >
+        <div
+          className="flex items-center gap-2.5 px-4 py-3 border-b"
+          style={{ borderColor: "var(--border-hairline)" }}
+        >
+          <Search className="w-4 h-4 shrink-0" style={{ color: "var(--ink-muted)" }} />
+          <input
+            ref={inputRef}
+            type="text"
+            value={query}
+            onChange={(e) => {
+              setQuery(e.target.value);
+              setSelectedIndex(0);
+            }}
+            placeholder="Type a command or jump to a meeting..."
+            aria-label="Command palette search"
+            className="flex-1 bg-transparent border-none outline-none text-[14px]"
+            style={{ color: "var(--ink-primary)" }}
+          />
+          <kbd
+            className="text-[11px] px-1.5 py-0.5 rounded border font-mono-time"
+            style={{
+              backgroundColor: "var(--bg-sidebar)",
+              borderColor: "var(--border-hairline)",
+              color: "var(--ink-muted)",
+            }}
+          >
+            Esc
+          </kbd>
+        </div>
+
+        <div className="max-h-[380px] overflow-y-auto p-2 space-y-2">
+          {items.length === 0 ? (
+            <div className="py-8 text-center text-[13px]" style={{ color: "var(--ink-muted)" }}>
+              No matching commands or meetings.
+            </div>
+          ) : (
+            grouped.map((section) => (
+              <div key={section.group}>
+                <div
+                  className="px-2.5 pb-1 pt-1 text-[11px] font-medium uppercase tracking-wider"
+                  style={{ color: "var(--ink-muted)" }}
+                >
+                  {section.group}
+                </div>
+                <div className="space-y-0.5">
+                  {section.entries.map(({ item, index }) => {
+                    const active = index === selectedIndex;
+                    return (
+                      <button
+                        key={item.id}
+                        type="button"
+                        onMouseEnter={() => setSelectedIndex(index)}
+                        onClick={() => execute(item)}
+                        className="w-full flex items-center justify-between gap-3 px-2.5 py-2 rounded-lg text-left text-[13.5px] cursor-pointer transition-colors"
+                        style={{
+                          backgroundColor: active ? "var(--bg-active)" : "transparent",
+                          color: active ? "var(--ink-primary)" : "var(--ink-secondary)",
+                        }}
+                      >
+                        <span className="flex items-center gap-2.5 min-w-0">
+                          <span className="shrink-0" style={{ color: active ? "var(--accent)" : "var(--ink-muted)" }}>
+                            {item.icon}
+                          </span>
+                          <span className="truncate font-medium">{item.label}</span>
+                        </span>
+                        {item.hint && (
+                          <span
+                            className="text-[11.5px] shrink-0"
+                            style={{ color: "var(--ink-muted)" }}
+                          >
+                            {item.hint}
+                          </span>
+                        )}
+                      </button>
+                    );
+                  })}
+                </div>
+              </div>
+            ))
+          )}
+        </div>
+      </div>
+    </div>
+  );
+};

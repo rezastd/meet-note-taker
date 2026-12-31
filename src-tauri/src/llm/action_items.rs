@@ -17,10 +17,7 @@ fn current_open_count(db: &Database, meeting_id: &str) -> usize {
 /// Runs one extraction pass for a meeting and reconciles the results.
 /// Returns the number of open items afterwards. Callers treat any error
 /// as non-fatal (extraction is best-effort enrichment of the notes).
-pub async fn extract_action_items_for_meeting(
-    db: &Database,
-    meeting_id: &str,
-) -> AppResult<usize> {
+pub async fn extract_action_items_for_meeting(db: &Database, meeting_id: &str) -> AppResult<usize> {
     let meeting = db.get_meeting(meeting_id)?;
     let has_content = !meeting.segments.is_empty()
         || !meeting.manual_notes.trim().is_empty()

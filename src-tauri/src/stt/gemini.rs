@@ -75,9 +75,8 @@ pub fn parse_gemini_transcript_json(raw_json: &str) -> AppResult<GeminiTranscrip
         .unwrap_or(trimmed)
         .trim();
 
-    let segs: Vec<GeminiSegment> = serde_json::from_str(cleaned).map_err(|e| {
-        AppError::Stt(format!("Failed to parse Gemini transcript JSON: {e}"))
-    })?;
+    let segs: Vec<GeminiSegment> = serde_json::from_str(cleaned)
+        .map_err(|e| AppError::Stt(format!("Failed to parse Gemini transcript JSON: {e}")))?;
 
     let mut pieces = Vec::new();
     let mut turns = Vec::new();
@@ -283,10 +282,7 @@ pub async fn transcribe_wav_gemini(
     })?;
 
     let (root, version) = gemini_root_and_version(base_url);
-    let clean_model = model
-        .trim()
-        .strip_prefix("models/")
-        .unwrap_or(model.trim());
+    let clean_model = model.trim().strip_prefix("models/").unwrap_or(model.trim());
     let model_name = if clean_model.is_empty() {
         "gemini-2.5-flash"
     } else {
@@ -317,9 +313,15 @@ pub async fn transcribe_wav_gemini(
         if let Some(cb) = on_progress {
             cb("Uploading long meeting audio to Gemini Files API...");
         }
-        let (fname, furi) =
-            upload_via_files_api(&client, &root, &version, &api_key, wav_bytes, strict_local_only)
-                .await?;
+        let (fname, furi) = upload_via_files_api(
+            &client,
+            &root,
+            &version,
+            &api_key,
+            wav_bytes,
+            strict_local_only,
+        )
+        .await?;
         uploaded_file_name = Some(fname);
         if let Some(cb) = on_progress {
             cb("Transcribing & diarizing with Google Gemini...");
@@ -333,7 +335,8 @@ pub async fn transcribe_wav_gemini(
     };
 
     let lang_hint = if language.trim().is_empty() || language == "auto" {
-        "Detect the spoken language automatically (preserve multilingual/code-switching verbatim).".to_string()
+        "Detect the spoken language automatically (preserve multilingual/code-switching verbatim)."
+            .to_string()
     } else {
         format!("Primary spoken language hint: {}.", language.trim())
     };
@@ -384,7 +387,15 @@ pub async fn transcribe_wav_gemini(
         .await;
 
     if let Some(fname) = uploaded_file_name {
-        delete_remote_file(&client, &root, &version, &api_key, &fname, strict_local_only).await;
+        delete_remote_file(
+            &client,
+            &root,
+            &version,
+            &api_key,
+            &fname,
+            strict_local_only,
+        )
+        .await;
     }
 
     let resp = resp?;
@@ -439,6 +450,9 @@ mod tests {
         assert_eq!(res.turns[0].speaker_num, 0);
         assert_eq!(res.turns[1].speaker_num, 1);
         assert_eq!(res.turns[2].speaker_num, 0);
-        assert_eq!(res.speaker_names, vec![(0, "Elena".into()), (1, "Speaker 2".into())]);
+        assert_eq!(
+            res.speaker_names,
+            vec![(0, "Elena".into()), (1, "Speaker 2".into())]
+        );
     }
 }

@@ -146,7 +146,9 @@ mod tests {
 
     #[test]
     fn allows_external_when_not_strict() {
-        assert!(enforce_network_policy("https://api.openai.com/v1/chat/completions", false).is_ok());
+        assert!(
+            enforce_network_policy("https://api.openai.com/v1/chat/completions", false).is_ok()
+        );
     }
 
     #[test]

@@ -104,11 +104,7 @@ fn find_active_mic_app() -> Option<String> {
     None
 }
 
-pub fn spawn_meeting_detector(
-    app: AppHandle,
-    db: Arc<Database>,
-    is_recording: Arc<AtomicBool>,
-) {
+pub fn spawn_meeting_detector(app: AppHandle, db: Arc<Database>, is_recording: Arc<AtomicBool>) {
     tauri::async_runtime::spawn(async move {
         let mut cooldowns: HashMap<String, Instant> = HashMap::new();
         loop {

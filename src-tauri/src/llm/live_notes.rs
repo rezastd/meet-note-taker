@@ -79,10 +79,8 @@ pub fn spawn_live_notes_worker(
         if let Ok(initial) = db.get_meeting(&meeting_id) {
             if !initial.enhanced_notes.trim().is_empty() {
                 last_written_notes = Some(initial.enhanced_notes.clone());
-                last_fingerprint = Some((
-                    initial.segments.len(),
-                    initial.manual_notes.trim().len(),
-                ));
+                last_fingerprint =
+                    Some((initial.segments.len(), initial.manual_notes.trim().len()));
                 if let Ok(settings) = db.get_settings() {
                     let revs = *config_rx.borrow_and_update();
                     let key = LiveLlmKey::from_state(&settings, &initial, revs);

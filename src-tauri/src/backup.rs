@@ -166,9 +166,7 @@ pub fn create_backup(
             None => replace_file(&tmp_zip, dest),
         }
     })();
-    if let Err(error) = move_result {
-        return Err(error);
-    }
+    move_result?;
 
     let mut patch = std::collections::HashMap::new();
     patch.insert(
@@ -271,7 +269,13 @@ fn encrypt_file(src: &Path, dest: &Path, passphrase: &str) -> AppResult<()> {
             .map_err(|_| invalid_state("Backup encryption failed."))?;
         let aad = chunk_aad(index, last);
         let ciphertext = cipher
-            .encrypt(&nonce, Payload { msg: &buf[..filled], aad: &aad })
+            .encrypt(
+                &nonce,
+                Payload {
+                    msg: &buf[..filled],
+                    aad: &aad,
+                },
+            )
             .map_err(|_| invalid_state("Backup encryption failed."))?;
 
         out.write_all(&index.to_le_bytes())?;
@@ -311,11 +315,14 @@ fn decrypt_file(src: &Path, dest: &Path, passphrase: &str) -> AppResult<()> {
         let stored_index = u64::from_le_bytes(header[..8].try_into().unwrap());
         let nonce = chacha20poly1305::XNonce::try_from(&header[8..8 + NONCE_LEN])
             .map_err(|_| invalid_state("Backup is truncated or corrupted."))?;
-        let ct_len = u32::from_le_bytes(header[8 + NONCE_LEN..8 + NONCE_LEN + 4].try_into().unwrap())
-            as usize;
+        let ct_len =
+            u32::from_le_bytes(header[8 + NONCE_LEN..8 + NONCE_LEN + 4].try_into().unwrap())
+                as usize;
         let last = header[8 + NONCE_LEN + 4] != 0;
         if stored_index != index {
-            return Err(invalid_state("Backup is truncated or corrupted (chunk order)."));
+            return Err(invalid_state(
+                "Backup is truncated or corrupted (chunk order).",
+            ));
         }
         let mut ciphertext = vec![0u8; ct_len];
         input
@@ -323,7 +330,13 @@ fn decrypt_file(src: &Path, dest: &Path, passphrase: &str) -> AppResult<()> {
             .map_err(|_| invalid_state("Backup is truncated or corrupted."))?;
         let aad = chunk_aad(index, last);
         let plaintext = cipher
-            .decrypt(&nonce, Payload { msg: &ciphertext, aad: &aad })
+            .decrypt(
+                &nonce,
+                Payload {
+                    msg: &ciphertext,
+                    aad: &aad,
+                },
+            )
             .map_err(|_| invalid_state("Incorrect passphrase or corrupted backup."))?;
         out.write_all(&plaintext)?;
 
@@ -335,7 +348,9 @@ fn decrypt_file(src: &Path, dest: &Path, passphrase: &str) -> AppResult<()> {
     // Nothing may follow the final chunk.
     let mut trailing = [0u8; 1];
     if input.read(&mut trailing)? != 0 {
-        return Err(invalid_state("Backup is truncated or corrupted (trailing data)."));
+        return Err(invalid_state(
+            "Backup is truncated or corrupted (trailing data).",
+        ));
     }
     Ok(())
 }
@@ -372,8 +387,8 @@ fn read_manifest(zip_path: &Path) -> AppResult<BackupManifest> {
         .map_err(|_| invalid_state("Backup archive is missing manifest.json."))?;
     let mut raw = String::new();
     entry.read_to_string(&mut raw)?;
-    let manifest: BackupManifest = serde_json::from_str(&raw)
-        .map_err(|_| invalid_state("Backup manifest is corrupted."))?;
+    let manifest: BackupManifest =
+        serde_json::from_str(&raw).map_err(|_| invalid_state("Backup manifest is corrupted."))?;
     Ok(manifest)
 }
 
@@ -410,7 +425,14 @@ fn extract_backup(zip_path: &Path, dest_dir: &Path) -> AppResult<()> {
             .map(|c| c.as_os_str().to_string_lossy().into_owned())
             .collect();
         let allowed = match components.as_slice() {
-            [single] if matches!(single.as_str(), "manifest.json" | "folio.db" | "settings.json") => true,
+            [single]
+                if matches!(
+                    single.as_str(),
+                    "manifest.json" | "folio.db" | "settings.json"
+                ) =>
+            {
+                true
+            }
             [first, _second] if first == "recordings" => true,
             _ => false,
         };
@@ -436,8 +458,7 @@ fn apply_settings_backup(db: &Database, staging_dir: &Path) -> AppResult<()> {
         return Ok(());
     }
     let raw = std::fs::read_to_string(&settings_path)?;
-    let Ok(serde_json::Value::Object(map)) = serde_json::from_str::<serde_json::Value>(&raw)
-    else {
+    let Ok(serde_json::Value::Object(map)) = serde_json::from_str::<serde_json::Value>(&raw) else {
         return Ok(());
     };
     let mut patch = std::collections::HashMap::new();
@@ -569,7 +590,12 @@ pub fn restore_backup(
         for summary in &summaries {
             let file_name = format!("{}.wav", summary.id);
             let target = if bundled_recordings.contains(&file_name) {
-                Some(recordings_dir.join(&file_name).to_string_lossy().into_owned())
+                Some(
+                    recordings_dir
+                        .join(&file_name)
+                        .to_string_lossy()
+                        .into_owned(),
+                )
             } else {
                 None
             };
@@ -592,10 +618,7 @@ pub fn restore_backup(
             }
         }
         let _ = std::fs::remove_dir_all(&recordings_dir);
-        let _ = move_if_exists(
-            &pre_restore_dir.join("recordings"),
-            &recordings_dir,
-        );
+        let _ = move_if_exists(&pre_restore_dir.join("recordings"), &recordings_dir);
         let _ = db.reattach_file(&db_path);
         return Err(error);
     }
@@ -659,11 +682,8 @@ mod tests {
         std::fs::create_dir_all(&recordings).unwrap();
         let wav = recordings.join(format!("{}.wav", meeting.id));
         std::fs::write(&wav, b"RIFF-fake-wav-bytes").unwrap();
-        db.set_audio_paths(&[(
-            meeting.id.clone(),
-            Some(wav.to_string_lossy().into_owned()),
-        )])
-        .unwrap();
+        db.set_audio_paths(&[(meeting.id.clone(), Some(wav.to_string_lossy().into_owned()))])
+            .unwrap();
         let mut patch = HashMap::new();
         patch.insert("theme".to_string(), theme.to_string());
         db.update_settings(patch).unwrap();
@@ -688,15 +708,15 @@ mod tests {
         let (db_dst, _other_id) = make_library(&dst_dir, "To Be Replaced", "light");
         let report = restore_backup(&db_dst, &dst_dir, &dest, None, false).unwrap();
         assert_eq!(report.manifest.meeting_count, 1);
-        assert!(Path::new(&report.pre_restore_path).join("folio.db").is_file());
+        assert!(Path::new(&report.pre_restore_path)
+            .join("folio.db")
+            .is_file());
 
         let meetings = db_dst.list_meetings(None).unwrap();
         assert_eq!(meetings.len(), 1);
         assert_eq!(meetings[0].title, "Round Trip Sync");
         let restored = db_dst.get_meeting(&meeting_id).unwrap();
-        let expected_audio = dst_dir
-            .join("recordings")
-            .join(format!("{meeting_id}.wav"));
+        let expected_audio = dst_dir.join("recordings").join(format!("{meeting_id}.wav"));
         assert_eq!(
             restored.audio_path.as_deref(),
             Some(expected_audio.to_string_lossy().as_ref())
@@ -725,13 +745,21 @@ mod tests {
         .unwrap();
 
         let raw = std::fs::read(&dest).unwrap();
-        assert!(raw.starts_with(ENC_MAGIC), "backup must be encrypted, not a plain zip");
+        assert!(
+            raw.starts_with(ENC_MAGIC),
+            "backup must be encrypted, not a plain zip"
+        );
 
         let no_pass = inspect_backup(&dest, None).unwrap_err();
         assert!(no_pass.to_string().to_lowercase().contains("passphrase"));
         let wrong = inspect_backup(&dest, Some("wrong passphrase")).unwrap_err();
         assert!(wrong.to_string().to_lowercase().contains("passphrase"));
-        assert_eq!(inspect_backup(&dest, Some("correct horse battery")).unwrap().meeting_count, 1);
+        assert_eq!(
+            inspect_backup(&dest, Some("correct horse battery"))
+                .unwrap()
+                .meeting_count,
+            1
+        );
 
         let dst_dir = temp_app_dir("folio_test_backup_enc_dst");
         let (db_dst, _keep_id) = make_library(&dst_dir, "Keep Me", "light");
@@ -740,7 +768,14 @@ mod tests {
         assert_eq!(db_dst.list_meetings(None).unwrap().len(), 1);
         assert_eq!(db_dst.list_meetings(None).unwrap()[0].title, "Keep Me");
 
-        restore_backup(&db_dst, &dst_dir, &dest, Some("correct horse battery"), false).unwrap();
+        restore_backup(
+            &db_dst,
+            &dst_dir,
+            &dest,
+            Some("correct horse battery"),
+            false,
+        )
+        .unwrap();
         assert_eq!(db_dst.list_meetings(None).unwrap()[0].title, "Secret Sync");
 
         let _ = std::fs::remove_dir_all(&src_dir);
@@ -797,4 +832,3 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dst_dir);
     }
 }
-

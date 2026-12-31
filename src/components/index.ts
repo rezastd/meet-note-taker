@@ -10,3 +10,5 @@ export { UpdateBanner } from "./UpdateBanner";
 export { ConfirmDialog } from "./ConfirmDialog";
 export { EmptyWorkspace } from "./EmptyWorkspace";
 export { ToastContainer } from "./ToastContainer";
+export { ActionItemsWorkspace } from "./ActionItemsWorkspace";
+export { CommandPalette } from "./CommandPalette";

@@ -1,0 +1,269 @@
+use crate::backup;
+use crate::db::{MeetingSyncState, SyncTarget, SyncTargetInput};
+use crate::error::{AppError, AppResult};
+use crate::export::render_meeting_markdown;
+use crate::models::catalog::{detect_hardware, HardwareInfo, ModelStatus};
+use crate::models::manager::{delete_artifact, download_artifact, list_model_statuses};
+use crate::sync::{
+    search_notion_targets_for_ui, test_sync_target_connection, NotionSearchTarget,
+    SyncBatchSummary, SyncTestResult,
+};
+use crate::AppState;
+use std::path::PathBuf;
+use std::sync::atomic::Ordering;
+use tauri::{AppHandle, State};
+
+#[tauri::command]
+pub fn take_recovered_meetings(state: State<'_, AppState>) -> Vec<String> {
+    let mut guard = state.recovered_meetings.lock().unwrap();
+    std::mem::take(&mut *guard)
+}
+
+#[tauri::command]
+pub fn export_meeting_markdown(
+    state: State<'_, AppState>,
+    meeting_id: String,
+    target_path: Option<String>,
+) -> AppResult<String> {
+    let meeting = state.db.get_meeting(&meeting_id)?;
+    let md = render_meeting_markdown(&meeting);
+    if let Some(path) = target_path {
+        std::fs::write(&path, &md)?;
+    }
+    Ok(md)
+}
+
+#[tauri::command]
+pub fn export_meeting_audio(
+    state: State<'_, AppState>,
+    meeting_id: String,
+    target_path: String,
+) -> AppResult<()> {
+    let meeting = state.db.get_meeting(&meeting_id)?;
+    if meeting.status == "recording" {
+        return Err(AppError::InvalidState(
+            "Stop recording before exporting audio.".into(),
+        ));
+    }
+    let Some(path_str) = meeting.audio_path else {
+        return Err(AppError::NotFound(
+            "No audio recording available for this meeting.".into(),
+        ));
+    };
+    let src = PathBuf::from(&path_str);
+    let Ok(meta) = std::fs::metadata(&src) else {
+        return Err(AppError::NotFound(
+            "No audio recording available for this meeting.".into(),
+        ));
+    };
+    if !meta.is_file() || meta.len() <= 44 {
+        return Err(AppError::NotFound(
+            "No audio recording available for this meeting.".into(),
+        ));
+    }
+
+    let dest = PathBuf::from(&target_path);
+    if dest.exists() {
+        if let (Ok(c_src), Ok(c_dest)) = (src.canonicalize(), dest.canonicalize()) {
+            if c_src == c_dest {
+                return Ok(());
+            }
+        }
+    }
+    if let Some(parent) = dest.parent() {
+        if !parent.as_os_str().is_empty() {
+            std::fs::create_dir_all(parent)?;
+        }
+    }
+    std::fs::copy(&src, &dest)?;
+    Ok(())
+}
+
+#[tauri::command]
+pub fn create_backup(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    dest_path: String,
+    passphrase: Option<String>,
+) -> AppResult<backup::BackupManifest> {
+    let app_version = app.package_info().version.to_string();
+    backup::create_backup(
+        &state.db,
+        &state.app_data_dir,
+        &PathBuf::from(dest_path),
+        passphrase.as_deref(),
+        &app_version,
+        state.is_recording.load(Ordering::SeqCst),
+    )
+}
+
+#[tauri::command]
+pub fn inspect_backup(
+    path: String,
+    passphrase: Option<String>,
+) -> AppResult<backup::BackupManifest> {
+    backup::inspect_backup(&PathBuf::from(path), passphrase.as_deref())
+}
+
+#[tauri::command]
+pub fn restore_backup(
+    state: State<'_, AppState>,
+    path: String,
+    passphrase: Option<String>,
+) -> AppResult<backup::RestoreReport> {
+    backup::restore_backup(
+        &state.db,
+        &state.app_data_dir,
+        &PathBuf::from(path),
+        passphrase.as_deref(),
+        state.is_recording.load(Ordering::SeqCst),
+    )
+}
+
+#[tauri::command]
+pub fn get_hardware_info() -> HardwareInfo {
+    detect_hardware()
+}
+
+#[tauri::command]
+pub fn list_models(state: State<'_, AppState>) -> Vec<ModelStatus> {
+    list_model_statuses(&state.app_data_dir)
+}
+
+#[tauri::command]
+pub async fn download_model(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    artifact_id: String,
+) -> AppResult<ModelStatus> {
+    let settings = state.db.get_settings()?;
+    download_artifact(
+        app,
+        &state.app_data_dir,
+        &artifact_id,
+        settings.strict_local_only,
+    )
+    .await
+}
+
+#[tauri::command]
+pub fn delete_model(state: State<'_, AppState>, artifact_id: String) -> AppResult<()> {
+    delete_artifact(&state.app_data_dir, &artifact_id)
+}
+
+#[tauri::command]
+pub fn list_sync_targets(state: State<'_, AppState>) -> AppResult<Vec<SyncTarget>> {
+    state.db.list_sync_targets()
+}
+
+#[tauri::command]
+pub fn upsert_sync_target(
+    state: State<'_, AppState>,
+    input: SyncTargetInput,
+) -> AppResult<SyncTarget> {
+    state.db.upsert_sync_target(input)
+}
+
+#[tauri::command]
+pub fn delete_sync_target(state: State<'_, AppState>, id: String) -> AppResult<()> {
+    state.db.delete_sync_target(&id)
+}
+
+#[tauri::command]
+pub async fn test_sync_target(
+    state: State<'_, AppState>,
+    kind: String,
+    target_id: Option<String>,
+    config: serde_json::Value,
+    secret_override: Option<String>,
+) -> AppResult<SyncTestResult> {
+    test_sync_target_connection(
+        &state.db,
+        &kind,
+        target_id.as_deref(),
+        &config,
+        secret_override.as_deref(),
+    )
+    .await
+}
+
+#[tauri::command]
+pub async fn search_notion_targets(
+    state: State<'_, AppState>,
+    target_id: Option<String>,
+    token_override: Option<String>,
+    query: Option<String>,
+) -> AppResult<Vec<NotionSearchTarget>> {
+    search_notion_targets_for_ui(
+        &state.db,
+        target_id.as_deref(),
+        token_override.as_deref(),
+        query.as_deref(),
+    )
+    .await
+}
+
+#[tauri::command]
+pub fn list_meeting_sync_states(
+    state: State<'_, AppState>,
+    meeting_id: String,
+) -> AppResult<Vec<MeetingSyncState>> {
+    state.db.list_meeting_sync_states(&meeting_id)
+}
+
+#[tauri::command]
+pub async fn sync_meeting_now(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    meeting_id: String,
+    target_id: Option<String>,
+) -> AppResult<Vec<MeetingSyncState>> {
+    state
+        .sync_manager
+        .sync_meeting_now(&app, &state.db, &meeting_id, target_id.as_deref())
+        .await
+}
+
+#[tauri::command]
+pub async fn sync_target_all_meetings(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    target_id: String,
+    force: Option<bool>,
+) -> AppResult<SyncBatchSummary> {
+    state
+        .sync_manager
+        .sync_all_meetings_for_target(&app, &state.db, &target_id, force.unwrap_or(false))
+        .await
+}
+
+#[tauri::command]
+pub fn open_external_url(url: String) -> AppResult<()> {
+    let parsed = url::Url::parse(url.trim())?;
+    if parsed.scheme() != "http" && parsed.scheme() != "https" {
+        return Err(AppError::InvalidState(
+            "Only http and https URLs can be opened.".into(),
+        ));
+    }
+    let href = parsed.to_string();
+
+    #[cfg(target_os = "windows")]
+    {
+        use std::os::windows::process::CommandExt;
+        const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+        std::process::Command::new("rundll32")
+            .args(["url.dll,FileProtocolHandler", &href])
+            .creation_flags(CREATE_NO_WINDOW)
+            .spawn()?;
+    }
+    #[cfg(target_os = "macos")]
+    {
+        std::process::Command::new("open").arg(&href).spawn()?;
+    }
+    #[cfg(all(not(target_os = "windows"), not(target_os = "macos")))]
+    {
+        std::process::Command::new("xdg-open").arg(&href).spawn()?;
+    }
+
+    Ok(())
+}

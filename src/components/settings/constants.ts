@@ -97,6 +97,10 @@ export function buildSettingsPatch(
     auto_title_enabled: String(form.autoTitleEnabled),
     backup_folder: form.backupFolder,
     backup_interval: form.backupInterval,
+    action_reminders_enabled: String(form.actionRemindersEnabled),
+    global_shortcut_record: form.globalShortcutRecord,
+    global_shortcut_bookmark: form.globalShortcutBookmark,
+    global_shortcut_pause: form.globalShortcutPause,
   };
   if (sttApiKey.trim()) patch.stt_api_key = sttApiKey.trim();
   if (llmApiKey.trim()) patch.llm_api_key = llmApiKey.trim();

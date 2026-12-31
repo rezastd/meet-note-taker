@@ -4,7 +4,8 @@ use crate::error::{AppError, AppResult};
 use crate::export::{sync_to_obsidian, sync_to_obsidian_with_previous_title};
 use crate::llm::client::{complete_chat_once, stream_chat_completion_cancelable, StreamRegistry};
 use crate::llm::prompts::{
-    build_enhance_messages, build_title_messages, is_default_meeting_title, sanitize_generated_title,
+    build_enhance_messages, build_title_messages, is_default_meeting_title,
+    sanitize_generated_title,
 };
 use crate::models::manager::{
     resolve_best_live_whisper_model, resolve_whisper_cli, resolve_whisper_server,
@@ -73,8 +74,7 @@ fn write_mono_chunk_wav(path: &Path, samples: &[f32]) -> AppResult<()> {
         bits_per_sample: 16,
         sample_format: SampleFormat::Int,
     };
-    let mut writer =
-        WavWriter::create(path, spec).map_err(|e| AppError::Audio(e.to_string()))?;
+    let mut writer = WavWriter::create(path, spec).map_err(|e| AppError::Audio(e.to_string()))?;
     for s in samples {
         writer
             .write_sample(f32_to_i16(*s))
@@ -86,11 +86,7 @@ fn write_mono_chunk_wav(path: &Path, samples: &[f32]) -> AppResult<()> {
     Ok(())
 }
 
-fn is_redundant_live_repeat(
-    norm_text: &str,
-    abs_start: i64,
-    prev: Option<&(i64, String)>,
-) -> bool {
+fn is_redundant_live_repeat(norm_text: &str, abs_start: i64, prev: Option<&(i64, String)>) -> bool {
     let Some((prev_end_ms, prev_norm)) = prev else {
         return false;
     };
@@ -161,10 +157,7 @@ impl LiveSttConfig {
     }
 }
 
-fn stt_active_status(
-    cfg: &LiveSttConfig,
-    local_label: Option<(&str, &str)>,
-) -> (String, String) {
+fn stt_active_status(cfg: &LiveSttConfig, local_label: Option<(&str, &str)>) -> (String, String) {
     if !cfg.use_local_live {
         if cfg.stt_provider == "gemini" {
             return (
@@ -661,6 +654,7 @@ pub async fn run_post_meeting_transcription(
 /// (`resume_slice == None`) or incrementally over only a newly recorded resume slice
 /// (`resume_slice == Some((part_wav_path, offset_ms))`), appending finalized segments
 /// after existing ones and cleaning up the temporary `part_wav_path`.
+#[allow(clippy::too_many_arguments)]
 pub async fn run_post_meeting_transcription_slice(
     app: &AppHandle,
     db: &Arc<Database>,
@@ -679,20 +673,22 @@ pub async fn run_post_meeting_transcription_slice(
     let (source_audio_path, full_audio_path, resume_offset_ms) = match resume_slice {
         Some((part_wav, offset_ms)) => {
             if !part_wav.is_file() {
-                return Err(AppError::Audio("Resumed audio slice is missing on disk.".into()));
+                return Err(AppError::Audio(
+                    "Resumed audio slice is missing on disk.".into(),
+                ));
             }
             let full_path = meeting.audio_path.as_deref().map(PathBuf::from);
             (part_wav, full_path, Some(offset_ms))
         }
         None => {
-            let audio_path_str = meeting
-                .audio_path
-                .clone()
-                .ok_or_else(|| AppError::Audio("No audio recording found for this meeting.".into()))?;
+            let audio_path_str = meeting.audio_path.clone().ok_or_else(|| {
+                AppError::Audio("No audio recording found for this meeting.".into())
+            })?;
             let audio_path = PathBuf::from(&audio_path_str);
             if !audio_path.is_file() {
                 return Err(AppError::Audio(
-                    "Audio file is missing on disk (may have been removed by retention policy).".into(),
+                    "Audio file is missing on disk (may have been removed by retention policy)."
+                        .into(),
                 ));
             }
             (audio_path.clone(), Some(audio_path), None)
@@ -723,7 +719,8 @@ pub async fn run_post_meeting_transcription_slice(
 
     let use_gemini = settings.stt_provider == "gemini" && !strict_local;
     let use_openai = settings.stt_provider == "openai_compat" && !strict_local;
-    let mut local_server = if !use_gemini && !use_openai && (mic_wav.is_some() || sys_wav.is_some()) {
+    let mut local_server = if !use_gemini && !use_openai && (mic_wav.is_some() || sys_wav.is_some())
+    {
         WhisperServerHandle::start(app_data_dir, &settings.stt_model)
             .await
             .ok()
@@ -808,10 +805,7 @@ pub async fn run_post_meeting_transcription_slice(
     let mut remote_turns: Vec<DiarizedTurn> = Vec::new();
 
     if let Some(ref sw) = sys_wav {
-        emit_prog(
-            "transcribing_remote",
-            "Transcribing remote audio track...",
-        );
+        emit_prog("transcribing_remote", "Transcribing remote audio track...");
         if use_gemini {
             let app_c = app.clone();
             let mid_c = meeting_id.to_string();
@@ -849,7 +843,9 @@ pub async fn run_post_meeting_transcription_slice(
                         TranscriptionProgressPayload {
                             meeting_id: mid_c.clone(),
                             stage: "transcribing_remote".into(),
-                            message: format!("Transcribing remote audio (chunk {idx} of {total})..."),
+                            message: format!(
+                                "Transcribing remote audio (chunk {idx} of {total})..."
+                            ),
                         },
                     );
                 }
@@ -883,10 +879,8 @@ pub async fn run_post_meeting_transcription_slice(
     if !use_gemini && settings.diarization_enabled {
         let diarize_target = if let Some(ref sw) = sys_wav {
             Some((sw, true))
-        } else if let Some(ref mw) = mic_wav {
-            Some((mw, false))
         } else {
-            None
+            mic_wav.as_ref().map(|mw| (mw, false))
         };
 
         if let Some((target_wav, is_remote)) = diarize_target {
@@ -1293,7 +1287,11 @@ mod tests {
 
         // Short genuine backchannels are never suppressed
         let short_prev = (100_000, "iya betul".to_string());
-        assert!(!is_redundant_live_repeat("iya betul", 103_000, Some(&short_prev)));
+        assert!(!is_redundant_live_repeat(
+            "iya betul",
+            103_000,
+            Some(&short_prev)
+        ));
         let oke_prev = (100_000, "oke".to_string());
         assert!(!is_redundant_live_repeat("oke", 102_000, Some(&oke_prev)));
     }

@@ -1,7 +1,8 @@
 use crate::error::{AppError, AppResult};
 use crate::security::enforce_network_policy;
 use crate::sync::notion_blocks::{
-    build_metadata_callout, markdown_to_notion_blocks, parse_inline_rich_text,
+    build_metadata_callout, build_notion_action_items_blocks, markdown_to_notion_blocks,
+    parse_inline_rich_text, strip_markdown_action_items_section,
 };
 use crate::sync::{NotionSearchTarget, SyncAttemptError, SyncOutcome, SyncPayload, SyncTestResult};
 use chrono::DateTime;
@@ -53,7 +54,11 @@ pub fn extract_notion_id(raw: &str) -> Option<String> {
     if trimmed.is_empty() {
         return None;
     }
-    let without_query = trimmed.split(['?', '#']).next().unwrap_or(trimmed).trim_end_matches('/');
+    let without_query = trimmed
+        .split(['?', '#'])
+        .next()
+        .unwrap_or(trimmed)
+        .trim_end_matches('/');
     let last_segment = without_query.rsplit('/').next().unwrap_or(without_query);
 
     if let Some(uuid) = try_parse_hyphenated_uuid(last_segment) {
@@ -119,9 +124,11 @@ fn extract_rich_text_plain(arr: Option<&Vec<Value>>) -> String {
     items
         .iter()
         .filter_map(|item| {
-            item.get("plain_text")
-                .and_then(|v| v.as_str())
-                .or_else(|| item.get("text").and_then(|t| t.get("content")).and_then(|v| v.as_str()))
+            item.get("plain_text").and_then(|v| v.as_str()).or_else(|| {
+                item.get("text")
+                    .and_then(|t| t.get("content"))
+                    .and_then(|v| v.as_str())
+            })
         })
         .collect::<Vec<_>>()
         .join("")
@@ -153,7 +160,11 @@ fn extract_database_title(db: &Value) -> String {
 fn classify_http_error(status: reqwest::StatusCode, body: &str) -> SyncAttemptError {
     let code = serde_json::from_str::<Value>(body)
         .ok()
-        .and_then(|v| v.get("message").and_then(|m| m.as_str()).map(str::to_string))
+        .and_then(|v| {
+            v.get("message")
+                .and_then(|m| m.as_str())
+                .map(str::to_string)
+        })
         .unwrap_or_else(|| body.chars().take(240).collect());
     let retryable = status == reqwest::StatusCode::TOO_MANY_REQUESTS || status.is_server_error();
     SyncAttemptError {
@@ -172,7 +183,10 @@ fn is_not_found_or_archived(status: reqwest::StatusCode, body: &str) -> bool {
         }
         if let Some(msg) = val.get("message").and_then(|m| m.as_str()) {
             let lower = msg.to_ascii_lowercase();
-            if lower.contains("archived") || lower.contains("could not find") || lower.contains("in trash") {
+            if lower.contains("archived")
+                || lower.contains("could not find")
+                || lower.contains("in trash")
+            {
                 return true;
             }
         }
@@ -189,7 +203,9 @@ pub async fn search_targets(
     enforce_network_policy(&endpoint, strict_local_only)?;
 
     if token.trim().is_empty() {
-        return Err(AppError::Sync("Notion integration token is required.".into()));
+        return Err(AppError::Sync(
+            "Notion integration token is required.".into(),
+        ));
     }
 
     let mut body = json!({
@@ -224,8 +240,14 @@ pub async fn search_targets(
 
     let mut out = Vec::new();
     for item in results {
-        let archived = item.get("archived").and_then(|v| v.as_bool()).unwrap_or(false)
-            || item.get("in_trash").and_then(|v| v.as_bool()).unwrap_or(false);
+        let archived = item
+            .get("archived")
+            .and_then(|v| v.as_bool())
+            .unwrap_or(false)
+            || item
+                .get("in_trash")
+                .and_then(|v| v.as_bool())
+                .unwrap_or(false);
         if archived {
             continue;
         }
@@ -298,8 +320,14 @@ async fn resolve_target(
             message: e.to_string(),
             retryable: false,
         })?;
-        let archived = val.get("archived").and_then(|v| v.as_bool()).unwrap_or(false)
-            || val.get("in_trash").and_then(|v| v.as_bool()).unwrap_or(false);
+        let archived = val
+            .get("archived")
+            .and_then(|v| v.as_bool())
+            .unwrap_or(false)
+            || val
+                .get("in_trash")
+                .and_then(|v| v.as_bool())
+                .unwrap_or(false);
         if archived {
             return Err(SyncAttemptError {
                 message: "Selected Notion database is archived or in trash.".into(),
@@ -318,12 +346,18 @@ async fn resolve_target(
                 .unwrap_or(&target_id)
                 .to_string(),
             title: extract_database_title(&val),
-            url: val.get("url").and_then(|v| v.as_str()).unwrap_or("").to_string(),
+            url: val
+                .get("url")
+                .and_then(|v| v.as_str())
+                .unwrap_or("")
+                .to_string(),
             properties,
         });
     }
 
-    if !is_not_found_or_archived(db_status, &db_text) && db_status != reqwest::StatusCode::BAD_REQUEST {
+    if !is_not_found_or_archived(db_status, &db_text)
+        && db_status != reqwest::StatusCode::BAD_REQUEST
+    {
         return Err(classify_http_error(db_status, &db_text));
     }
 
@@ -339,8 +373,14 @@ async fn resolve_target(
         message: e.to_string(),
         retryable: false,
     })?;
-    let archived = val.get("archived").and_then(|v| v.as_bool()).unwrap_or(false)
-        || val.get("in_trash").and_then(|v| v.as_bool()).unwrap_or(false);
+    let archived = val
+        .get("archived")
+        .and_then(|v| v.as_bool())
+        .unwrap_or(false)
+        || val
+            .get("in_trash")
+            .and_then(|v| v.as_bool())
+            .unwrap_or(false);
     if archived {
         return Err(SyncAttemptError {
             message: "Selected Notion parent page is archived or in trash.".into(),
@@ -355,7 +395,11 @@ async fn resolve_target(
             .unwrap_or(&target_id)
             .to_string(),
         title: extract_page_title(&val),
-        url: val.get("url").and_then(|v| v.as_str()).unwrap_or("").to_string(),
+        url: val
+            .get("url")
+            .and_then(|v| v.as_str())
+            .unwrap_or("")
+            .to_string(),
     })
 }
 
@@ -368,7 +412,9 @@ pub async fn test_connection(
     enforce_network_policy(&users_url, strict_local_only)?;
 
     if token.trim().is_empty() {
-        return Err(AppError::Sync("Notion integration token is required.".into()));
+        return Err(AppError::Sync(
+            "Notion integration token is required.".into(),
+        ));
     }
 
     let client = notion_client()?;
@@ -553,8 +599,17 @@ fn build_page_blocks(payload: &SyncPayload, include_metadata_callout: bool) -> V
             "divider": {}
         }));
     }
-    blocks.extend(markdown_to_notion_blocks(&payload.enhanced_notes));
-    if !payload.action_items_markdown.trim().is_empty() {
+    let action_blocks = build_notion_action_items_blocks(&payload.action_items);
+    let notes_md = if !action_blocks.is_empty() || !payload.action_items_markdown.trim().is_empty()
+    {
+        strip_markdown_action_items_section(&payload.enhanced_notes)
+    } else {
+        payload.enhanced_notes.clone()
+    };
+    blocks.extend(markdown_to_notion_blocks(&notes_md));
+    if !action_blocks.is_empty() {
+        blocks.extend(action_blocks);
+    } else if !payload.action_items_markdown.trim().is_empty() {
         blocks.extend(markdown_to_notion_blocks(&payload.action_items_markdown));
     }
     blocks
@@ -613,7 +668,10 @@ async fn list_child_block_ids(
                 }
             }
         }
-        let has_more = val.get("has_more").and_then(|v| v.as_bool()).unwrap_or(false);
+        let has_more = val
+            .get("has_more")
+            .and_then(|v| v.as_bool())
+            .unwrap_or(false);
         cursor = val
             .get("next_cursor")
             .and_then(|v| v.as_str())
@@ -657,10 +715,9 @@ async fn update_existing_page(
 ) -> Result<Option<SyncOutcome>, SyncAttemptError> {
     let endpoint = format!("{NOTION_API_BASE}/pages/{page_id}");
     let body = json!({ "properties": properties });
-    let (status, text) = send_notion_request(|| {
-        apply_notion_headers(client.patch(&endpoint), token).json(&body)
-    })
-    .await?;
+    let (status, text) =
+        send_notion_request(|| apply_notion_headers(client.patch(&endpoint), token).json(&body))
+            .await?;
 
     if !status.is_success() {
         if is_not_found_or_archived(status, &text) {
@@ -673,8 +730,14 @@ async fn update_existing_page(
         message: e.to_string(),
         retryable: false,
     })?;
-    let archived = val.get("archived").and_then(|v| v.as_bool()).unwrap_or(false)
-        || val.get("in_trash").and_then(|v| v.as_bool()).unwrap_or(false);
+    let archived = val
+        .get("archived")
+        .and_then(|v| v.as_bool())
+        .unwrap_or(false)
+        || val
+            .get("in_trash")
+            .and_then(|v| v.as_bool())
+            .unwrap_or(false);
     if archived {
         return Ok(None);
     }
@@ -714,10 +777,9 @@ async fn create_new_page(
         "children": first_chunk,
     });
 
-    let (status, text) = send_notion_request(|| {
-        apply_notion_headers(client.post(&endpoint), token).json(&body)
-    })
-    .await?;
+    let (status, text) =
+        send_notion_request(|| apply_notion_headers(client.post(&endpoint), token).json(&body))
+            .await?;
     if !status.is_success() {
         return Err(classify_http_error(status, &text));
     }
@@ -758,7 +820,9 @@ pub async fn sync_meeting(
 
     if token.trim().is_empty() {
         return Err(SyncAttemptError {
-            message: "Notion integration token is missing. Add it in Settings → Sync & Integrations.".into(),
+            message:
+                "Notion integration token is missing. Add it in Settings → Sync & Integrations."
+                    .into(),
             retryable: false,
         });
     }
@@ -782,7 +846,9 @@ pub async fn sync_meeting(
 
     let (parent, properties, include_callout) = match resolved {
         ResolvedNotionTarget::Database {
-            id, properties: schema, ..
+            id,
+            properties: schema,
+            ..
         } => {
             let (props, mapped_extra) = build_database_properties(&schema, payload);
             (json!({ "database_id": id }), props, !mapped_extra)
@@ -867,6 +933,7 @@ mod tests {
             speakers: vec!["You".into(), "Elena".into()],
             enhanced_notes: "## Overview\nDone.".into(),
             action_items_markdown: String::new(),
+            action_items: vec![],
         };
 
         let (props, mapped_extra) = build_database_properties(&schema, &payload);
@@ -877,5 +944,80 @@ mod tests {
         assert_eq!(props["Template"]["select"]["name"], "General Meeting");
         assert_eq!(props["Tags"]["multi_select"][1]["name"], "q4-plan");
         assert!(props.get("CustomFormula").is_none());
+    }
+
+    #[test]
+    fn builds_native_todo_blocks_and_strips_duplicate_markdown_section() {
+        use crate::db::ActionItem;
+        let payload = SyncPayload {
+            meeting_id: "m1".into(),
+            title: "Sync".into(),
+            created_at: "2026-12-18T08:00:00Z".into(),
+            updated_at: "2026-12-18T08:30:00Z".into(),
+            duration_secs: 600,
+            duration_formatted: "10m 0s".into(),
+            template_id: "tpl-general".into(),
+            template_name: "General Meeting".into(),
+            tags: vec![],
+            speakers: vec!["Alex".into()],
+            enhanced_notes:
+                "## Overview\nGreat call.\n\n## Action Items\n- Old bullet\n\n## Risks\nNone."
+                    .into(),
+            action_items_markdown: String::new(),
+            action_items: vec![
+                ActionItem {
+                    id: "a1".into(),
+                    meeting_id: "m1".into(),
+                    title: "Send proposal".into(),
+                    owner_speaker_key: Some("you".into()),
+                    owner_name: Some("Alex".into()),
+                    due_date: Some("2026-12-31".into()),
+                    status: "open".into(),
+                    evidence_start_ms: Some(125_000),
+                    source: "llm".into(),
+                    created_at: "".into(),
+                    updated_at: "".into(),
+                },
+                ActionItem {
+                    id: "a2".into(),
+                    meeting_id: "m1".into(),
+                    title: "Shipped patch".into(),
+                    owner_speaker_key: None,
+                    owner_name: None,
+                    due_date: None,
+                    status: "done".into(),
+                    evidence_start_ms: None,
+                    source: "user".into(),
+                    created_at: "".into(),
+                    updated_at: "".into(),
+                },
+                ActionItem {
+                    id: "a3".into(),
+                    meeting_id: "m1".into(),
+                    title: "Ignored".into(),
+                    owner_speaker_key: None,
+                    owner_name: None,
+                    due_date: None,
+                    status: "dropped".into(),
+                    evidence_start_ms: None,
+                    source: "user".into(),
+                    created_at: "".into(),
+                    updated_at: "".into(),
+                },
+            ],
+        };
+
+        let blocks = build_page_blocks(&payload, false);
+        let h2s: Vec<&str> = blocks
+            .iter()
+            .filter(|b| b["type"] == "heading_2")
+            .filter_map(|b| b["heading_2"]["rich_text"][0]["text"]["content"].as_str())
+            .collect();
+        assert_eq!(h2s, vec!["Overview", "Risks", "Action Items"]);
+
+        let todos: Vec<&Value> = blocks.iter().filter(|b| b["type"] == "to_do").collect();
+        assert_eq!(todos.len(), 2);
+        assert_eq!(todos[0]["to_do"]["checked"], false);
+        assert_eq!(todos[1]["to_do"]["checked"], true);
     }
 }

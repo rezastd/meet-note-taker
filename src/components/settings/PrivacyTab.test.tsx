@@ -36,6 +36,11 @@ function makeForm(overrides: Partial<AppSettings> = {}): AppSettings {
     backupLastAt: "",
     embeddingModel: "",
     calendarHasIcsUrl: false,
+    actionRemindersEnabled: true,
+    actionReminderLastDate: "",
+    globalShortcutRecord: "CommandOrControl+Shift+R",
+    globalShortcutBookmark: "CommandOrControl+Shift+B",
+    globalShortcutPause: "",
     ...overrides,
   };
 }

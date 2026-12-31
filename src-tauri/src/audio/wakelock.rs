@@ -112,6 +112,6 @@ mod tests {
     fn acquires_and_releases_wakelock_cleanly() {
         let guard = WakeLockGuard::acquire();
         std::thread::sleep(std::time::Duration::from_millis(20));
-        drop(guard);
+        let _ = guard;
     }
 }

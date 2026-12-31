@@ -4,9 +4,7 @@
 //! are expanded into per-occurrence rows over a rolling window
 //! (past 30 days through the next 180 days) at import time.
 
-use crate::db::{
-    ActionItem, CalendarEvent, CalendarEventInput, Database, MeetingSummary,
-};
+use crate::db::{ActionItem, CalendarEvent, CalendarEventInput, Database, MeetingSummary};
 use crate::error::{AppError, AppResult};
 use chrono::{DateTime, Local, NaiveDateTime, TimeZone, Utc};
 use icalendar::{CalendarDateTime, Component, DatePerhapsTime, EventLike};
@@ -216,9 +214,8 @@ pub fn import_calendar_text(db: &Database, text: &str, source: &str) -> AppResul
 }
 
 pub fn import_calendar_file(db: &Database, path: &std::path::Path) -> AppResult<usize> {
-    let text = std::fs::read_to_string(path).map_err(|error| {
-        invalid_state(format!("Could not read calendar file: {error}"))
-    })?;
+    let text = std::fs::read_to_string(path)
+        .map_err(|error| invalid_state(format!("Could not read calendar file: {error}")))?;
     import_calendar_text(db, &text, "ics_file")
 }
 
@@ -293,8 +290,7 @@ fn is_generic_speaker_name(name: &str) -> bool {
     match tokens.as_slice() {
         [lead] => generic_lead.contains(&lead.as_str()),
         [lead, rest] => {
-            generic_lead.contains(&lead.as_str())
-                && rest.chars().all(|c| c.is_ascii_digit())
+            generic_lead.contains(&lead.as_str()) && rest.chars().all(|c| c.is_ascii_digit())
         }
         _ => false,
     }
@@ -343,9 +339,7 @@ pub fn resolve_attendee_hints(
     let generic_speakers: Vec<&(String, String)> = speakers
         .iter()
         .filter(|(key, name)| {
-            key != "you"
-                && is_generic_speaker_name(name)
-                && !already_hinted.contains(key.as_str())
+            key != "you" && is_generic_speaker_name(name) && !already_hinted.contains(key.as_str())
         })
         .collect();
     if !generic_speakers.is_empty() && generic_speakers.len() == remaining_attendees.len() {
@@ -605,7 +599,14 @@ END:VCALENDAR\r\n",
             .unwrap();
 
         let past = db
-            .create_meeting(Some("Budget Review".into()), "live", false, None, None, None)
+            .create_meeting(
+                Some("Budget Review".into()),
+                "live",
+                false,
+                None,
+                None,
+                None,
+            )
             .unwrap();
         {
             let conn = rusqlite::Connection::open(dir.join("folio.db")).unwrap();

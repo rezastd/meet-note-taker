@@ -120,6 +120,22 @@ export function useWorkspaceDrafts({
     }
   }, [meeting.enhancedNotes]);
 
+  useEffect(() => {
+    const onBookmark = (evt: Event) => {
+      const detail = (evt as CustomEvent<{ meetingId: string; formattedLine: string }>).detail;
+      if (!detail || detail.meetingId !== currentIdRef.current) return;
+      if (!dirtyRef.current.manual) return;
+      const line = detail.formattedLine;
+      const next = manualDraftRef.current.trim()
+        ? `${manualDraftRef.current.trimEnd()}\n${line}`
+        : line;
+      manualDraftRef.current = next;
+      setManualNotes(next);
+    };
+    window.addEventListener("folio:bookmark-added", onBookmark);
+    return () => window.removeEventListener("folio:bookmark-added", onBookmark);
+  }, []);
+
   const handleTitleChange = (val: string) => {
     setTitle(val);
     titleDraftRef.current = val;
@@ -145,7 +161,7 @@ export function useWorkspaceDrafts({
       manualTimerRef.current = null;
       if (dirtyRef.current.manual) {
         dirtyRef.current.manual = false;
-        void onUpdateRef.current(targetId, { manualNotes: val });
+        void onUpdateRef.current(targetId, { manualNotes: manualDraftRef.current });
       }
     }, 500);
   };
