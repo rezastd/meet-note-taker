@@ -1,6 +1,6 @@
 # Folio — P2/P3 Improvement Specs (Waves 1–3)
 
-Status: **Wave 1 (`W1-0`–`W1-4`) implemented; Waves 2 & 3 (`W2-5`–`W3-10`) specced for follow-up PR waves.** Written against Folio v0.1.0 (Tauri v2 + React 19, post `P0-1`–`P0-4` and `P1-5`–`P1-7`).
+Status: **Waves 1 & 2 (`W1-0`–`W1-4`, `W2-5`–`W2-7`) implemented; Wave 3 (`W3-8`–`W3-10`) specced for follow-up PR wave.** Written against Folio v0.1.0 (Tauri v2 + React 19, post `P0-1`–`P0-4` and `P1-5`–`P1-7`).
 
 Core guardrails across all waves:
 - **Privacy-first hybrid model:** zero mandatory Python/`ffmpeg` installs; every outbound HTTP/HTTPS call passes through `security::enforce_network_policy` honoring global `strict_local_only` and per-meeting `local_only`.
@@ -13,9 +13,9 @@ Core guardrails across all waves:
 | W1-2 | P1-7 search freshness (debounced chunk rebuilds) & flat ranked semantic results | Wave 1 | P1 | 1 d | W1-0 | Implemented |
 | W1-3 | Global Action Items inbox, native Notion `to_do` blocks & daily due reminders | Wave 1 | P1 | 2 d | W1-0 | Implemented |
 | W1-4 | Live call moment bookmarks (schema v6), `Cmd/Ctrl+K` command palette & global OS hotkeys | Wave 1 | P1 | 2–3 d | W1-0 | Implemented |
-| W2-5 | Lightweight editorial Markdown editor | Wave 2 | P2 | 2 d | W1-4 | Specced |
-| W2-6 | Always-on-top Mini Call Pill secondary window | Wave 2 | P2 | 2–3 d | W1-4 | Specced |
-| W2-7 | Self-contained Editorial HTML export & native Print / Save-as-PDF sheet | Wave 2 | P2 | 1.5 d | W1-3 | Specced |
+| W2-5 | Lightweight editorial Markdown editor | Wave 2 | P2 | 2 d | W1-4 | Implemented |
+| W2-6 | Always-on-top Mini Call Pill secondary window | Wave 2 | P2 | 2–3 d | W1-4 | Implemented |
+| W2-7 | Self-contained Editorial HTML export & native Print / Save-as-PDF sheet | Wave 2 | P2 | 1.5 d | W1-3 | Implemented |
 | W3-8 | Cross-meeting offline Speaker Memory (local voiceprints via `sherpa-onnx`) | Wave 3 | P3 | 3–4 d | W1-0 | Specced |
 | W3-9 | Built-in offline multilingual text embeddings (pure-Rust Candle) | Wave 3 | P3 | 3–4 d | W1-2 | Specced |
 | W3-10 | Google & Microsoft Calendar OAuth 2.0 PKCE sync (`P1-6` Phase 2) | Wave 3 | P3 | 4–5 d | W1-0 | Specced |
@@ -106,7 +106,7 @@ Core guardrails across all waves:
 
 ---
 
-## Wave 2 — Specced (UX & Publishing Follow-Up Wave)
+## Wave 2 — Implemented (UX & Publishing Wave)
 
 ### W2-5. Lightweight Editorial Markdown Editor
 

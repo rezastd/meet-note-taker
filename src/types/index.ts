@@ -216,6 +216,14 @@ export interface AppSettings {
   globalShortcutRecord: string;
   globalShortcutBookmark: string;
   globalShortcutPause: string;
+  miniPillMode: string;
+  miniPillX: string;
+  miniPillY: string;
+}
+
+export interface QuickNoteAddedPayload {
+  meetingId: string;
+  formattedLine: string;
 }
 
 export interface BackupManifest {

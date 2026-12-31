@@ -50,6 +50,11 @@ pub struct AppSettings {
     pub global_shortcut_record: String,
     pub global_shortcut_bookmark: String,
     pub global_shortcut_pause: String,
+    /// Floating Mini Call Pill behavior ("auto_unfocused" | "always_recording" | "manual").
+    pub mini_pill_mode: String,
+    /// Saved physical window coordinates for the floating Mini Call Pill.
+    pub mini_pill_x: String,
+    pub mini_pill_y: String,
 }
 
 pub(super) fn seed_default_settings(conn: &Connection) -> AppResult<()> {
@@ -98,6 +103,9 @@ pub(super) fn seed_default_settings(conn: &Connection) -> AppResult<()> {
         ("global_shortcut_record", "CommandOrControl+Shift+R"),
         ("global_shortcut_bookmark", "CommandOrControl+Shift+B"),
         ("global_shortcut_pause", ""),
+        ("mini_pill_mode", "auto_unfocused"),
+        ("mini_pill_x", ""),
+        ("mini_pill_y", ""),
     ];
 
     for (k, v) in defaults {
@@ -170,6 +178,9 @@ impl Database {
             global_shortcut_record: get("global_shortcut_record", "CommandOrControl+Shift+R"),
             global_shortcut_bookmark: get("global_shortcut_bookmark", "CommandOrControl+Shift+B"),
             global_shortcut_pause: get("global_shortcut_pause", ""),
+            mini_pill_mode: get("mini_pill_mode", "auto_unfocused"),
+            mini_pill_x: get("mini_pill_x", ""),
+            mini_pill_y: get("mini_pill_y", ""),
         })
     }
 

@@ -483,6 +483,18 @@ export function useTauriEvents(params: UseTauriEventsParams) {
         if (cancelled) return;
         if (!recording && isRecordingRef.current) {
           callbacksRef.current.onRecordingStopped?.();
+          void callbacksRef.current.refreshMeetings();
+          const aid = activeMeetingIdRef.current;
+          if (aid) {
+            void api
+              .getMeeting(aid)
+              .then((fresh) => {
+                if (!cancelled && activeMeetingIdRef.current === aid) {
+                  setActiveMeeting(fresh);
+                }
+              })
+              .catch(() => {});
+          }
         }
       })
     );
@@ -492,6 +504,27 @@ export function useTauriEvents(params: UseTauriEventsParams) {
         if (cancelled) return;
         setIsPaused(paused);
       })
+    );
+
+    track(
+      listenEvent<{ meetingId: string; formattedLine: string }>(
+        "meeting-quick-note-added",
+        (p) => {
+          if (cancelled) return;
+          if (p.meetingId === activeMeetingIdRef.current) {
+            setActiveMeeting((prev) => {
+              if (!prev || prev.id !== p.meetingId) return prev;
+              const nextManual = prev.manualNotes.trim()
+                ? `${prev.manualNotes.trimEnd()}\n${p.formattedLine}`
+                : p.formattedLine;
+              return { ...prev, manualNotes: nextManual };
+            });
+          }
+          if (typeof window !== "undefined") {
+            window.dispatchEvent(new CustomEvent("folio:bookmark-added", { detail: p }));
+          }
+        }
+      )
     );
 
     track(

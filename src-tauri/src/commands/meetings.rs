@@ -24,6 +24,7 @@ pub fn update_settings(
     let shortcuts_changed = patch.contains_key("global_shortcut_record")
         || patch.contains_key("global_shortcut_bookmark")
         || patch.contains_key("global_shortcut_pause");
+    let pill_mode_changed = patch.contains_key("mini_pill_mode");
     let updated = state.db.update_settings(patch)?;
     state.config_tx.send_modify(|rev| {
         rev.settings = rev.settings.wrapping_add(1);
@@ -36,6 +37,9 @@ pub fn update_settings(
     });
     if shortcuts_changed {
         let _ = crate::shortcuts::sync_global_shortcuts(&app, &updated);
+    }
+    if pill_mode_changed {
+        crate::call_pill::sync_call_pill_visibility(&app);
     }
     Ok(updated)
 }

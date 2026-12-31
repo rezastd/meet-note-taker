@@ -2,7 +2,6 @@ import React from "react";
 import {
   Check,
   Copy,
-  Download,
   Lock,
   PanelLeftOpen,
   PanelRightOpen,
@@ -18,6 +17,7 @@ import type {
   Template,
 } from "../../types";
 import type { WorkspaceViewMode } from "./useWorkspaceDrafts";
+import { ExportMenu } from "./ExportMenu";
 import { SyncPopover } from "./SyncPopover";
 
 const VIEW_MODES: ReadonlyArray<{ id: WorkspaceViewMode; label: string }> = [
@@ -214,6 +214,8 @@ function WorkspaceActionControls({
   onCancelEnhance,
   onCopy,
   onExportMarkdown,
+  onExportHtml,
+  onPrintMeeting,
   onSyncNow,
   onOpenSyncSettings,
   onOpenDrawer,
@@ -231,6 +233,8 @@ function WorkspaceActionControls({
   onCancelEnhance: () => void;
   onCopy: () => void;
   onExportMarkdown: () => void;
+  onExportHtml: () => void;
+  onPrintMeeting: () => void;
   onSyncNow: (targetId?: string) => Promise<void>;
   onOpenSyncSettings: () => void;
   onOpenDrawer: () => void;
@@ -296,18 +300,11 @@ function WorkspaceActionControls({
         {copied ? <Check className="w-4 h-4" /> : <Copy className="w-4 h-4" />}
       </button>
 
-      <button
-        type="button"
-        onClick={onExportMarkdown}
-        title="Export Markdown file"
-        className="p-1.5 rounded-lg border cursor-pointer shrink-0"
-        style={{
-          borderColor: "var(--border-hairline)",
-          color: "var(--ink-secondary)",
-        }}
-      >
-        <Download className="w-4 h-4" />
-      </button>
+      <ExportMenu
+        onExportMarkdown={onExportMarkdown}
+        onExportHtml={onExportHtml}
+        onPrintMeeting={onPrintMeeting}
+      />
 
       <SyncPopover
         meeting={meeting}
@@ -361,6 +358,8 @@ interface WorkspaceToolbarProps {
   onToggleLiveNotes: () => Promise<void>;
   onCopy: () => Promise<void>;
   onExportMarkdown: () => Promise<void>;
+  onExportHtml: () => Promise<void>;
+  onPrintMeeting: () => void;
   onSyncNow: (targetId?: string) => Promise<void>;
   onOpenSyncSettings: () => void;
 }
@@ -389,6 +388,8 @@ export const WorkspaceToolbar: React.FC<WorkspaceToolbarProps> = ({
   onToggleLiveNotes,
   onCopy,
   onExportMarkdown,
+  onExportHtml,
+  onPrintMeeting,
   onSyncNow,
   onOpenSyncSettings,
 }) => {
@@ -428,6 +429,8 @@ export const WorkspaceToolbar: React.FC<WorkspaceToolbarProps> = ({
         onCancelEnhance={onCancelEnhance}
         onCopy={() => void onCopy()}
         onExportMarkdown={() => void onExportMarkdown()}
+        onExportHtml={() => void onExportHtml()}
+        onPrintMeeting={onPrintMeeting}
         onSyncNow={onSyncNow}
         onOpenSyncSettings={onOpenSyncSettings}
         onOpenDrawer={onOpenDrawer}
