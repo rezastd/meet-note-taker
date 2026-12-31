@@ -129,10 +129,20 @@ jobs:
           - Do NOT edit any files, do NOT run builds/tests/installs. Read-only review.
           PROMPT
           sed -i "s|\$RUNNER_TEMP|$RUNNER_TEMP|g" sast-prompt.txt
+          # NEVER run codebuddy with the PR checkout as project root: it
+          # auto-loads <root>/.codebuddy/settings.json, whose hooks execute
+          # shell commands on this credential-holding runner (SAST self-review
+          # found this CRITICAL). Run from a runner-owned dir with isolated
+          # HOME; the checkout stays readable scan input only via --add-dir,
+          # and the permission allowlist lives in HOME, never in the PR tree.
+          mkdir -p "$RUNNER_TEMP/sast-home/.codebuddy"
+          cat > "$RUNNER_TEMP/sast-home/.codebuddy/settings.json" <<'JSON'
+          {"permissions":{"allow":["Read","Grep","Glob"],"deny":["Read(.env)","Read(.env.*)","Read(**/*.pem)","Read(**/*.key)","Edit(**)","Write(**)","Bash(*)"]}}
+          JSON
           ok=0
           for attempt in 1 2 3; do
             echo "--- codebuddy attempt $attempt/3 ---"
-            timeout 1200 codebuddy -p "$(cat sast-prompt.txt)" \
+            (cd "$RUNNER_TEMP/sast" && HOME="$RUNNER_TEMP/sast-home" timeout 1200 codebuddy -p "$(cat sast-prompt.txt)" \
               --output-format json \
               --json-schema '{"type":"object","properties":{"verdict":{"type":"string","enum":["PASS","FAIL"]},"summary":{"type":"string"},"findings":{"type":"array","items":{"type":"object","properties":{"severity":{"type":"string","enum":["CRITICAL","HIGH","MEDIUM","LOW"]},"file":{"type":"string"},"line":{"type":"integer"},"cwe":{"type":"string"},"title":{"type":"string"},"explanation":{"type":"string"},"fix":{"type":"string"}},"required":["severity","file","title","explanation","fix"]}}},"required":["verdict","summary","findings"]}' \
               -y \
@@ -140,9 +150,9 @@ jobs:
               --disallowedTools "Edit,Write,Bash" \
               --permission-mode plan \
               --model deepseek-v4.1-flash \
-              --add-dir "$RUNNER_TEMP/sast" \
+              --add-dir "$RUNNER_TEMP/sast" --add-dir "$GITHUB_WORKSPACE" \
               --max-turns 60 \
-              > "$RUNNER_TEMP/sast/codebuddy-raw.json" 2> "$RUNNER_TEMP/sast/codebuddy-stderr.log" || true
+              > "$RUNNER_TEMP/sast/codebuddy-raw.json" 2> "$RUNNER_TEMP/sast/codebuddy-stderr.log") || true
             if python3 -c "import json,sys; d=json.load(open(sys.argv[1])); items=d if isinstance(d,list) else [d]; sys.exit(0 if any(isinstance(i,dict) and ('structured_output' in i or 'result' in i) for i in items) else 1)" "$RUNNER_TEMP/sast/codebuddy-raw.json" 2>/dev/null; then ok=1; break; fi
             echo "attempt $attempt failed/invalid:"; tail -3 "$RUNNER_TEMP/sast/codebuddy-stderr.log"; sleep $((attempt * 15))
           done
