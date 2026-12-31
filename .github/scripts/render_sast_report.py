@@ -16,6 +16,7 @@ Degraded scans (unparseable / no structured verdict) fail CLOSED: both
 verdicts FAIL. A crashed scan must never read as a clean PASS.
 """
 import json
+import re
 import sys
 from pathlib import Path
 
@@ -92,12 +93,23 @@ def main() -> int:
     # up rather than lingering forever behind a green check.
     verdict = "FAIL" if critical else "PASS"
     model_verdict = (data.get("verdict") or "").upper()
-    if model_verdict not in ("PASS", "FAIL") or (model_verdict == "FAIL" and not findings):
-        # Missing/garbage model verdict, or FAIL with nothing to fix:
-        # derive it — findings present = FAIL. An empty-findings FAIL must
-        # never reach the auto-fix job (the fixer + build gate would run
-        # PR-controlled code with no in-scope findings to justify it).
-        model_verdict = "FAIL" if findings else "PASS"
+    # A summary admitting the diff was never inspected (tools denied /
+    # diff inaccessible) is a degraded scan, not a clean review: force
+    # BOTH verdicts FAIL so it cannot read as a silent pass, and skip the
+    # derivation below (which would re-PASS an empty-findings FAIL).
+    summary_text = (data.get("summary") or "")
+    degraded = bool(re.search(
+        r"could not be performed|were all denied|inaccessible|no assessment was possible|unable to (review|read|inspect|access)|permission policy|tools? (were|was) denied|diff (was )?(not|never) (read|inspected|reviewed|accessed)",
+        summary_text, re.I))
+    if not degraded:
+        if model_verdict not in ("PASS", "FAIL") or (model_verdict == "FAIL" and not findings):
+            # Missing/garbage model verdict, or FAIL with nothing to fix:
+            # derive it — findings present = FAIL. An empty-findings FAIL must
+            # never reach an auto-fix path (none here: scanner-only workflow).
+            model_verdict = "FAIL" if findings else "PASS"
+    else:
+        verdict = "FAIL"
+        model_verdict = "FAIL"
 
     icon = "❌" if verdict == "FAIL" else "✅"
     counts = {s: sum(1 for f in findings if f.get("severity") == s) for s in SEV_ORDER}
