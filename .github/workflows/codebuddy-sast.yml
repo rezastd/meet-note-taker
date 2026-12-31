@@ -176,12 +176,13 @@ jobs:
           for attempt in 1 2 3; do
             echo "--- codebuddy attempt $attempt/3 ---"
             printf '%s' "$CODEBUDDY_AUTH_TOKEN$CODEBUDDY_API_KEY" | sudo -n -u nobody env -i HOME="$SCAN_DIR/home" PATH="$CB_VENDOR/bin:/usr/local/bin:/usr/bin:/bin" PYTHONSAFEPATH=1 bash -c 'IFS= read -r _cbcred; export CODEBUDDY_AUTH_TOKEN="$_cbcred"; cd "$1" && timeout 1200 codebuddy -p "$(cat "$1/sast-prompt.txt")" --output-format json --json-schema "$2" -y --allowedTools "Read,Grep,Glob" --disallowedTools "Edit,Write,Bash" --permission-mode plan --model deepseek-v4.1-flash --add-dir "$1" --add-dir "$1/tree" --max-turns 60 > "$1/codebuddy-raw.json" 2> "$1/codebuddy-stderr.log"' _ "$SCAN_DIR" "$CB_SCHEMA" || true
-            cp "$SCAN_DIR/codebuddy-raw.json" "$RUNNER_TEMP/sast/codebuddy-raw.json" 2>/dev/null || true
-            cp "$SCAN_DIR/codebuddy-stderr.log" "$RUNNER_TEMP/sast/codebuddy-stderr.log" 2>/dev/null || true
+            sudo -n cp "$SCAN_DIR/codebuddy-raw.json" "$RUNNER_TEMP/sast/codebuddy-raw.json" 2>/dev/null || true
+            sudo -n cp "$SCAN_DIR/codebuddy-stderr.log" "$RUNNER_TEMP/sast/codebuddy-stderr.log" 2>/dev/null || true
+            sudo -n chmod 644 "$RUNNER_TEMP/sast/codebuddy-raw.json" "$RUNNER_TEMP/sast/codebuddy-stderr.log" 2>/dev/null || true
             if python3 -c "import json,sys; d=json.load(open(sys.argv[1])); items=d if isinstance(d,list) else [d]; sys.exit(0 if any(isinstance(i,dict) and ('structured_output' in i or 'result' in i) for i in items) else 1)" "$RUNNER_TEMP/sast/codebuddy-raw.json" 2>/dev/null; then ok=1; break; fi
-            echo "attempt $attempt failed/invalid:"; tail -3 "$RUNNER_TEMP/sast/codebuddy-stderr.log"; sleep $((attempt * 15))
+            echo "attempt $attempt failed/invalid:"; tail -5 "$RUNNER_TEMP/sast/codebuddy-stderr.log" 2>/dev/null || true; head -c 400 "$RUNNER_TEMP/sast/codebuddy-raw.json" 2>/dev/null || echo "(no raw output copied back)"; echo; sleep $((attempt * 15))
           done
-          if [ "$ok" != 1 ]; then echo "::warning::CodeBuddy failed after 3 attempts (network/timeout?) — see artifact stderr"; tail -5 "$RUNNER_TEMP/sast/codebuddy-stderr.log"; fi
+          if [ "$ok" != 1 ]; then echo "::warning::CodeBuddy failed after 3 attempts (network/timeout?) — see artifact stderr"; tail -5 "$RUNNER_TEMP/sast/codebuddy-stderr.log" 2>/dev/null || true; fi
           # All SAST IO lives in $RUNNER_TEMP/sast (runner-owned, outside the
           # PR checkout): cwd drift inside CodeBuddy cannot break paths, and
           # no PR-controlled file is ever copied or executed here. Renderer
