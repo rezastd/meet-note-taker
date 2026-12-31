@@ -36,7 +36,10 @@ interface MeetingWorkspaceProps {
   onToggleLiveNotes: () => Promise<void>;
   onCopyMarkdown: () => Promise<void>;
   onExportMarkdown: () => Promise<void>;
+  onExportHtml: () => Promise<void>;
+  onPrintMeeting: () => void;
   onExportAudio: () => Promise<void>;
+  currentTimestampSecs?: number | null;
   syncTargets: SyncTarget[];
   syncStates: MeetingSyncState[];
   isSyncing: boolean;
@@ -68,7 +71,10 @@ export const MeetingWorkspace: React.FC<MeetingWorkspaceProps> = ({
   onToggleLiveNotes,
   onCopyMarkdown,
   onExportMarkdown,
+  onExportHtml,
+  onPrintMeeting,
   onExportAudio,
+  currentTimestampSecs = null,
   syncTargets,
   syncStates,
   isSyncing,
@@ -138,6 +144,8 @@ export const MeetingWorkspace: React.FC<MeetingWorkspaceProps> = ({
         onToggleLiveNotes={onToggleLiveNotes}
         onCopy={handleCopy}
         onExportMarkdown={onExportMarkdown}
+        onExportHtml={onExportHtml}
+        onPrintMeeting={onPrintMeeting}
         onSyncNow={onSyncNow}
         onOpenSyncSettings={onOpenSyncSettings}
       />
@@ -179,6 +187,7 @@ export const MeetingWorkspace: React.FC<MeetingWorkspaceProps> = ({
             renderedEnhanced={renderedEnhanced}
             isEnhancing={isEnhancing}
             editingEnhanced={drafts.editingEnhanced}
+            currentTimestampSecs={currentTimestampSecs}
             onChangeManual={drafts.handleManualNotesChange}
             onChangeEnhanced={drafts.handleEnhancedNotesChange}
             onToggleEditingEnhanced={drafts.toggleEnhancedEditing}

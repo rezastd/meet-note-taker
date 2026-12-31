@@ -6,7 +6,7 @@
 ---
 
 ## 2. Core Architecture & Tech Stack
-- **Desktop Shell:** Tauri v2 (`src-tauri/src/lib.rs`), system tray (`main-tray` with show, toggle-recording, and quit actions), native asset protocol, and an embedded loopback-only HTTP/1.1 Range server (`audio/server.rs`) for reliable `<audio>` playback and seeking in WKWebView and WebView2.
+- **Desktop Shell:** Tauri v2 (`src-tauri/src/lib.rs`), system tray (`main-tray` with show, toggle-recording, and quit actions), an always-on-top frameless transparent secondary Mini Call Pill window (`label: "call-pill"`, `src-tauri/src/call_pill.rs`, `src-tauri/capabilities/call-pill.json`), native asset protocol, and an embedded loopback-only HTTP/1.1 Range server (`audio/server.rs`) for reliable `<audio>` playback and seeking in WKWebView and WebView2.
 - **Frontend:** React 19 + TypeScript + Vite + Tailwind CSS v4 + Lucide icons (`lucide-react`) + `react-markdown` + `remark-gfm`.
 - **Database:** SQLite (`rusqlite` bundled, WAL mode with bounded read-only connection pool `MAX_READERS = 4`, foreign keys enabled) modularized in `src-tauri/src/db/` (schema v6) with tables `meetings`, `speakers`, `transcript_segments`, `templates`, `qa_messages`, `action_items`, `calendar_events`, `chunks` (+ `chunks_fts`), `sync_targets`, `meeting_sync_states`, `meeting_bookmarks`, `settings`, and **FTS5** full-text search (`meetings_fts`) indexing meeting titles, rough notes, enhanced notes, tags, and transcript text.
 - **Audio Capture:**
@@ -66,7 +66,7 @@
 ---
 
 ## 5. Hybrid Note-Taking, Live Notes, Templates, Search & Ask AI
-- **Granola-Style Hybrid Notes:** Write rough bullet notes during a meeting; post-meeting **Enhance notes** merges rough notes + diarized transcript using a selected Markdown template while keeping original rough notes and enhanced notes independently accessible (`Enhanced`, `My notes`, `Split`).
+- **Granola-Style Hybrid Notes:** Write rough bullet notes during a meeting inside the lightweight `EditorialMarkdownEditor` (auto-growing textarea, inline formatting toolbar, `Cmd/Ctrl+B`/`I`/`Shift+K`/`Shift+L`, smart list continuation, `Tab`/`Shift+Tab` indent/outdent, IME composition safety, and `Edit`/`Preview` toggle with clickable `[MM:SS]` chips); post-meeting **Enhance notes** merges rough notes + diarized transcript using a selected Markdown template while keeping original rough notes and enhanced notes independently accessible (`Enhanced`, `My notes`, `Split`).
 - **Rolling Live Notes (`llm/live_notes.rs`, `llm/prompts.rs`):** While a meeting is actively recording and `live_notes_enabled` is true, a background worker periodically synthesizes new live transcript segments, rough notes, and the prior live summary snapshot into `enhanced_notes` (default interval `60` seconds; configurable in UI for `30`, `60`, `120`, or `180` seconds, clamped backend-side to `15..=600` s). Skips unchanged `(segment_count, manual_notes_len)` fingerprints and emits `live-notes-status`, `live-notes-updated`, and `llm-stream-chunk`.
 - **Unified OpenAI-Compatible LLM Client (`llm/client.rs`):**
   - Supports local servers (**Ollama**, **LM Studio**, **`llama-server`**) and cloud endpoints (**OpenAI**, **Google Gemini** via `/v1beta/openai`, **OpenRouter**, **Groq**, **DeepSeek**, custom proxies) with live model discovery (`/models`) and SSE streaming (`llm-stream-chunk`).
@@ -83,7 +83,7 @@
   - **macOS:** `~/Library/Application Support/com.folio.meetnotetaker/`
   - Stores `folio.db` (SQLite), `recordings/` (`<meeting_id>.wav`), `models/` (`whisper/`, `diarization/`, `bin/whisper/`, `bin/sherpa/`), and `bin/folio-sck-audio` (macOS helper fallback extraction path).
 - **Audio Retention:** Configurable policy applied on startup and/or after transcription (`keep_forever`, `30_days`, `7_days`, `after_transcription`).
-- **Export & Obsidian Sync (`src-tauri/src/export.rs`):** Clean Markdown export with YAML frontmatter (`title`, `date`, `duration`, `local_only`, `speakers`, `tags`), Enhanced Notes, Rough Notes (`## My Rough Notes`), and Timestamped Transcript (`## Transcript`). Optional automatic sync on note updates/enhancements to a configured local Obsidian vault folder (`YYYY-MM-DD <sanitized-title>.md`).
+- **Export & Obsidian Sync (`src-tauri/src/export.rs`):** Clean Markdown export with YAML frontmatter (`title`, `date`, `duration`, `local_only`, `speakers`, `tags`), Enhanced Notes, Rough Notes (`## My Rough Notes`), and Timestamped Transcript (`## Transcript`), plus self-contained offline Editorial HTML export (`render_meeting_html`, strict HTML escaping and safe `http`/`https` link validation, embedded Calm Editorial light paper & `@media print` CSS, zero external CDN requests) and a native **Print / Save as PDF…** portal sheet (`MeetingPrintSheet.tsx` via `window.print()`). Exposed from `ExportMenu.tsx` and the Command Palette. Optional automatic sync on note updates/enhancements to a configured local Obsidian vault folder (`YYYY-MM-DD <sanitized-title>.md`).
 
 ---
 
@@ -97,11 +97,12 @@ Configured in `src/styles/tokens.css` with `system`, `light`, and `dark` theme m
 
 ## 8. Codebase Architecture Overview
 - **`src-tauri/src/`:**
-  - `lib.rs`: Tauri app setup, system tray, `AppState`, reminder/shortcut initialization, and IPC registration.
+  - `lib.rs`: Tauri app setup, system tray, `AppState`, reminder/shortcut/call-pill initialization, and IPC registration.
+  - `call_pill.rs`: Secondary always-on-top Mini Call Pill window lifecycle, positioning, visibility policy, and quick-jot resizing (paired with `src-tauri/capabilities/call-pill.json`).
   - `commands/`: modular IPC handlers (`mod.rs`, `meetings.rs`, `recording.rs`, `llm.rs`, `actions_calendar.rs`, `system.rs`).
   - `db/`: SQLite schema v6, WAL read-pool (`mod.rs`), `migrations.rs`, `settings.rs`, `meetings.rs`, `action_items.rs`, `calendar.rs`, `chunks.rs`, `sync.rs`, `bookmarks.rs`, and `tests.rs`.
   - `security.rs`: Keychain credential access (`keyring`) and `enforce_network_policy` guard.
-  - `export.rs`: Markdown + YAML frontmatter renderer (excluding `dropped` action items) and Obsidian vault sync.
+  - `export.rs`: Markdown + YAML frontmatter renderer (excluding `dropped` action items), self-contained Editorial HTML renderer (`render_meeting_html`), and Obsidian vault sync.
   - `reminders.rs`: Consolidated daily local OS due-date reminder evaluator and background worker.
   - `shortcuts.rs`: Cross-platform global OS hotkey registration and handler (`tauri-plugin-global-shortcut` v2).
   - `error.rs`: Unified `AppError` / `AppResult` types.
@@ -111,7 +112,7 @@ Configured in `src/styles/tokens.css` with `system`, `light`, and `dark` theme m
   - `sync/`: `mod.rs`, `notion.rs`, `notion_blocks.rs` (native `to_do` blocks + section deduplication), and `webhook.rs`.
   - `models/`: `catalog.rs` and `manager.rs`.
 - **`src-tauri/macos/sck_audio.m`:** Standalone Objective-C ScreenCaptureKit audio capture helper compiled via `clang` by `src-tauri/build.rs` on macOS.
-- **`src/`:** `App.tsx`, `types/index.ts`, `lib/tauri.ts`, `lib/languages.ts`, `useAudioImportQueue.ts`, `useTauriEvents.ts`, `styles/tokens.css`, `styles/app.css`, and `components/` (`Sidebar.tsx`, `MeetingWorkspace.tsx`, `ActionItemsWorkspace.tsx`, `CommandPalette.tsx`, `RightDrawer.tsx`, `RecordingBar.tsx`, `AudioPlayerBar.tsx`, `SettingsModal.tsx`, `ModelManagerModal.tsx`, `OnboardingWizard.tsx`, `MeetingDetectedBanner.tsx`).
+- **`src/`:** `App.tsx`, `types/index.ts`, `lib/tauri.ts`, `lib/languages.ts`, `lib/markdownEditor.ts`, `useAudioImportQueue.ts`, `useMeetingExports.ts`, `useTauriEvents.ts`, `styles/tokens.css`, `styles/app.css`, and `components/` (`Sidebar.tsx`, `MeetingWorkspace.tsx`, `ActionItemsWorkspace.tsx`, `CallPillApp.tsx`, `CommandPalette.tsx`, `RightDrawer.tsx`, `RecordingBar.tsx`, `AudioPlayerBar.tsx`, `SettingsModal.tsx`, `ModelManagerModal.tsx`, `OnboardingWizard.tsx`, `MeetingDetectedBanner.tsx`, and `workspace/` including `EditorialMarkdownEditor.tsx`, `ExportMenu.tsx`, `MeetingPrintSheet.tsx`).
 
 ---
 

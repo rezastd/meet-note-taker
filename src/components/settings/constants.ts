@@ -101,6 +101,9 @@ export function buildSettingsPatch(
     global_shortcut_record: form.globalShortcutRecord,
     global_shortcut_bookmark: form.globalShortcutBookmark,
     global_shortcut_pause: form.globalShortcutPause,
+    mini_pill_mode: form.miniPillMode,
+    mini_pill_x: form.miniPillX,
+    mini_pill_y: form.miniPillY,
   };
   if (sttApiKey.trim()) patch.stt_api_key = sttApiKey.trim();
   if (llmApiKey.trim()) patch.llm_api_key = llmApiKey.trim();

@@ -95,6 +95,9 @@ const mockSettings: AppSettings = {
   globalShortcutRecord: "CommandOrControl+Shift+R",
   globalShortcutBookmark: "CommandOrControl+Shift+B",
   globalShortcutPause: "",
+  miniPillMode: "auto_unfocused",
+  miniPillX: "",
+  miniPillY: "",
 };
 
 const mockMeeting: MeetingDetail = {
@@ -483,8 +486,39 @@ export const api = {
       targetPath: targetPath ?? null,
     }),
 
+  exportMeetingHtml: (
+    meetingId: string,
+    targetPath?: string,
+    includeTranscript = true
+  ): Promise<string> =>
+    isTauriEnv()
+      ? invoke("export_meeting_html", {
+          meetingId,
+          targetPath: targetPath ?? null,
+          includeTranscript,
+        })
+      : Promise.resolve(
+          `<!doctype html><html><head><meta charset="utf-8"><title>${mockMeeting.title}</title></head><body><h1>${mockMeeting.title}</h1></body></html>`
+        ),
+
   exportMeetingAudio: (meetingId: string, targetPath: string): Promise<void> =>
     invoke("export_meeting_audio", { meetingId, targetPath }),
+
+  showMainWindow: (): Promise<void> =>
+    isTauriEnv() ? invoke("show_main_window") : Promise.resolve(),
+
+  toggleCallPill: (visible?: boolean): Promise<boolean> =>
+    isTauriEnv()
+      ? invoke("toggle_call_pill", { visible: visible ?? null })
+      : Promise.resolve(Boolean(visible)),
+
+  setCallPillExpanded: (expanded: boolean): Promise<void> =>
+    isTauriEnv() ? invoke("set_call_pill_expanded", { expanded }) : Promise.resolve(),
+
+  appendRecordingQuickNote: (note: string): Promise<string> =>
+    isTauriEnv()
+      ? invoke("append_recording_quick_note", { note })
+      : Promise.resolve(note.startsWith("- ") ? note : `- ${note}`),
 
   createBackup: (params: {
     destPath: string;

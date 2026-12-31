@@ -1,26 +1,33 @@
 import React from "react";
 import { Edit3 } from "lucide-react";
 import { MarkdownWithTimestamps } from "../MarkdownWithTimestamps";
+import { EditorialMarkdownEditor } from "./EditorialMarkdownEditor";
 import type { WorkspaceViewMode } from "./useWorkspaceDrafts";
 
 function ManualNotesView({
   manualNotes,
+  currentTimestampSecs,
   onChange,
+  onJumpToTimestamp,
 }: {
   manualNotes: string;
+  currentTimestampSecs: number | null;
   onChange: (val: string) => void;
+  onJumpToTimestamp: (seconds: number) => void;
 }) {
   return (
-    <div>
-      <textarea
-        value={manualNotes}
-        onChange={(e) => onChange(e.target.value)}
-        placeholder="Jot down rough thoughts, names, or key bullets during the meeting...&#10;&#10;When the call wraps up, click Enhance notes to weave your notes together with the diarized transcript."
-        rows={18}
-        className="w-full bg-transparent border-none outline-none resize-none text-[15.5px] leading-[1.75]"
-        style={{ color: "var(--ink-primary)" }}
-      />
-    </div>
+    <EditorialMarkdownEditor
+      value={manualNotes}
+      onChange={onChange}
+      ariaLabel="My rough notes"
+      placeholder={
+        "Jot down rough thoughts, names, or key bullets during the meeting...\n\nWhen the call wraps up, click Enhance notes to weave your notes together with the diarized transcript."
+      }
+      minRows={16}
+      currentTimestampSecs={currentTimestampSecs}
+      allowPreviewToggle={true}
+      onJumpToTimestamp={onJumpToTimestamp}
+    />
   );
 }
 
@@ -77,6 +84,7 @@ function EnhancedNotesView({
   enhancedNotes,
   isEnhancing,
   editingEnhanced,
+  currentTimestampSecs,
   onToggleEditing,
   onChangeEnhanced,
   onSwitchToManual,
@@ -87,6 +95,7 @@ function EnhancedNotesView({
   enhancedNotes: string;
   isEnhancing: boolean;
   editingEnhanced: boolean;
+  currentTimestampSecs: number | null;
   onToggleEditing: () => void;
   onChangeEnhanced: (val: string) => void;
   onSwitchToManual: () => void;
@@ -120,15 +129,16 @@ function EnhancedNotesView({
         </div>
       )}
       {showEditor ? (
-        <textarea
+        <EditorialMarkdownEditor
           value={enhancedNotes}
-          onChange={(e) => onChangeEnhanced(e.target.value)}
-          rows={20}
-          className="w-full p-4 rounded-xl border outline-none text-[14.5px] leading-relaxed font-mono-time"
-          style={{
-            backgroundColor: "var(--bg-surface)",
-            borderColor: "var(--border-hairline)",
-          }}
+          onChange={onChangeEnhanced}
+          ariaLabel="Enhanced notes Markdown"
+          minRows={18}
+          monospace={true}
+          bordered={true}
+          textClassName="text-[14.5px] leading-relaxed"
+          currentTimestampSecs={currentTimestampSecs}
+          onJumpToTimestamp={onJumpToTimestamp}
         />
       ) : (
         <MarkdownWithTimestamps
@@ -144,11 +154,13 @@ function EnhancedNotesView({
 function SplitNotesView({
   manualNotes,
   renderedEnhanced,
+  currentTimestampSecs,
   onChangeManual,
   onJumpToTimestamp,
 }: {
   manualNotes: string;
   renderedEnhanced: string;
+  currentTimestampSecs: number | null;
   onChangeManual: (val: string) => void;
   onJumpToTimestamp: (seconds: number) => void;
 }) {
@@ -164,12 +176,15 @@ function SplitNotesView({
         >
           My rough notes
         </div>
-        <textarea
+        <EditorialMarkdownEditor
           value={manualNotes}
-          onChange={(e) => onChangeManual(e.target.value)}
+          onChange={onChangeManual}
+          ariaLabel="My rough notes"
           placeholder="Jot down rough thoughts..."
-          rows={20}
-          className="w-full bg-transparent border-none outline-none resize-none text-[14.5px] leading-relaxed"
+          minRows={18}
+          textClassName="text-[14.5px] leading-relaxed"
+          currentTimestampSecs={currentTimestampSecs}
+          onJumpToTimestamp={onJumpToTimestamp}
         />
       </div>
       <div className="min-w-0">
@@ -205,6 +220,7 @@ export const WorkspaceNoteViews: React.FC<{
   renderedEnhanced: string;
   isEnhancing: boolean;
   editingEnhanced: boolean;
+  currentTimestampSecs?: number | null;
   onChangeManual: (val: string) => void;
   onChangeEnhanced: (val: string) => void;
   onToggleEditingEnhanced: () => void;
@@ -218,6 +234,7 @@ export const WorkspaceNoteViews: React.FC<{
   renderedEnhanced,
   isEnhancing,
   editingEnhanced,
+  currentTimestampSecs = null,
   onChangeManual,
   onChangeEnhanced,
   onToggleEditingEnhanced,
@@ -226,7 +243,14 @@ export const WorkspaceNoteViews: React.FC<{
   onJumpToTimestamp,
 }) => {
   if (viewMode === "manual") {
-    return <ManualNotesView manualNotes={manualNotes} onChange={onChangeManual} />;
+    return (
+      <ManualNotesView
+        manualNotes={manualNotes}
+        currentTimestampSecs={currentTimestampSecs}
+        onChange={onChangeManual}
+        onJumpToTimestamp={onJumpToTimestamp}
+      />
+    );
   }
 
   if (viewMode === "enhanced") {
@@ -236,6 +260,7 @@ export const WorkspaceNoteViews: React.FC<{
         enhancedNotes={enhancedNotes}
         isEnhancing={isEnhancing}
         editingEnhanced={editingEnhanced}
+        currentTimestampSecs={currentTimestampSecs}
         onToggleEditing={onToggleEditingEnhanced}
         onChangeEnhanced={onChangeEnhanced}
         onSwitchToManual={onSwitchToManual}
@@ -249,6 +274,7 @@ export const WorkspaceNoteViews: React.FC<{
     <SplitNotesView
       manualNotes={manualNotes}
       renderedEnhanced={renderedEnhanced}
+      currentTimestampSecs={currentTimestampSecs}
       onChangeManual={onChangeManual}
       onJumpToTimestamp={onJumpToTimestamp}
     />

@@ -5,12 +5,15 @@ import {
   Cpu,
   Download,
   FileAudio,
+  FileCode,
   ListChecks,
   Lock,
   Mic,
   Pause,
+  PictureInPicture2,
   Play,
   Plus,
+  Printer,
   Search,
   Settings,
   Sparkles,
@@ -45,11 +48,14 @@ interface CommandPaletteProps {
   onStopRecording: () => void;
   onTogglePause: () => void;
   onBookmarkMoment: () => void;
+  onToggleCallPill?: () => void;
   onToggleSemanticSearch: () => void;
   onToggleDrawer: () => void;
   onEnhanceNotes: () => void;
   onCopyMarkdown: () => void;
   onExportMarkdown: () => void;
+  onExportHtml?: () => void;
+  onPrintMeeting?: () => void;
   onToggleLocalOnly: () => void;
   onOpenSettings: () => void;
   onOpenModels: () => void;
@@ -72,11 +78,14 @@ export const CommandPalette: React.FC<CommandPaletteProps> = ({
   onStopRecording,
   onTogglePause,
   onBookmarkMoment,
+  onToggleCallPill,
   onToggleSemanticSearch,
   onToggleDrawer,
   onEnhanceNotes,
   onCopyMarkdown,
   onExportMarkdown,
+  onExportHtml,
+  onPrintMeeting,
   onToggleLocalOnly,
   onOpenSettings,
   onOpenModels,
@@ -120,6 +129,16 @@ export const CommandPalette: React.FC<CommandPaletteProps> = ({
         icon: <Bookmark className="w-4 h-4" style={{ color: "var(--accent)" }} />,
         run: onBookmarkMoment,
       });
+      if (onToggleCallPill) {
+        list.push({
+          id: "rec-pill",
+          group: "Recording",
+          label: "Toggle Mini Call Pill",
+          hint: "Floating call controls",
+          icon: <PictureInPicture2 className="w-4 h-4" />,
+          run: onToggleCallPill,
+        });
+      }
     } else {
       list.push({
         id: "rec-start",
@@ -195,17 +214,37 @@ export const CommandPalette: React.FC<CommandPaletteProps> = ({
           label: "Export Markdown...",
           icon: <Download className="w-4 h-4" />,
           run: onExportMarkdown,
-        },
-        {
-          id: "mtg-local",
-          group: "Current Meeting",
-          label: activeMeetingLocalOnly
-            ? "Unlock meeting Local-only mode"
-            : "Lock meeting to Local-only",
-          icon: <Lock className="w-4 h-4" />,
-          run: onToggleLocalOnly,
         }
       );
+      if (onExportHtml) {
+        list.push({
+          id: "mtg-export-html",
+          group: "Current Meeting",
+          label: "Export Editorial HTML...",
+          keywords: "webpage share document offline",
+          icon: <FileCode className="w-4 h-4" />,
+          run: onExportHtml,
+        });
+      }
+      if (onPrintMeeting) {
+        list.push({
+          id: "mtg-print",
+          group: "Current Meeting",
+          label: "Print / Save as PDF...",
+          keywords: "pdf print sheet",
+          icon: <Printer className="w-4 h-4" />,
+          run: onPrintMeeting,
+        });
+      }
+      list.push({
+        id: "mtg-local",
+        group: "Current Meeting",
+        label: activeMeetingLocalOnly
+          ? "Unlock meeting Local-only mode"
+          : "Lock meeting to Local-only",
+        icon: <Lock className="w-4 h-4" />,
+        run: onToggleLocalOnly,
+      });
     }
 
     list.push(
@@ -263,6 +302,7 @@ export const CommandPalette: React.FC<CommandPaletteProps> = ({
     onStopRecording,
     onTogglePause,
     onBookmarkMoment,
+    onToggleCallPill,
     onStartRecording,
     onOpenActionItems,
     onNewMeeting,
@@ -272,6 +312,8 @@ export const CommandPalette: React.FC<CommandPaletteProps> = ({
     onEnhanceNotes,
     onCopyMarkdown,
     onExportMarkdown,
+    onExportHtml,
+    onPrintMeeting,
     onToggleLocalOnly,
     onOpenSettings,
     onOpenModels,

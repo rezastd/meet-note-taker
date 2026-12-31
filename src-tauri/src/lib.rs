@@ -1,6 +1,7 @@
 pub mod audio;
 pub mod backup;
 pub mod calendar;
+pub mod call_pill;
 pub mod commands;
 pub mod db;
 pub mod error;
@@ -44,6 +45,8 @@ pub struct AppState {
     pub app_data_dir: PathBuf,
     pub recording: Mutex<Option<RecordingHandle>>,
     pub is_recording: Arc<AtomicBool>,
+    pub main_window_focused: AtomicBool,
+    pub pill_manual_open: AtomicBool,
     pub audio_server: AudioServerInfo,
     pub active_streams: StreamRegistry,
     pub recovered_meetings: Mutex<Vec<String>>,
@@ -92,6 +95,7 @@ fn setup_tray(app: &AppHandle) -> tauri::Result<()> {
                 let _ = app.emit("tray-toggle-recording", Uuid::new_v4().to_string());
             }
             "quit" => {
+                call_pill::hide_call_pill(app);
                 let state = app.state::<AppState>();
                 let maybe_handle = state.recording.lock().unwrap().take();
                 if let Some(handle) = maybe_handle {
@@ -235,6 +239,8 @@ pub fn run() {
                 app_data_dir,
                 recording: Mutex::new(None),
                 is_recording,
+                main_window_focused: AtomicBool::new(true),
+                pill_manual_open: AtomicBool::new(false),
                 audio_server,
                 active_streams: Arc::new(Mutex::new(HashMap::new())),
                 recovered_meetings: Mutex::new(recovered_meetings),
@@ -248,14 +254,25 @@ pub fn run() {
             Ok(())
         })
         .on_window_event(|window, event| {
-            if let tauri::WindowEvent::CloseRequested { api, .. } = event {
-                if window.label() == "main" {
+            if window.label() != "main" {
+                return;
+            }
+            match event {
+                tauri::WindowEvent::Focused(focused) => {
+                    let state = window.state::<AppState>();
+                    state.main_window_focused.store(*focused, Ordering::SeqCst);
+                    call_pill::sync_call_pill_visibility(window.app_handle());
+                }
+                tauri::WindowEvent::CloseRequested { api, .. } => {
                     let state = window.state::<AppState>();
                     if state.is_recording.load(Ordering::SeqCst) {
                         api.prevent_close();
+                        state.main_window_focused.store(false, Ordering::SeqCst);
                         let _ = window.hide();
+                        call_pill::sync_call_pill_visibility(window.app_handle());
                     }
                 }
+                _ => {}
             }
         })
         .invoke_handler(tauri::generate_handler![
@@ -286,6 +303,10 @@ pub fn run() {
             commands::recording::add_meeting_bookmark,
             commands::recording::delete_meeting_bookmark,
             commands::recording::get_audio_url,
+            commands::recording::show_main_window,
+            commands::recording::toggle_call_pill,
+            commands::recording::set_call_pill_expanded,
+            commands::recording::append_recording_quick_note,
             commands::llm::discover_llm_models,
             commands::llm::enhance_meeting_notes,
             commands::llm::ask_meeting_ai,
@@ -309,6 +330,7 @@ pub fn run() {
             commands::actions_calendar::get_meeting_brief,
             commands::system::take_recovered_meetings,
             commands::system::export_meeting_markdown,
+            commands::system::export_meeting_html,
             commands::system::export_meeting_audio,
             commands::system::create_backup,
             commands::system::inspect_backup,

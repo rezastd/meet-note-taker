@@ -41,6 +41,9 @@ function makeForm(overrides: Partial<AppSettings> = {}): AppSettings {
     globalShortcutRecord: "CommandOrControl+Shift+R",
     globalShortcutBookmark: "CommandOrControl+Shift+B",
     globalShortcutPause: "",
+    miniPillMode: "auto_unfocused",
+    miniPillX: "",
+    miniPillY: "",
     ...overrides,
   };
 }

@@ -1,7 +1,7 @@
 use crate::backup;
 use crate::db::{MeetingSyncState, SyncTarget, SyncTargetInput};
 use crate::error::{AppError, AppResult};
-use crate::export::render_meeting_markdown;
+use crate::export::{render_meeting_html, render_meeting_markdown};
 use crate::models::catalog::{detect_hardware, HardwareInfo, ModelStatus};
 use crate::models::manager::{delete_artifact, download_artifact, list_model_statuses};
 use crate::sync::{
@@ -31,6 +31,21 @@ pub fn export_meeting_markdown(
         std::fs::write(&path, &md)?;
     }
     Ok(md)
+}
+
+#[tauri::command]
+pub fn export_meeting_html(
+    state: State<'_, AppState>,
+    meeting_id: String,
+    target_path: Option<String>,
+    include_transcript: Option<bool>,
+) -> AppResult<String> {
+    let meeting = state.db.get_meeting(&meeting_id)?;
+    let html = render_meeting_html(&meeting, include_transcript.unwrap_or(true));
+    if let Some(path) = target_path {
+        std::fs::write(&path, &html)?;
+    }
+    Ok(html)
 }
 
 #[tauri::command]

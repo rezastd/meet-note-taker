@@ -234,6 +234,48 @@ export const AudioTab: React.FC<AudioTabProps> = ({
           })}
         </div>
       </div>
+
+      <div
+        className="space-y-3 p-3.5 rounded-xl border"
+        style={{
+          backgroundColor: "var(--bg-surface)",
+          borderColor: "var(--border-hairline)",
+        }}
+      >
+        <div>
+          <div className="text-[14px] font-medium">Floating Mini Call Pill</div>
+          <p className="text-[12.5px] m-0 mt-0.5" style={{ color: "var(--ink-secondary)" }}>
+            Always-on-top compact bar for Pause, Bookmark, Quick Jot, and Stop while you are
+            in Zoom, Teams, or Google Meet.
+          </p>
+        </div>
+
+        <div className="flex flex-wrap items-center gap-2">
+          <select
+            value={form.miniPillMode}
+            onChange={(e) => onChangeForm((f) => ({ ...f, miniPillMode: e.target.value }))}
+            aria-label="Mini call pill behavior"
+            className="flex-1 min-w-[200px] px-3 py-2 rounded-lg border outline-none text-[13px]"
+            style={INPUT_STYLE}
+          >
+            <option value="auto_unfocused">Show automatically when Folio loses focus</option>
+            <option value="always_recording">Always show while recording</option>
+            <option value="manual">Manual only (open from recording bar or ⌘K)</option>
+          </select>
+          <button
+            type="button"
+            onClick={() => onChangeForm((f) => ({ ...f, miniPillX: "", miniPillY: "" }))}
+            className="px-3 py-2 rounded-lg border text-[12.5px] cursor-pointer shrink-0"
+            style={{
+              backgroundColor: "var(--bg-canvas)",
+              borderColor: "var(--border-hairline)",
+              color: "var(--ink-secondary)",
+            }}
+          >
+            Reset position
+          </button>
+        </div>
+      </div>
     </section>
   );
 };

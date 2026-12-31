@@ -1,5 +1,5 @@
 import React from "react";
-import { Bookmark, Mic, Moon, Pause, Play, Plus, Square, Volume2 } from "lucide-react";
+import { Bookmark, Mic, Moon, Pause, PictureInPicture2, Play, Plus, Square, Volume2 } from "lucide-react";
 
 interface RecordingBarProps {
   isRecording: boolean;
@@ -17,6 +17,7 @@ interface RecordingBarProps {
   onPauseRecording: () => void;
   onResumeRecording: () => void;
   onBookmarkMoment?: () => void;
+  onToggleCallPill?: () => void;
 }
 
 function formatClock(secs: number): string {
@@ -65,6 +66,7 @@ export const RecordingBar: React.FC<RecordingBarProps> = ({
   onPauseRecording,
   onResumeRecording,
   onBookmarkMoment,
+  onToggleCallPill,
 }) => {
   return (
     <div className="pointer-events-none fixed inset-x-4 bottom-4 z-30 flex justify-center">
@@ -136,6 +138,23 @@ export const RecordingBar: React.FC<RecordingBarProps> = ({
               >
                 <Bookmark className="w-3.5 h-3.5 shrink-0" />
                 <span className="hidden sm:inline">Bookmark</span>
+              </button>
+            )}
+
+            {onToggleCallPill && (
+              <button
+                type="button"
+                onClick={onToggleCallPill}
+                aria-label="Toggle mini call pill"
+                title="Pop out floating mini call pill"
+                className="p-1.5 rounded-full border shrink-0 cursor-pointer transition-colors"
+                style={{
+                  backgroundColor: "var(--bg-surface)",
+                  borderColor: "var(--border-strong)",
+                  color: "var(--ink-secondary)",
+                }}
+              >
+                <PictureInPicture2 className="w-3.5 h-3.5" />
               </button>
             )}
 

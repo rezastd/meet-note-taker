@@ -28,6 +28,7 @@ import {
   ToastContainer,
   UpdateBanner,
 } from "./components";
+import { MeetingPrintSheet } from "./components/workspace/MeetingPrintSheet";
 import { useAppBootstrap } from "./useAppBootstrap";
 import { useAudioImportQueue } from "./useAudioImportQueue";
 import { useLlmActions } from "./useLlmActions";
@@ -205,7 +206,7 @@ export function App() {
 
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
-      if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === "k") {
+      if ((e.metaKey || e.ctrlKey) && !e.shiftKey && !e.altKey && e.key.toLowerCase() === "k") {
         e.preventDefault();
         setShowCommandPalette((prev) => !prev);
       }
@@ -574,6 +575,15 @@ export function App() {
         ? activeMeeting.localOnly
         : meetings.find((m) => m.id === recording.recordingMeetingId)?.localOnly ?? false
       : false;
+  const currentTimestampSecs =
+    activeMeeting && recording.isRecording && recording.recordingMeetingId === activeMeeting.id
+      ? recording.elapsedSecs
+      : playbackTimeMs != null
+      ? Math.floor(playbackTimeMs / 1000)
+      : null;
+  const handleToggleCallPill = useCallback(() => {
+    void api.toggleCallPill().catch((e) => pushToast("error", String(e)));
+  }, [pushToast]);
 
   return (
     <div className="h-dvh w-full flex overflow-hidden relative">
@@ -642,7 +652,10 @@ export function App() {
             onToggleLiveNotes={meetingActions.handleToggleLiveNotes}
             onCopyMarkdown={exports.handleCopyMarkdown}
             onExportMarkdown={exports.handleExportMarkdown}
+            onExportHtml={exports.handleExportHtml}
+            onPrintMeeting={exports.handlePrintMeeting}
             onExportAudio={exports.handleExportAudio}
+            currentTimestampSecs={currentTimestampSecs}
             syncTargets={syncTargets}
             syncStates={activeSyncStates}
             isSyncing={isManualSyncing}
@@ -722,6 +735,7 @@ export function App() {
         onPauseRecording={recording.handlePauseRecording}
         onResumeRecording={recording.handleResumeRecording}
         onBookmarkMoment={() => void handleBookmarkMoment()}
+        onToggleCallPill={handleToggleCallPill}
       />
 
       {importQueue.isDragOver && (
@@ -767,6 +781,7 @@ export function App() {
           else void recording.handlePauseRecording();
         }}
         onBookmarkMoment={() => void handleBookmarkMoment()}
+        onToggleCallPill={handleToggleCallPill}
         onToggleSemanticSearch={() => setSemanticSearchEnabled((v) => !v)}
         onToggleDrawer={() => setIsDrawerOpen((v) => !v)}
         onEnhanceNotes={() => {
@@ -777,6 +792,8 @@ export function App() {
         }}
         onCopyMarkdown={() => void exports.handleCopyMarkdown()}
         onExportMarkdown={() => void exports.handleExportMarkdown()}
+        onExportHtml={() => void exports.handleExportHtml()}
+        onPrintMeeting={exports.handlePrintMeeting}
         onToggleLocalOnly={() => {
           if (activeMeeting) {
             void meetingActions.handleUpdateMeeting(activeMeeting.id, {
@@ -787,6 +804,8 @@ export function App() {
         onOpenSettings={() => openSettingsTab("providers")}
         onOpenModels={() => setShowModels(true)}
       />
+
+      {exports.isPrinting && activeMeeting && <MeetingPrintSheet meeting={activeMeeting} />}
 
       <AppOverlays
         detectedApp={recording.detectedApp}

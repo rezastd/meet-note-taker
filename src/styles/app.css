@@ -163,6 +163,96 @@ textarea {
   padding: 0 2px;
 }
 
+.folio-editor-textarea {
+  field-sizing: content;
+  width: 100%;
+  height: auto;
+  min-block-size: 12lh;
+  resize: none;
+  padding: 0;
+  margin: 0;
+  display: block;
+}
+
+@supports not (field-sizing: content) {
+  .folio-editor-wrap {
+    display: grid;
+  }
+
+  .folio-editor-wrap::after,
+  .folio-editor-wrap > .folio-editor-textarea {
+    grid-area: 1 / 1 / 2 / 2;
+    font: inherit;
+    line-height: 1.75;
+    white-space: pre-wrap;
+    overflow-wrap: break-word;
+    min-block-size: 12lh;
+  }
+
+  .folio-editor-wrap::after {
+    content: attr(data-replicated-value) " ";
+    visibility: hidden;
+    pointer-events: none;
+  }
+
+  .folio-editor-wrap > .folio-editor-textarea {
+    overflow: hidden;
+  }
+}
+
+html.folio-call-pill-window,
+html.folio-call-pill-window body,
+html.folio-call-pill-window #root {
+  background: transparent !important;
+  overflow: hidden;
+}
+
+#folio-print-root {
+  display: none;
+}
+
+@media print {
+  @page {
+    margin: 16mm 18mm;
+  }
+
+  html,
+  body {
+    background: #FFFFFF !important;
+    color: #1C2120 !important;
+    height: auto !important;
+    overflow: visible !important;
+  }
+
+  #root {
+    display: none !important;
+  }
+
+  #folio-print-root {
+    display: block !important;
+    background: #FFFFFF;
+    color: #1C2120;
+    font-family: var(--font-sans);
+    line-height: 1.65;
+  }
+
+  #folio-print-root h1,
+  #folio-print-root h2,
+  #folio-print-root h3 {
+    break-after: avoid;
+    page-break-after: avoid;
+  }
+
+  #folio-print-root section,
+  #folio-print-root li,
+  #folio-print-root blockquote,
+  #folio-print-root pre,
+  #folio-print-root tr {
+    break-inside: avoid;
+    page-break-inside: avoid;
+  }
+}
+
 @media (prefers-reduced-motion: reduce) {
   *,
   *::before,

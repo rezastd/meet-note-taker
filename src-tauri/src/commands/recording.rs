@@ -228,6 +228,7 @@ pub async fn start_recording(
     }
     state.is_recording.store(true, Ordering::SeqCst);
     let _ = app.emit("recording-state-changed", true);
+    crate::call_pill::sync_call_pill_visibility(&app);
 
     if let Some(tray) = app.tray_by_id("main-tray") {
         let _ = tray.set_tooltip(Some("Folio by Za-Labs — Recording in progress"));
@@ -262,6 +263,8 @@ pub async fn stop_recording(
             .ok_or_else(|| AppError::InvalidState("No recording in progress".into()))?
     };
     state.is_recording.store(false, Ordering::SeqCst);
+    state.pill_manual_open.store(false, Ordering::SeqCst);
+    crate::call_pill::sync_call_pill_visibility(&app);
 
     if let Some(tray) = app.tray_by_id("main-tray") {
         let _ = tray.set_tooltip(Some("Folio by Za-Labs — Local Meeting Notes"));
@@ -700,4 +703,82 @@ pub fn get_audio_url(state: State<'_, AppState>, meeting_id: String) -> AppResul
         "http://127.0.0.1:{}/audio/{}/{}.wav?v={}",
         state.audio_server.port, state.audio_server.token, meeting.id, ver
     )))
+}
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct QuickNoteAddedPayload {
+    pub meeting_id: String,
+    pub formatted_line: String,
+}
+
+#[tauri::command]
+pub fn show_main_window(app: AppHandle) -> AppResult<()> {
+    use tauri::Manager;
+    if let Some(win) = app.get_webview_window("main") {
+        let _ = win.unminimize();
+        let _ = win.show();
+        let _ = win.set_focus();
+    }
+    Ok(())
+}
+
+#[tauri::command]
+pub fn toggle_call_pill(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    visible: Option<bool>,
+) -> AppResult<bool> {
+    if !state.is_recording.load(Ordering::SeqCst) {
+        state.pill_manual_open.store(false, Ordering::SeqCst);
+        crate::call_pill::sync_call_pill_visibility(&app);
+        return Ok(false);
+    }
+    let next = match visible {
+        Some(v) => v,
+        None => !state.pill_manual_open.load(Ordering::SeqCst),
+    };
+    state.pill_manual_open.store(next, Ordering::SeqCst);
+    crate::call_pill::sync_call_pill_visibility(&app);
+    Ok(next)
+}
+
+#[tauri::command]
+pub fn set_call_pill_expanded(app: AppHandle, expanded: bool) -> AppResult<()> {
+    crate::call_pill::set_pill_expanded(&app, expanded)
+}
+
+#[tauri::command]
+pub fn append_recording_quick_note(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    note: String,
+) -> AppResult<String> {
+    let trimmed = note.trim();
+    if trimmed.is_empty() {
+        return Err(AppError::InvalidState("Quick note cannot be empty.".into()));
+    }
+    let meeting_id = {
+        let guard = state.recording.lock().unwrap();
+        guard
+            .as_ref()
+            .map(|h| h.meeting_id.clone())
+            .ok_or_else(|| AppError::InvalidState("No recording in progress.".into()))?
+    };
+    let formatted_line = if trimmed.starts_with("- ") || trimmed.starts_with("* ") {
+        trimmed.to_string()
+    } else {
+        format!("- {trimmed}")
+    };
+    state
+        .db
+        .append_manual_note_line(&meeting_id, &formatted_line)?;
+    let _ = app.emit(
+        "meeting-quick-note-added",
+        QuickNoteAddedPayload {
+            meeting_id,
+            formatted_line: formatted_line.clone(),
+        },
+    );
+    Ok(formatted_line)
 }
