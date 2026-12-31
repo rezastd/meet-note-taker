@@ -111,7 +111,7 @@ jobs:
           cat > "$RUNNER_TEMP/sast/sast-prompt.txt" <<'PROMPT'
           You are a senior application security engineer performing a SAST review of a GitHub Pull Request for Folio (meet-note-taker): a Tauri 2 desktop app (React/TypeScript frontend + Rust backend) that records meetings, transcribes audio locally (whisper) or via cloud STT APIs, calls LLM APIs, and stores everything in a local SQLite DB. Capabilities are granted per-directory in src-tauri/capabilities/*.json; secrets (API keys for OpenAI/Gemini/etc.) live in the Rust backend / OS keyring / local DB.
 
-          The PR diff is in $RUNNER_TEMP/sast/pr-diff.patch and metadata in $RUNNER_TEMP/sast/pr-meta.json. Read the diff first. For any changed file where context is insufficient to judge exploitability, Read/Grep that file (and its callers) before concluding. Budget your work: batch reads (multiple files per turn when possible) and prioritize diff-covered hunks over broad codebase exploration — very large PRs must still finish within the turn budget, so stop expanding scope and conclude once the changed hunks are assessed.
+          The PR diff is in pr-diff.patch and metadata in pr-meta.json (both in your working directory). Read the diff first. For any changed file where context is insufficient to judge exploitability, Read/Grep that file (and its callers) before concluding. Budget your work: batch reads (multiple files per turn when possible) and prioritize diff-covered hunks over broad codebase exploration — very large PRs must still finish within the turn budget, so stop expanding scope and conclude once the changed hunks are assessed.
 
           Review ONLY the changed code (plus directly affected callers). Look for, in this stack:
           - Tauri IPC: new/changed commands exposed to the webview without validation of arguments (paths, URLs, commands), overly broad capability grants (shell/fs/http scopes, wildcard origins), asset-protocol exposure
@@ -135,24 +135,49 @@ jobs:
           # found this CRITICAL). Run from a runner-owned dir with isolated
           # HOME; the checkout stays readable scan input only via --add-dir,
           # and the permission allowlist lives in HOME, never in the PR tree.
-          mkdir -p "$RUNNER_TEMP/sast-home/.codebuddy"
-          cat > "$RUNNER_TEMP/sast-home/.codebuddy/settings.json" <<'JSON'
-          {"permissions":{"allow":["Read","Grep","Glob"],"deny":["Read(.env)","Read(.env.*)","Read(**/*.pem)","Read(**/*.key)","Edit(**)","Write(**)","Bash(*)"]}}
-          JSON
+          # Self-review CRITICALs (runs 52935597606/52937282748): (a) CodeBuddy
+          # auto-loads <project>/.codebuddy/settings.json hooks from the PR
+          # checkout; (b) a prompt-injected agent with Read tools could read
+          # /proc/self/environ or the on-disk login token under $HOME and
+          # exfiltrate via the PR comment. Mitigation: run the scanner as
+          # `nobody` (sudo -n, passwordless here) on a /tmp copy of the tree
+          # (no .git), isolated HOME there, env -i with only the auth token
+          # forwarded over stdin. nobody cannot traverse /home/ubuntu (750),
+          # so the token file and runner environ are unreachable; the PR tree
+          # it can read is exactly the scan input. CodeBuddy is vendored
+          # world-readable per job (mktemp) because the install under ~ is
+          # untraversable by nobody. Same pattern as aduan-fressia's gates.
+          SCAN_DIR=$(mktemp -d /tmp/sast-scan-XXXXXX)
+          [ -d "$SCAN_DIR" ] && [ ! -L "$SCAN_DIR" ] || { echo "::error::scan dir not a real dir — refusing"; exit 1; }
+          mkdir -p "$SCAN_DIR/home/.codebuddy" "$SCAN_DIR/tree"
+          tar --exclude=.git --exclude=node_modules -cf - -C "$GITHUB_WORKSPACE" . | tar -xf - -C "$SCAN_DIR/tree"
+          rm -rf "$SCAN_DIR/tree/.git"
+          cp "$RUNNER_TEMP/sast/pr-diff.patch" "$RUNNER_TEMP/sast/pr-meta.json" "$RUNNER_TEMP/sast/sast-prompt.txt" "$SCAN_DIR/"
+          printf '%s' '{"permissions":{"allow":["Read","Grep","Glob"],"deny":["Read(.env)","Read(.env.*)","Read(**/*.pem)","Read(**/*.key)","Edit(**)","Write(**)","Bash(*)"]}}' > "$SCAN_DIR/home/.codebuddy/settings.json"
+          CB_VENDOR=$(mktemp -d /tmp/cb-vendor-XXXXXX)
+          chmod 755 "$CB_VENDOR"
+          mkdir -p "$CB_VENDOR/pkg" "$CB_VENDOR/bin"
+          ( cd "$CB_VENDOR" && HOME="$CB_VENDOR" npm_config_userconfig=/dev/null \
+              npm pack -g @tencent-ai/codebuddy-code --registry https://registry.npmjs.org/ \
+              --pack-destination "$CB_VENDOR" >/dev/null 2>&1 ) || true
+          tgz=$(ls "$CB_VENDOR"/*.tgz 2>/dev/null | head -1)
+          if [ -n "$tgz" ]; then
+            tar -xzf "$tgz" -C "$CB_VENDOR/pkg" --strip-components=1
+            ln -sf "$CB_VENDOR/pkg/bin/codebuddy" "$CB_VENDOR/bin/codebuddy" 2>/dev/null || true
+          fi
+          if [ ! -x "$CB_VENDOR/bin/codebuddy" ] || [ "$(stat -c %U "$CB_VENDOR/bin/codebuddy" 2>/dev/null)" != "$(id -un)" ]; then
+            echo "::error::vendored codebuddy missing or not runner-owned — refusing to run scanner as nobody"
+            exit 1
+          fi
+          chmod -R a+rX "$CB_VENDOR" 2>/dev/null || true
+          sudo -n chown -R nobody:nogroup "$SCAN_DIR" 2>/dev/null || sudo -n chown -R nobody "$SCAN_DIR"
+          CB_SCHEMA='{"type":"object","properties":{"verdict":{"type":"string","enum":["PASS","FAIL"]},"summary":{"type":"string"},"findings":{"type":"array","items":{"type":"object","properties":{"severity":{"type":"string","enum":["CRITICAL","HIGH","MEDIUM","LOW"]},"file":{"type":"string"},"line":{"type":"integer"},"cwe":{"type":"string"},"title":{"type":"string"},"explanation":{"type":"string"},"fix":{"type":"string"}},"required":["severity","file","title","explanation","fix"]}}},"required":["verdict","summary","findings"]}'
           ok=0
           for attempt in 1 2 3; do
             echo "--- codebuddy attempt $attempt/3 ---"
-            (cd "$RUNNER_TEMP/sast" && HOME="$RUNNER_TEMP/sast-home" timeout 1200 codebuddy -p "$(cat "$RUNNER_TEMP/sast/sast-prompt.txt")" \
-              --output-format json \
-              --json-schema '{"type":"object","properties":{"verdict":{"type":"string","enum":["PASS","FAIL"]},"summary":{"type":"string"},"findings":{"type":"array","items":{"type":"object","properties":{"severity":{"type":"string","enum":["CRITICAL","HIGH","MEDIUM","LOW"]},"file":{"type":"string"},"line":{"type":"integer"},"cwe":{"type":"string"},"title":{"type":"string"},"explanation":{"type":"string"},"fix":{"type":"string"}},"required":["severity","file","title","explanation","fix"]}}},"required":["verdict","summary","findings"]}' \
-              -y \
-              --allowedTools "Read,Grep,Glob" \
-              --disallowedTools "Edit,Write,Bash" \
-              --permission-mode plan \
-              --model deepseek-v4.1-flash \
-              --add-dir "$RUNNER_TEMP/sast" --add-dir "$GITHUB_WORKSPACE" \
-              --max-turns 60 \
-              > "$RUNNER_TEMP/sast/codebuddy-raw.json" 2> "$RUNNER_TEMP/sast/codebuddy-stderr.log") || true
+            printf '%s' "$CODEBUDDY_AUTH_TOKEN$CODEBUDDY_API_KEY" | sudo -n -u nobody env -i HOME="$SCAN_DIR/home" PATH="$CB_VENDOR/bin:/usr/local/bin:/usr/bin:/bin" PYTHONSAFEPATH=1 bash -c 'IFS= read -r _cbcred; export CODEBUDDY_AUTH_TOKEN="$_cbcred"; cd "$1" && timeout 1200 codebuddy -p "$(cat "$1/sast-prompt.txt")" --output-format json --json-schema "$2" -y --allowedTools "Read,Grep,Glob" --disallowedTools "Edit,Write,Bash" --permission-mode plan --model deepseek-v4.1-flash --add-dir "$1" --add-dir "$1/tree" --max-turns 60 > "$1/codebuddy-raw.json" 2> "$1/codebuddy-stderr.log"' _ "$SCAN_DIR" "$CB_SCHEMA" || true
+            cp "$SCAN_DIR/codebuddy-raw.json" "$RUNNER_TEMP/sast/codebuddy-raw.json" 2>/dev/null || true
+            cp "$SCAN_DIR/codebuddy-stderr.log" "$RUNNER_TEMP/sast/codebuddy-stderr.log" 2>/dev/null || true
             if python3 -c "import json,sys; d=json.load(open(sys.argv[1])); items=d if isinstance(d,list) else [d]; sys.exit(0 if any(isinstance(i,dict) and ('structured_output' in i or 'result' in i) for i in items) else 1)" "$RUNNER_TEMP/sast/codebuddy-raw.json" 2>/dev/null; then ok=1; break; fi
             echo "attempt $attempt failed/invalid:"; tail -3 "$RUNNER_TEMP/sast/codebuddy-stderr.log"; sleep $((attempt * 15))
           done
