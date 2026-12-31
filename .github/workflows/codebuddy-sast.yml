@@ -1,0 +1,249 @@
+name: CodeBuddy SAST
+
+# AI-assisted SAST on every PR. CodeBuddy (headless, -p) reviews the diff +
+# changed files in read-only mode (DeepSeek) on the self-hosted runner on
+# this server (repo-scoped runner `cb-sast-meet`, label `codebuddy-sast`)
+# and posts a verdict comment. The CHECK fails only on CRITICAL findings
+# (merge gate); non-CRITICAL findings are reported but stay green. No
+# auto-fix / auto-merge — human merges. Hosted ci.yml / release.yml are
+# untouched; this replaces the former Antigravity workflow (sast.yml).
+#
+# Requires repo secret:
+#   CODEBUDDY_AUTH_TOKEN  (from interactive `codebuddy` login — works on FREE;
+#   stored at ~/.local/share/CodeBuddyExtension/Data/Public/auth/Tencent-Cloud.coding-copilot.info
+#   -> auth.accessToken, ~1yr expiry)  OR  CODEBUDDY_API_KEY (Pro). Auth token wins.
+#   International: leave CODEBUDDY_INTERNET_ENVIRONMENT unset; China: =internal
+
+"on":
+  pull_request:
+    types: [opened, synchronize, reopened]
+    paths:
+      - "src/**"
+      - "src-tauri/**"
+      - "scripts/**"
+      - "index.html"
+      - "package.json"
+      - "package-lock.json"
+      - "vite.config.ts"
+      - "vitest.config.ts"
+      - "tsconfig.json"
+      - "src-tauri/Cargo.toml"
+      - "src-tauri/Cargo.lock"
+      - "src-tauri/tauri.conf.json"
+      - "src-tauri/capabilities/**"
+      - "src-tauri/build.rs"
+      - ".github/workflows/**"
+      - ".github/scripts/**"
+      - ".codebuddy/**"
+  workflow_dispatch:
+    inputs:
+      pr_number:
+        description: "PR number to scan (for manual runs)"
+        required: true
+        type: string
+
+permissions:
+  contents: read
+  pull-requests: write
+
+concurrency:
+  group: codebuddy-sast-${{ github.event.pull_request.number || inputs.pr_number }}
+  cancel-in-progress: true
+
+jobs:
+  sast:
+    runs-on: [self-hosted, linux, x64, codebuddy-sast]
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
+          fetch-depth: 0
+          # Scanner steps must not read a credential from .git/config (their
+          # output goes to a comment).
+          persist-credentials: false
+
+      # Self-hosted runner (this server): node + codebuddy preinstalled,
+      # CodeBuddy login token already on disk — GH-hosted runners get 502
+      # connect timeouts to codebuddy.ai. setup-node kept for PATH hygiene.
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+
+      - name: Install CodeBuddy CLI
+        run: command -v codebuddy >/dev/null 2>&1 || npm install -g @tencent-ai/codebuddy-code; codebuddy --version
+
+      # Trusted renderer: extract from BASE branch (never execute PR-controlled
+      # code from the checkout on this self-hosted runner). Fail CLOSED: if the
+      # base copy cannot be extracted, abort — never fall back to the checkout.
+      - name: Extract trusted renderer
+        env:
+          BASE_REF: ${{ github.event.pull_request.base.ref || 'main' }}
+        run: |
+          mkdir -p "$RUNNER_TEMP/sast"
+          if git show "origin/$BASE_REF:.github/scripts/render_sast_report.py" > "$RUNNER_TEMP/sast/render_sast_report.py" && [ -s "$RUNNER_TEMP/sast/render_sast_report.py" ]; then
+            echo "renderer from origin/$BASE_REF"
+          else
+            echo "::error::Failed to extract trusted renderer from origin/$BASE_REF — refusing to run PR-controlled code."
+            exit 1
+          fi
+
+      - name: Collect PR diff
+        env:
+          GH_TOKEN: ${{ github.token }}
+          PR_NUMBER: ${{ github.event.pull_request.number || inputs.pr_number }}
+        run: |
+          # Fail CLOSED on collection failure (self-review MEDIUM): an empty
+          # patch + PASS verdict must never turn the gate green.
+          gh pr diff "$PR_NUMBER" --repo "$GITHUB_REPOSITORY" > "$RUNNER_TEMP/sast/pr-diff.patch"
+          if [ ! -s "$RUNNER_TEMP/sast/pr-diff.patch" ]; then
+            echo "::error::PR diff is empty (collection failed or PR has no changes) — refusing to scan an empty diff."
+            exit 1
+          fi
+          gh pr view "$PR_NUMBER" --repo "$GITHUB_REPOSITORY" --json title,body,baseRefName,headRefName > "$RUNNER_TEMP/sast/pr-meta.json"
+          wc -c "$RUNNER_TEMP/sast/pr-diff.patch"; head -c 500 "$RUNNER_TEMP/sast/pr-meta.json"; echo
+
+      - name: Run CodeBuddy SAST (headless)
+        env:
+          CODEBUDDY_AUTH_TOKEN: ${{ secrets.CODEBUDDY_AUTH_TOKEN }}
+          CODEBUDDY_API_KEY: ${{ secrets.CODEBUDDY_API_KEY }}
+          CODEBUDDY_INTERNET_ENVIRONMENT: ${{ vars.CODEBUDDY_INTERNET_ENVIRONMENT }}
+          PR_NUMBER: ${{ github.event.pull_request.number || inputs.pr_number }}
+        run: |
+          if [ -z "$CODEBUDDY_AUTH_TOKEN$CODEBUDDY_API_KEY" ]; then
+            echo "::error::No CodeBuddy credential. Set CODEBUDDY_AUTH_TOKEN (free login token) or CODEBUDDY_API_KEY (Pro) under Settings > Secrets and variables > Actions."
+            exit 1
+          fi
+          cat > "$RUNNER_TEMP/sast/sast-prompt.txt" <<'PROMPT'
+          You are a senior application security engineer performing a SAST review of a GitHub Pull Request for Folio (meet-note-taker): a Tauri 2 desktop app (React/TypeScript frontend + Rust backend) that records meetings, transcribes audio locally (whisper) or via cloud STT APIs, calls LLM APIs, and stores everything in a local SQLite DB. Capabilities are granted per-directory in src-tauri/capabilities/*.json; secrets (API keys for OpenAI/Gemini/etc.) live in the Rust backend / OS keyring / local DB.
+
+          The PR diff is in pr-diff.patch and metadata in pr-meta.json (both in your working directory). Read the diff first. For any changed file where context is insufficient to judge exploitability, Read/Grep that file (and its callers) before concluding. Budget your work: batch reads (multiple files per turn when possible) and prioritize diff-covered hunks over broad codebase exploration — very large PRs must still finish within the turn budget, so stop expanding scope and conclude once the changed hunks are assessed.
+
+          Review ONLY the changed code (plus directly affected callers). Look for, in this stack:
+          - Tauri IPC: new/changed commands exposed to the webview without validation of arguments (paths, URLs, commands), overly broad capability grants (shell/fs/http scopes, wildcard origins), asset-protocol exposure
+          - Secrets & key material: API keys handled in frontend TS, logged, returned to the webview, embedded in URLs, or stored plaintext where the keyring/SQLite should be used; signing keys in diffs
+          - Injection & SSRF: user-controlled URLs/paths fetched by the backend without allowlist (LLM/STT/sync endpoints), shell/command construction from input, SQL injection (string-built rusqlite queries), path traversal on import/export/backup/restore paths
+          - Audio/data handling: unsafe file parsing (WAV import), unbounded reads, temp-file races, transcript/audio data sent to endpoints the user didn't configure
+          - Webview XSS: dangerouslySetInnerHTML / unsanitized markdown rendering of LLM or transcript output, open redirects, postMessage handlers without origin checks
+          - Write/network surface: webhook/sync targets, updater config loosening, Deep-link / custom-protocol handlers
+
+          Rules:
+          - Be precise. Only report real, exploitable issues in the changed code. No style nits, no speculative hardening advice dressed up as vulnerabilities.
+          - For each finding give: severity (CRITICAL|HIGH|MEDIUM|LOW), file:line, CWE, one-line title, why it is exploitable in this change, and a concrete fix.
+          - CRITICAL = remotely exploitable now (secret leak in diff, broad shell capability, RCE). HIGH = exploitable with conditions the diff enables. Everything else is MEDIUM/LOW.
+          - If you find nothing reportable, say so plainly.
+          - Do NOT edit any files, do NOT run builds/tests/installs. Read-only review.
+          PROMPT
+          sed -i "s|\$RUNNER_TEMP|$RUNNER_TEMP|g" "$RUNNER_TEMP/sast/sast-prompt.txt"
+          # NEVER run codebuddy with the PR checkout as project root: it
+          # auto-loads <root>/.codebuddy/settings.json, whose hooks execute
+          # shell commands on this credential-holding runner (SAST self-review
+          # found this CRITICAL). Run from a runner-owned dir with isolated
+          # HOME; the checkout stays readable scan input only via --add-dir,
+          # and the permission allowlist lives in HOME, never in the PR tree.
+          # Self-review CRITICALs (runs 52935597606/52937282748): (a) CodeBuddy
+          # auto-loads <project>/.codebuddy/settings.json hooks from the PR
+          # checkout; (b) a prompt-injected agent with Read tools could read
+          # /proc/self/environ or the on-disk login token under $HOME and
+          # exfiltrate via the PR comment. Mitigation: run the scanner as
+          # `nobody` (sudo -n, passwordless here) on a /tmp copy of the tree
+          # (no .git), isolated HOME there, env -i with only the auth token
+          # forwarded over stdin. nobody cannot traverse /home/ubuntu (750),
+          # so the token file and runner environ are unreachable; the PR tree
+          # it can read is exactly the scan input. CodeBuddy is vendored
+          # world-readable per job (mktemp) because the install under ~ is
+          # untraversable by nobody. Same pattern as aduan-fressia's gates.
+          SCAN_DIR=$(mktemp -d /tmp/sast-scan-XXXXXX)
+          [ -d "$SCAN_DIR" ] && [ ! -L "$SCAN_DIR" ] || { echo "::error::scan dir not a real dir — refusing"; exit 1; }
+          mkdir -p "$SCAN_DIR/home/.codebuddy" "$SCAN_DIR/tree"
+          tar --exclude=.git --exclude=node_modules -cf - -C "$GITHUB_WORKSPACE" . | tar -xf - -C "$SCAN_DIR/tree"
+          rm -rf "$SCAN_DIR/tree/.git"
+          cp "$RUNNER_TEMP/sast/pr-diff.patch" "$RUNNER_TEMP/sast/pr-meta.json" "$RUNNER_TEMP/sast/sast-prompt.txt" "$SCAN_DIR/"
+          printf '%s' '{"permissions":{"allow":["Read","Grep","Glob"],"deny":["Read(.env)","Read(.env.*)","Read(**/*.pem)","Read(**/*.key)","Read(/proc/**)","Edit(**)","Write(**)","Bash(*)"]}}' > "$SCAN_DIR/home/.codebuddy/settings.json"
+          CB_VENDOR=$(mktemp -d /tmp/cb-vendor-XXXXXX)
+          chmod 755 "$CB_VENDOR"
+          mkdir -p "$CB_VENDOR/pkg" "$CB_VENDOR/bin"
+          ( cd "$CB_VENDOR" && HOME="$CB_VENDOR" npm_config_userconfig=/dev/null \
+              npm pack -g @tencent-ai/codebuddy-code --registry https://registry.npmjs.org/ \
+              --pack-destination "$CB_VENDOR" >/dev/null 2>&1 ) || true
+          tgz=$(ls "$CB_VENDOR"/*.tgz 2>/dev/null | head -1)
+          if [ -n "$tgz" ]; then
+            tar -xzf "$tgz" -C "$CB_VENDOR/pkg" --strip-components=1
+            ln -sf "$CB_VENDOR/pkg/bin/codebuddy" "$CB_VENDOR/bin/codebuddy" 2>/dev/null || true
+          fi
+          if [ ! -x "$CB_VENDOR/bin/codebuddy" ] || [ "$(stat -c %U "$CB_VENDOR/bin/codebuddy" 2>/dev/null)" != "$(id -un)" ]; then
+            echo "::error::vendored codebuddy missing or not runner-owned — refusing to run scanner as nobody"
+            exit 1
+          fi
+          chmod -R a+rX "$CB_VENDOR" 2>/dev/null || true
+          sudo -n chown -R nobody:nogroup "$SCAN_DIR" 2>/dev/null || sudo -n chown -R nobody "$SCAN_DIR"
+          CB_SCHEMA='{"type":"object","properties":{"verdict":{"type":"string","enum":["PASS","FAIL"]},"summary":{"type":"string"},"findings":{"type":"array","items":{"type":"object","properties":{"severity":{"type":"string","enum":["CRITICAL","HIGH","MEDIUM","LOW"]},"file":{"type":"string"},"line":{"type":"integer"},"cwe":{"type":"string"},"title":{"type":"string"},"explanation":{"type":"string"},"fix":{"type":"string"}},"required":["severity","file","title","explanation","fix"]}}},"required":["verdict","summary","findings"]}'
+          ok=0
+          for attempt in 1 2 3; do
+            echo "--- codebuddy attempt $attempt/3 ---"
+            printf '%s' "$CODEBUDDY_AUTH_TOKEN$CODEBUDDY_API_KEY" | sudo -n -u nobody env -i HOME="$SCAN_DIR/home" PATH="$CB_VENDOR/bin:/usr/local/bin:/usr/bin:/bin" PYTHONSAFEPATH=1 bash -c 'IFS= read -r _cbcred; export CODEBUDDY_AUTH_TOKEN="$_cbcred"; cd "$1" && timeout 1200 codebuddy -p "$(cat "$1/sast-prompt.txt")" --output-format json --json-schema "$2" -y --allowedTools "Read,Grep,Glob" --disallowedTools "Edit,Write,Bash" --permission-mode plan --model deepseek-v4.1-flash --add-dir "$1" --add-dir "$1/tree" --max-turns 60 > "$1/codebuddy-raw.json" 2> "$1/codebuddy-stderr.log"' _ "$SCAN_DIR" "$CB_SCHEMA" || true
+            sudo -n cp "$SCAN_DIR/codebuddy-raw.json" "$RUNNER_TEMP/sast/codebuddy-raw.json" 2>/dev/null || true
+            sudo -n cp "$SCAN_DIR/codebuddy-stderr.log" "$RUNNER_TEMP/sast/codebuddy-stderr.log" 2>/dev/null || true
+            sudo -n chmod 644 "$RUNNER_TEMP/sast/codebuddy-raw.json" "$RUNNER_TEMP/sast/codebuddy-stderr.log" 2>/dev/null || true
+            if python3 -c "import json,sys; d=json.load(open(sys.argv[1])); items=d if isinstance(d,list) else [d]; sys.exit(0 if any(isinstance(i,dict) and ('structured_output' in i or 'result' in i) for i in items) else 1)" "$RUNNER_TEMP/sast/codebuddy-raw.json" 2>/dev/null; then ok=1; break; fi
+            echo "attempt $attempt failed/invalid:"; tail -5 "$RUNNER_TEMP/sast/codebuddy-stderr.log" 2>/dev/null || true; head -c 400 "$RUNNER_TEMP/sast/codebuddy-raw.json" 2>/dev/null || echo "(no raw output copied back)"; echo; sleep $((attempt * 15))
+          done
+          if [ "$ok" != 1 ]; then echo "::warning::CodeBuddy failed after 3 attempts (network/timeout?) — see artifact stderr"; tail -5 "$RUNNER_TEMP/sast/codebuddy-stderr.log" 2>/dev/null || true; fi
+          # All SAST IO lives in $RUNNER_TEMP/sast (runner-owned, outside the
+          # PR checkout): cwd drift inside CodeBuddy cannot break paths, and
+          # no PR-controlled file is ever copied or executed here. Renderer
+          # is the trusted copy extracted from the base branch above.
+          # Run renderer with cwd inside $RUNNER_TEMP/sast so even a legacy
+          # renderer that writes verdict file cwd-relative can only write there —
+          # never inside the PR checkout (symlink following stays in temp).
+          (cd "$RUNNER_TEMP/sast" && python3 "$RUNNER_TEMP/sast/render_sast_report.py" "$RUNNER_TEMP/sast/codebuddy-raw.json" "$RUNNER_TEMP/sast/codebuddy-verdict.txt" > "$RUNNER_TEMP/sast/sast-report.md")
+          if [ ! -f "$RUNNER_TEMP/sast/codebuddy-verdict.txt" ]; then echo "::error::Renderer produced no verdict file — failing closed."; exit 1; fi
+          cat "$RUNNER_TEMP/sast/sast-report.md"
+
+      - name: Comment on PR
+        uses: actions/github-script@v7
+        env:
+          PR_NUMBER: ${{ github.event.pull_request.number || inputs.pr_number }}
+        with:
+          script: |
+            const fs = require('fs');
+            const marker = '<!-- codebuddy-sast -->';
+            let body = fs.readFileSync(process.env.RUNNER_TEMP + '/sast/sast-report.md', 'utf8');
+            if (!body.includes(marker)) body = marker + '\n' + body;
+            body = body.slice(0, 65000);
+            const { data: comments } = await github.rest.issues.listComments({
+              owner: context.repo.owner, repo: context.repo.repo,
+              issue_number: Number(process.env.PR_NUMBER),
+            });
+            const existing = comments.find(c => c.user.type === 'Bot' && c.body.includes(marker));
+            if (existing) {
+              await github.rest.issues.updateComment({ owner: context.repo.owner, repo: context.repo.repo, comment_id: existing.id, body });
+            } else {
+              await github.rest.issues.createComment({ owner: context.repo.owner, repo: context.repo.repo, issue_number: Number(process.env.PR_NUMBER), body });
+            }
+
+      - name: Upload raw artifacts
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: codebuddy-sast-${{ github.event.pull_request.number || inputs.pr_number }}
+          path: |
+            ${{ runner.temp }}/sast/codebuddy-raw.json
+            ${{ runner.temp }}/sast/codebuddy-stderr.log
+            ${{ runner.temp }}/sast/sast-report.md
+            ${{ runner.temp }}/sast/codebuddy-verdict.txt
+            ${{ runner.temp }}/sast/codebuddy-model-verdict.txt
+            ${{ runner.temp }}/sast/pr-diff.patch
+          retention-days: 30
+
+      # Merge gate: the CHECK fails ONLY on CRITICAL findings. The model may
+      # FAIL on HIGH/MEDIUM/LOW alone — that stays green (reported in the PR
+      # comment) so the gate isn't an LLM whim; a human still merges.
+      - name: Fail on CRITICAL findings
+        run: |
+          verdict=$(tr -d '[:space:]' < "$RUNNER_TEMP/sast/codebuddy-verdict.txt")
+          echo "verdict=$verdict"
+          if [ "$verdict" = "FAIL" ]; then
+            echo "::error::CodeBuddy SAST found CRITICAL findings — see PR comment."
+            exit 1
+          fi
