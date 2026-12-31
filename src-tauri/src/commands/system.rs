@@ -252,8 +252,7 @@ pub async fn sync_target_all_meetings(
         .await
 }
 
-#[tauri::command]
-pub fn open_external_url(url: String) -> AppResult<()> {
+pub fn open_external_url_impl(url: &str) -> AppResult<()> {
     let parsed = url::Url::parse(url.trim())?;
     if parsed.scheme() != "http" && parsed.scheme() != "https" {
         return Err(AppError::InvalidState(
@@ -281,4 +280,9 @@ pub fn open_external_url(url: String) -> AppResult<()> {
     }
 
     Ok(())
+}
+
+#[tauri::command]
+pub fn open_external_url(url: String) -> AppResult<()> {
+    open_external_url_impl(&url)
 }

@@ -1,5 +1,6 @@
 import React, { useEffect, useRef, useState } from "react";
 import type { MeetingDetail, Speaker } from "../../types";
+import { api } from "../../lib";
 import {
   filterTranscriptSegments,
   findActiveSegmentId,
@@ -18,7 +19,12 @@ interface TranscriptTabProps {
   playbackTimeMs: number | null;
   isAudioPlaying: boolean;
   onSwitchToTranscript: () => void;
-  onRenameSpeaker: (speakerKey: string, newName: string) => Promise<void>;
+  onRenameSpeaker: (
+    speakerKey: string,
+    newName: string,
+    rememberVoice?: boolean
+  ) => Promise<void>;
+  onDismissSpeakerSuggestion?: (speakerKey: string) => Promise<void>;
   onAddSpeaker: (displayName: string) => Promise<Speaker | null>;
   onMergeSpeakers: (fromSpeakerKey: string, intoSpeakerKey: string) => Promise<void>;
   onUpdateSegment: (
@@ -37,6 +43,7 @@ export const TranscriptTab: React.FC<TranscriptTabProps> = ({
   isAudioPlaying,
   onSwitchToTranscript,
   onRenameSpeaker,
+  onDismissSpeakerSuggestion,
   onAddSpeaker,
   onMergeSpeakers,
   onUpdateSegment,
@@ -46,15 +53,32 @@ export const TranscriptTab: React.FC<TranscriptTabProps> = ({
   const [selectedSpeaker, setSelectedSpeaker] = useState<string | null>(null);
   const [transcriptSearch, setTranscriptSearch] = useState("");
   const [highlightedSegmentId, setHighlightedSegmentId] = useState<string | null>(null);
+  const [voiceprintReady, setVoiceprintReady] = useState(false);
 
   const transcriptEndRef = useRef<HTMLDivElement | null>(null);
   const segmentRefs = useRef<Map<string, HTMLDivElement>>(new Map());
+
+  useEffect(() => {
+    let cancelled = false;
+    api
+      .getVoiceprintStatus()
+      .then((ready) => {
+        if (!cancelled) setVoiceprintReady(ready);
+      })
+      .catch(() => {
+        if (!cancelled) setVoiceprintReady(false);
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [meeting.id]);
 
   const speakerEdit = useSpeakerEditing({
     meetingId: meeting.id,
     speakers: meeting.speakers,
     selectedSpeaker,
     setSelectedSpeaker,
+    voiceprintReady,
     onRenameSpeaker,
     onMergeSpeakers,
   });
@@ -128,6 +152,8 @@ export const TranscriptTab: React.FC<TranscriptTabProps> = ({
         selectedSpeaker={selectedSpeaker}
         editingSpeaker={speakerEdit.editingSpeaker}
         speakerDraft={speakerEdit.speakerDraft}
+        voiceprintReady={voiceprintReady}
+        rememberVoice={speakerEdit.rememberVoice}
         mergeTargets={speakerEdit.mergeTargets}
         effectiveMergeTarget={speakerEdit.effectiveMergeTarget}
         onChangeSearch={setTranscriptSearch}
@@ -135,10 +161,21 @@ export const TranscriptTab: React.FC<TranscriptTabProps> = ({
         onSelectSpeaker={setSelectedSpeaker}
         onStartEditSpeaker={speakerEdit.startEditSpeaker}
         onChangeSpeakerDraft={speakerEdit.setSpeakerDraft}
+        onChangeRememberVoice={speakerEdit.setRememberVoice}
         onChangeMergeTarget={speakerEdit.setMergeTargetKey}
         onSaveSpeaker={(e) => void speakerEdit.handleSaveSpeaker(e)}
         onMergeSpeaker={() => void speakerEdit.handleMergeSpeaker()}
         onCancelEditSpeaker={speakerEdit.cancelEditSpeaker}
+        onAcceptSuggestion={(sp) => {
+          if (sp.suggestedSpeakerName) {
+            void onRenameSpeaker(sp.speakerKey, sp.suggestedSpeakerName, true);
+          }
+        }}
+        onDismissSuggestion={(speakerKey) => {
+          if (onDismissSpeakerSuggestion) {
+            void onDismissSpeakerSuggestion(speakerKey);
+          }
+        }}
       />
 
       <div className="flex-1 overflow-y-auto px-3.5 py-3 space-y-3.5 pb-20">

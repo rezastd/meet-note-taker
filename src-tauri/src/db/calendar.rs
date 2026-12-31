@@ -128,6 +128,56 @@ impl Database {
         })
     }
 
+    /// Removes stale calendar events for `source` within `[window_start, window_end)`
+    /// whose `external_id` is absent from `active_external_ids`.
+    pub fn reconcile_calendar_events_for_source(
+        &self,
+        source: &str,
+        window_start_rfc3339: &str,
+        window_end_rfc3339: &str,
+        active_external_ids: &[String],
+    ) -> AppResult<usize> {
+        let active: std::collections::HashSet<&str> =
+            active_external_ids.iter().map(String::as_str).collect();
+        self.with_write(|conn| {
+            let tx = conn.transaction()?;
+            let stale_ids: Vec<String> = {
+                let mut stmt = tx.prepare(
+                    "SELECT id, external_id FROM calendar_events
+                     WHERE source = ?1 AND start_at >= ?2 AND start_at < ?3",
+                )?;
+                let rows = stmt.query_map(
+                    params![source, window_start_rfc3339, window_end_rfc3339],
+                    |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?)),
+                )?;
+                let mut ids = Vec::new();
+                for row in rows {
+                    let (id, ext_id) = row?;
+                    if !active.contains(ext_id.as_str()) {
+                        ids.push(id);
+                    }
+                }
+                ids
+            };
+            let mut deleted = 0usize;
+            for id in stale_ids {
+                deleted += tx.execute("DELETE FROM calendar_events WHERE id = ?1", params![id])?;
+            }
+            tx.commit()?;
+            Ok(deleted)
+        })
+    }
+
+    pub fn delete_calendar_events_by_source(&self, source: &str) -> AppResult<usize> {
+        self.with_write(|conn| {
+            let deleted = conn.execute(
+                "DELETE FROM calendar_events WHERE source = ?1",
+                params![source],
+            )?;
+            Ok(deleted)
+        })
+    }
+
     /// Finds the calendar event whose window `[start, end]` surrounds `at`
     /// (with the caller-supplied tolerance already applied to the bounds):
     /// the latest-starting event with `start_at <= at_upper` and

@@ -670,6 +670,7 @@ export function App() {
             isOpen={isDrawerOpen}
             onClose={() => setIsDrawerOpen(false)}
             onRenameSpeaker={meetingActions.handleRenameSpeaker}
+            onDismissSpeakerSuggestion={meetingActions.handleDismissSpeakerSuggestion}
             onAddSpeaker={meetingActions.handleAddSpeaker}
             onMergeSpeakers={meetingActions.handleMergeSpeakers}
             onUpdateSegment={meetingActions.handleUpdateSegment}

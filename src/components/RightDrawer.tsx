@@ -9,7 +9,12 @@ interface RightDrawerProps {
   meeting: MeetingDetail;
   isOpen: boolean;
   onClose: () => void;
-  onRenameSpeaker: (speakerKey: string, newName: string) => Promise<void>;
+  onRenameSpeaker: (
+    speakerKey: string,
+    newName: string,
+    rememberVoice?: boolean
+  ) => Promise<void>;
+  onDismissSpeakerSuggestion?: (speakerKey: string) => Promise<void>;
   onAddSpeaker: (displayName: string) => Promise<Speaker | null>;
   onMergeSpeakers: (fromSpeakerKey: string, intoSpeakerKey: string) => Promise<void>;
   onUpdateSegment: (
@@ -49,6 +54,7 @@ export const RightDrawer: React.FC<RightDrawerProps> = ({
   isOpen,
   onClose,
   onRenameSpeaker,
+  onDismissSpeakerSuggestion,
   onAddSpeaker,
   onMergeSpeakers,
   onUpdateSegment,
@@ -169,6 +175,7 @@ export const RightDrawer: React.FC<RightDrawerProps> = ({
           isAudioPlaying={isAudioPlaying}
           onSwitchToTranscript={() => setTab("transcript")}
           onRenameSpeaker={onRenameSpeaker}
+          onDismissSpeakerSuggestion={onDismissSpeakerSuggestion}
           onAddSpeaker={onAddSpeaker}
           onMergeSpeakers={onMergeSpeakers}
           onUpdateSegment={onUpdateSegment}

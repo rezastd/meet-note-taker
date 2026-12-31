@@ -55,6 +55,19 @@ pub struct AppSettings {
     /// Saved physical window coordinates for the floating Mini Call Pill.
     pub mini_pill_x: String,
     pub mini_pill_y: String,
+    /// Embedding backend policy ("auto" | "local" | "provider" | "off").
+    pub embedding_backend: String,
+    /// Bring-your-own OAuth client IDs for Google & Microsoft calendars.
+    pub calendar_google_client_id: String,
+    pub calendar_ms_client_id: String,
+    /// Whether OAuth token bundles are present in the OS keychain.
+    pub calendar_google_connected: bool,
+    pub calendar_ms_connected: bool,
+    /// Whether an optional Google OAuth client secret is stored in the OS keychain.
+    pub calendar_google_has_secret: bool,
+    /// Cached account display email for connected OAuth calendars.
+    pub calendar_google_account: String,
+    pub calendar_ms_account: String,
 }
 
 pub(super) fn seed_default_settings(conn: &Connection) -> AppResult<()> {
@@ -98,6 +111,7 @@ pub(super) fn seed_default_settings(conn: &Connection) -> AppResult<()> {
         ("backup_interval", "manual"),
         ("backup_last_at", ""),
         ("embedding_model", ""),
+        ("embedding_backend", "auto"),
         ("action_reminders_enabled", "true"),
         ("action_reminder_last_date", ""),
         ("global_shortcut_record", "CommandOrControl+Shift+R"),
@@ -106,6 +120,10 @@ pub(super) fn seed_default_settings(conn: &Connection) -> AppResult<()> {
         ("mini_pill_mode", "auto_unfocused"),
         ("mini_pill_x", ""),
         ("mini_pill_y", ""),
+        ("calendar_google_client_id", ""),
+        ("calendar_ms_client_id", ""),
+        ("calendar_google_account", ""),
+        ("calendar_ms_account", ""),
     ];
 
     for (k, v) in defaults {
@@ -173,6 +191,7 @@ impl Database {
             calendar_has_ics_url: crate::security::has_api_key("calendar_ics_url"),
             backup_last_at: get("backup_last_at", ""),
             embedding_model: get("embedding_model", ""),
+            embedding_backend: get("embedding_backend", "auto"),
             action_reminders_enabled: get_bool("action_reminders_enabled", true),
             action_reminder_last_date: get("action_reminder_last_date", ""),
             global_shortcut_record: get("global_shortcut_record", "CommandOrControl+Shift+R"),
@@ -181,13 +200,23 @@ impl Database {
             mini_pill_mode: get("mini_pill_mode", "auto_unfocused"),
             mini_pill_x: get("mini_pill_x", ""),
             mini_pill_y: get("mini_pill_y", ""),
+            calendar_google_client_id: get("calendar_google_client_id", ""),
+            calendar_ms_client_id: get("calendar_ms_client_id", ""),
+            calendar_google_connected: crate::security::has_api_key("calendar_google_tokens"),
+            calendar_ms_connected: crate::security::has_api_key("calendar_ms_tokens"),
+            calendar_google_has_secret: crate::security::has_api_key(
+                "calendar_google_client_secret",
+            ),
+            calendar_google_account: get("calendar_google_account", ""),
+            calendar_ms_account: get("calendar_ms_account", ""),
         })
     }
 
     pub fn update_settings(&self, patch: HashMap<String, String>) -> AppResult<AppSettings> {
         self.with_write(|conn| {
             for (k, v) in patch {
-                if k == "stt_api_key" || k == "llm_api_key" {
+                if k == "stt_api_key" || k == "llm_api_key" || k == "calendar_google_client_secret"
+                {
                     crate::security::set_api_key(&k, &v)?;
                     continue;
                 }

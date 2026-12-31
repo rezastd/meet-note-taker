@@ -53,41 +53,79 @@ function SpeakerPills({
   selectedSpeaker,
   onToggleSpeaker,
   onStartEditSpeaker,
+  onAcceptSuggestion,
+  onDismissSuggestion,
 }: {
   speakers: Speaker[];
   selectedSpeaker: string | null;
   onToggleSpeaker: (speakerKey: string | null) => void;
   onStartEditSpeaker: (sp: Speaker) => void;
+  onAcceptSuggestion?: (sp: Speaker) => void;
+  onDismissSuggestion?: (speakerKey: string) => void;
 }) {
   return (
     <div className="flex flex-wrap items-center gap-1.5">
       {speakers.map((sp) => {
         const active = selectedSpeaker === sp.speakerKey;
+        const suggestion = sp.suggestedSpeakerName?.trim();
         return (
-          <div
-            key={sp.id}
-            className="inline-flex items-center gap-1 rounded-full px-2 py-0.5 text-[12px] border"
-            style={{
-              backgroundColor: active ? "var(--bg-active)" : "var(--bg-canvas)",
-              borderColor: active ? "var(--accent)" : "var(--border-hairline)",
-            }}
-          >
-            <button
-              type="button"
-              onClick={() => onToggleSpeaker(active ? null : sp.speakerKey)}
-              className="inline-flex items-center gap-1.5 cursor-pointer"
+          <div key={sp.id} className="inline-flex items-center gap-1">
+            <div
+              className="inline-flex items-center gap-1 rounded-full px-2 py-0.5 text-[12px] border"
+              style={{
+                backgroundColor: active ? "var(--bg-active)" : "var(--bg-canvas)",
+                borderColor: active ? "var(--accent)" : "var(--border-hairline)",
+              }}
             >
-              <span className="w-2 h-2 rounded-full" style={{ backgroundColor: sp.color }} />
-              <span>{sp.displayName}</span>
-            </button>
-            <button
-              type="button"
-              title={`Rename ${sp.displayName}`}
-              onClick={() => onStartEditSpeaker(sp)}
-              className="p-0.5 opacity-60 hover:opacity-100 cursor-pointer"
-            >
-              <Edit2 className="w-2.5 h-2.5" />
-            </button>
+              <button
+                type="button"
+                onClick={() => onToggleSpeaker(active ? null : sp.speakerKey)}
+                className="inline-flex items-center gap-1.5 cursor-pointer"
+              >
+                <span className="w-2 h-2 rounded-full" style={{ backgroundColor: sp.color }} />
+                <span>{sp.displayName}</span>
+              </button>
+              <button
+                type="button"
+                title={`Rename ${sp.displayName}`}
+                onClick={() => onStartEditSpeaker(sp)}
+                className="p-0.5 opacity-60 hover:opacity-100 cursor-pointer"
+              >
+                <Edit2 className="w-2.5 h-2.5" />
+              </button>
+            </div>
+            {suggestion && (
+              <div
+                className="inline-flex items-center rounded-full border text-[11px] overflow-hidden"
+                style={{
+                  backgroundColor: "var(--accent-subtle)",
+                  borderColor: "var(--accent)",
+                  color: "var(--accent)",
+                }}
+              >
+                <button
+                  type="button"
+                  onClick={() => onAcceptSuggestion?.(sp)}
+                  title={
+                    sp.suggestedConfidence
+                      ? `Accept voice match (${Math.round(sp.suggestedConfidence * 100)}%)`
+                      : `Rename ${sp.displayName} to ${suggestion}`
+                  }
+                  className="px-2 py-0.5 font-medium cursor-pointer"
+                >
+                  {suggestion}?
+                </button>
+                <button
+                  type="button"
+                  onClick={() => onDismissSuggestion?.(sp.speakerKey)}
+                  aria-label={`Dismiss suggestion ${suggestion}`}
+                  title="Dismiss suggestion"
+                  className="pr-1.5 pl-0.5 py-0.5 opacity-75 hover:opacity-100 cursor-pointer"
+                >
+                  <X className="w-2.5 h-2.5" />
+                </button>
+              </div>
+            )}
           </div>
         );
       })}
@@ -96,59 +134,85 @@ function SpeakerPills({
 }
 
 function SpeakerEditorForm({
+  editingSpeaker,
   speakerDraft,
+  voiceprintReady,
+  rememberVoice,
   mergeTargets,
   effectiveMergeTarget,
   onChangeDraft,
+  onChangeRememberVoice,
   onChangeMergeTarget,
   onSave,
   onMerge,
   onCancel,
 }: {
+  editingSpeaker: Speaker;
   speakerDraft: string;
+  voiceprintReady: boolean;
+  rememberVoice: boolean;
   mergeTargets: Speaker[];
   effectiveMergeTarget: string;
   onChangeDraft: (val: string) => void;
+  onChangeRememberVoice?: (val: boolean) => void;
   onChangeMergeTarget: (key: string) => void;
   onSave: (e: React.FormEvent) => void;
   onMerge: () => void;
   onCancel: () => void;
 }) {
+  const showRemember = voiceprintReady && editingSpeaker.speakerKey !== "you";
+
   return (
     <div className="space-y-1.5 pt-1">
-      <form onSubmit={onSave} className="flex items-center gap-1.5">
-        <input
-          type="text"
-          autoFocus
-          value={speakerDraft}
-          onChange={(e) => onChangeDraft(e.target.value)}
-          placeholder="Speaker name"
-          className="flex-1 min-w-0 px-2 py-1 text-[12.5px] rounded-md border outline-none"
-          style={{
-            backgroundColor: "var(--bg-canvas)",
-            borderColor: "var(--accent)",
-          }}
-        />
-        <button
-          type="submit"
-          title="Save speaker name"
-          className="p-1.5 rounded-md cursor-pointer"
-          style={{
-            backgroundColor: "var(--accent)",
-            color: "var(--accent-ink)",
-          }}
-        >
-          <Check className="w-3.5 h-3.5" />
-        </button>
-        <button
-          type="button"
-          onClick={onCancel}
-          title="Cancel"
-          className="p-1.5 rounded-md cursor-pointer"
-          style={{ color: "var(--ink-muted)" }}
-        >
-          <X className="w-3.5 h-3.5" />
-        </button>
+      <form onSubmit={onSave} className="space-y-1.5">
+        <div className="flex items-center gap-1.5">
+          <input
+            type="text"
+            autoFocus
+            value={speakerDraft}
+            onChange={(e) => onChangeDraft(e.target.value)}
+            placeholder="Speaker name"
+            className="flex-1 min-w-0 px-2 py-1 text-[12.5px] rounded-md border outline-none"
+            style={{
+              backgroundColor: "var(--bg-canvas)",
+              borderColor: "var(--accent)",
+            }}
+          />
+          <button
+            type="submit"
+            title="Save speaker name"
+            className="p-1.5 rounded-md cursor-pointer"
+            style={{
+              backgroundColor: "var(--accent)",
+              color: "var(--accent-ink)",
+            }}
+          >
+            <Check className="w-3.5 h-3.5" />
+          </button>
+          <button
+            type="button"
+            onClick={onCancel}
+            title="Cancel"
+            className="p-1.5 rounded-md cursor-pointer"
+            style={{ color: "var(--ink-muted)" }}
+          >
+            <X className="w-3.5 h-3.5" />
+          </button>
+        </div>
+
+        {showRemember && (
+          <label
+            className="flex items-center gap-1.5 text-[11.5px] cursor-pointer select-none"
+            style={{ color: "var(--ink-secondary)" }}
+          >
+            <input
+              type="checkbox"
+              checked={rememberVoice}
+              onChange={(e) => onChangeRememberVoice?.(e.target.checked)}
+            />
+            Remember voice offline
+          </label>
+        )}
       </form>
 
       {mergeTargets.length > 0 && (
@@ -199,6 +263,8 @@ interface SpeakerBarProps {
   selectedSpeaker: string | null;
   editingSpeaker: Speaker | null;
   speakerDraft: string;
+  voiceprintReady?: boolean;
+  rememberVoice?: boolean;
   mergeTargets: Speaker[];
   effectiveMergeTarget: string;
   onChangeSearch: (val: string) => void;
@@ -206,10 +272,13 @@ interface SpeakerBarProps {
   onSelectSpeaker: (key: string | null) => void;
   onStartEditSpeaker: (sp: Speaker) => void;
   onChangeSpeakerDraft: (val: string) => void;
+  onChangeRememberVoice?: (val: boolean) => void;
   onChangeMergeTarget: (key: string) => void;
   onSaveSpeaker: (e: React.FormEvent) => void;
   onMergeSpeaker: () => void;
   onCancelEditSpeaker: () => void;
+  onAcceptSuggestion?: (sp: Speaker) => void;
+  onDismissSuggestion?: (speakerKey: string) => void;
 }
 
 export const SpeakerBar: React.FC<SpeakerBarProps> = ({
@@ -220,6 +289,8 @@ export const SpeakerBar: React.FC<SpeakerBarProps> = ({
   selectedSpeaker,
   editingSpeaker,
   speakerDraft,
+  voiceprintReady = false,
+  rememberVoice = false,
   mergeTargets,
   effectiveMergeTarget,
   onChangeSearch,
@@ -227,10 +298,13 @@ export const SpeakerBar: React.FC<SpeakerBarProps> = ({
   onSelectSpeaker,
   onStartEditSpeaker,
   onChangeSpeakerDraft,
+  onChangeRememberVoice,
   onChangeMergeTarget,
   onSaveSpeaker,
   onMergeSpeaker,
   onCancelEditSpeaker,
+  onAcceptSuggestion,
+  onDismissSuggestion,
 }) => {
   const canRetranscribe = Boolean(meeting.audioPath && meeting.status !== "recording");
   const isTranscribing = meeting.status === "transcribing";
@@ -286,15 +360,21 @@ export const SpeakerBar: React.FC<SpeakerBarProps> = ({
           selectedSpeaker={selectedSpeaker}
           onToggleSpeaker={onSelectSpeaker}
           onStartEditSpeaker={onStartEditSpeaker}
+          onAcceptSuggestion={onAcceptSuggestion}
+          onDismissSuggestion={onDismissSuggestion}
         />
       )}
 
       {editingSpeaker && (
         <SpeakerEditorForm
+          editingSpeaker={editingSpeaker}
           speakerDraft={speakerDraft}
+          voiceprintReady={voiceprintReady}
+          rememberVoice={rememberVoice}
           mergeTargets={mergeTargets}
           effectiveMergeTarget={effectiveMergeTarget}
           onChangeDraft={onChangeSpeakerDraft}
+          onChangeRememberVoice={onChangeRememberVoice}
           onChangeMergeTarget={onChangeMergeTarget}
           onSave={onSaveSpeaker}
           onMerge={onMergeSpeaker}

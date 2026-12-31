@@ -35,7 +35,15 @@ function makeForm(overrides: Partial<AppSettings> = {}): AppSettings {
     backupInterval: "manual",
     backupLastAt: "",
     embeddingModel: "",
+    embeddingBackend: "auto",
     calendarHasIcsUrl: false,
+    calendarGoogleClientId: "",
+    calendarMsClientId: "",
+    calendarGoogleConnected: false,
+    calendarMsConnected: false,
+    calendarGoogleHasSecret: false,
+    calendarGoogleAccount: "",
+    calendarMsAccount: "",
     actionRemindersEnabled: true,
     actionReminderLastDate: "",
     globalShortcutRecord: "CommandOrControl+Shift+R",
@@ -85,5 +93,37 @@ describe("PrivacyTab backup section", () => {
       await screen.findByRole("button", { name: "Restart Folio to reload" }),
     ).toBeTruthy();
     expect(screen.getByText(/Restored backup from/)).toBeTruthy();
+  });
+
+  it("lists, deletes one, and clears all offline voice profiles", async () => {
+    const { api } = await import("../../lib");
+    const listSpy = vi.spyOn(api, "listVoiceProfiles").mockResolvedValue([
+      { id: "vp-a", displayName: "Elena", sampleCount: 3, updatedAt: "2026-12-31T00:00:00Z" },
+      { id: "vp-b", displayName: "Marcus", sampleCount: 1, updatedAt: "2026-12-31T00:00:00Z" },
+    ]);
+    const deleteSpy = vi.spyOn(api, "deleteVoiceProfile").mockResolvedValue(true);
+    const deleteAllSpy = vi.spyOn(api, "deleteAllVoiceProfiles").mockResolvedValue(1);
+
+    try {
+      render(<PrivacyTab form={makeForm()} onChangeForm={vi.fn()} />);
+
+      expect(await screen.findByText("Elena")).toBeTruthy();
+      expect(screen.getByText("3 samples")).toBeTruthy();
+      expect(screen.getByText("Marcus")).toBeTruthy();
+      expect(screen.getByText("1 sample")).toBeTruthy();
+
+      fireEvent.click(screen.getByRole("button", { name: "Delete Elena voice profile" }));
+      expect(deleteSpy).toHaveBeenCalledWith("vp-a");
+      expect(await screen.findByText("Marcus")).toBeTruthy();
+      expect(screen.queryByText("Elena")).toBeNull();
+
+      fireEvent.click(screen.getByRole("button", { name: "Delete all" }));
+      expect(deleteAllSpy).toHaveBeenCalledTimes(1);
+      expect(await screen.findByText("No saved voice profiles yet.")).toBeTruthy();
+    } finally {
+      listSpy.mockRestore();
+      deleteSpy.mockRestore();
+      deleteAllSpy.mockRestore();
+    }
   });
 });

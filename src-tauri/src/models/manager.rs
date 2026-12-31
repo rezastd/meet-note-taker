@@ -211,6 +211,43 @@ pub fn resolve_diarization_models(app_data_dir: &Path) -> Option<(PathBuf, PathB
     }
 }
 
+pub fn resolve_speaker_embedding_model(app_data_dir: &Path) -> Option<PathBuf> {
+    let emb = models_root(app_data_dir)
+        .join("diarization/3dspeaker_speech_eres2net_base_sv_zh-cn_3dspeaker_16k.onnx");
+    emb.is_file().then_some(emb)
+}
+
+pub fn resolve_sherpa_c_api_lib(app_data_dir: &Path) -> Option<PathBuf> {
+    let root = models_root(app_data_dir).join("bin").join("sherpa");
+    let names = if cfg!(target_os = "windows") {
+        &["sherpa-onnx-c-api.dll"][..]
+    } else if cfg!(target_os = "macos") {
+        &["libsherpa-onnx-c-api.dylib"][..]
+    } else {
+        &["libsherpa-onnx-c-api.so"][..]
+    };
+    find_executable_in_dir(&root, names)
+}
+
+pub fn is_voiceprint_extraction_ready(app_data_dir: &Path) -> bool {
+    resolve_sherpa_c_api_lib(app_data_dir).is_some()
+        && resolve_speaker_embedding_model(app_data_dir).is_some()
+}
+
+pub fn resolve_local_embedding_dir(app_data_dir: &Path) -> Option<PathBuf> {
+    let dir = models_root(app_data_dir)
+        .join("embeddings")
+        .join("multilingual-e5-small");
+    if dir.join("config.json").is_file()
+        && dir.join("tokenizer.json").is_file()
+        && dir.join("model.safetensors").is_file()
+    {
+        Some(dir)
+    } else {
+        None
+    }
+}
+
 fn which_in_path(bin: &str) -> Result<PathBuf, ()> {
     #[cfg(target_os = "macos")]
     {
@@ -259,6 +296,15 @@ pub fn list_model_statuses(app_data_dir: &Path) -> Vec<ModelStatus> {
                         p.is_some(),
                         p.map(|x| x.to_string_lossy().to_string()),
                         None,
+                    )
+                }
+                "embed-multilingual-e5-small" => {
+                    let p = resolve_local_embedding_dir(app_data_dir);
+                    let ok = p.is_some();
+                    (
+                        ok,
+                        p.map(|x| x.to_string_lossy().to_string()),
+                        ok.then_some("CPU (384-d)".to_string()),
                     )
                 }
                 _ => {
@@ -413,6 +459,23 @@ pub fn select_release_asset_for_os_with_gpu(
                 .iter()
                 .filter(|r| !r.draft && r.tag_name.starts_with('v'))
             {
+                if let Some(release_pkg) = rel.assets.iter().find(|a| {
+                    let n = a.name.to_ascii_lowercase();
+                    archive_type_for_name(&n).is_some()
+                        && n.contains(platform_needle)
+                        && n.contains("shared")
+                        && !n.contains("cuda")
+                        && !n.contains("directml")
+                        && !n.contains("no-tts")
+                        && !n.contains("-lib.")
+                        && !n.contains("debug")
+                        && !n.contains("minsizerel")
+                        && !n.contains("relwithdebinfo")
+                }) {
+                    if let Some(kind) = archive_type_for_name(&release_pkg.name) {
+                        return Some((release_pkg.browser_download_url.clone(), kind.to_string()));
+                    }
+                }
                 if let Some(preferred) = rel.assets.iter().find(|a| {
                     let n = a.name.to_ascii_lowercase();
                     archive_type_for_name(&n).is_some()
@@ -517,6 +580,84 @@ pub async fn download_artifact(
     let client = reqwest::Client::builder()
         .user_agent("Folio-MeetNoteTaker/0.1")
         .build()?;
+
+    if artifact.archive_type == "hf_e5_bundle" {
+        let dest_dir = root.join(&artifact.relative_path);
+        std::fs::create_dir_all(&dest_dir)?;
+        let bases = [
+            "https://huggingface.co/hale03/multilingual-e5-small-f16/resolve/main",
+            "https://huggingface.co/intfloat/multilingual-e5-small/resolve/main",
+        ];
+        let files = ["config.json", "tokenizer.json", "model.safetensors"];
+        let mut last_err = None;
+        let mut succeeded = false;
+
+        for base in bases {
+            let mut bundle_ok = true;
+            for file_name in files {
+                let url = format!("{base}/{file_name}");
+                enforce_network_policy(&url, strict_local_only)?;
+                let resp = match client.get(&url).send().await {
+                    Ok(r) if r.status().is_success() => r,
+                    Ok(r) => {
+                        last_err = Some(format!("HTTP {} downloading {url}", r.status()));
+                        bundle_ok = false;
+                        break;
+                    }
+                    Err(e) => {
+                        last_err = Some(format!("Failed downloading {url}: {e}"));
+                        bundle_ok = false;
+                        break;
+                    }
+                };
+
+                let total_bytes = resp.content_length();
+                let target_file = dest_dir.join(file_name);
+                let tmp_part = target_file.with_extension("part");
+                let mut file = File::create(&tmp_part)?;
+                let mut downloaded: u64 = 0;
+                let mut stream = resp.bytes_stream();
+                let mut last_reported: u64 = 0;
+                let report_stream = file_name == "model.safetensors";
+
+                while let Some(chunk) = stream.next().await {
+                    let bytes = chunk?;
+                    file.write_all(&bytes)?;
+                    downloaded += bytes.len() as u64;
+                    if report_stream && downloaded - last_reported >= 262_144 {
+                        last_reported = downloaded;
+                        emit(downloaded, total_bytes, "downloading", None);
+                    }
+                }
+                file.flush()?;
+                drop(file);
+                if target_file.exists() {
+                    let _ = std::fs::remove_file(&target_file);
+                }
+                std::fs::rename(&tmp_part, &target_file)?;
+                if report_stream {
+                    emit(downloaded, total_bytes, "completed", None);
+                }
+            }
+            if bundle_ok {
+                succeeded = true;
+                break;
+            }
+        }
+
+        if !succeeded {
+            let msg = last_err
+                .unwrap_or_else(|| "Failed to download Multilingual E5 Small model files.".into());
+            emit(0, None, "error", Some(msg.clone()));
+            return Err(AppError::Io(std::io::Error::other(msg)));
+        }
+
+        crate::llm::local_embed::invalidate_cached_embedder();
+        return list_model_statuses(app_data_dir)
+            .into_iter()
+            .find(|s| s.artifact.id == artifact_id)
+            .ok_or_else(|| AppError::NotFound(artifact_id.to_string()));
+    }
 
     let (download_url, resolved_archive_type) = if artifact.archive_type == "github_release" {
         let meta_resp = client
@@ -648,6 +789,9 @@ pub fn delete_artifact(app_data_dir: &Path, artifact_id: &str) -> AppResult<()> 
                 std::fs::remove_dir_all(parent)?;
             }
         }
+    }
+    if artifact_id == "embed-multilingual-e5-small" {
+        crate::llm::local_embed::invalidate_cached_embedder();
     }
     Ok(())
 }

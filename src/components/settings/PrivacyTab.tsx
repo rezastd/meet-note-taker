@@ -1,6 +1,6 @@
-import React, { useState } from "react";
-import { Lock } from "lucide-react";
-import type { AppSettings, BackupManifest } from "../../types";
+import React, { useEffect, useState } from "react";
+import { Lock, Trash2 } from "lucide-react";
+import type { AppSettings, BackupManifest, VoiceProfile } from "../../types";
 import { AUDIO_LANGUAGES, SUMMARY_LANGUAGES, api, isTauriEnv } from "../../lib";
 import { INPUT_STYLE } from "./constants";
 
@@ -31,6 +31,44 @@ export const PrivacyTab: React.FC<PrivacyTabProps> = ({
   const [needsPassphrase, setNeedsPassphrase] = useState(false);
   const [restorePassphrase, setRestorePassphrase] = useState("");
   const [restored, setRestored] = useState(false);
+
+  const [voiceProfiles, setVoiceProfiles] = useState<VoiceProfile[]>([]);
+  const [profilesError, setProfilesError] = useState<string | null>(null);
+
+  useEffect(() => {
+    let cancelled = false;
+    api
+      .listVoiceProfiles()
+      .then((list) => {
+        if (!cancelled) setVoiceProfiles(list);
+      })
+      .catch((err) => {
+        if (!cancelled) setProfilesError(errorText(err));
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, []);
+
+  const handleDeleteVoiceProfile = async (id: string) => {
+    setProfilesError(null);
+    try {
+      await api.deleteVoiceProfile(id);
+      setVoiceProfiles((prev) => prev.filter((p) => p.id !== id));
+    } catch (err) {
+      setProfilesError(errorText(err));
+    }
+  };
+
+  const handleDeleteAllVoiceProfiles = async () => {
+    setProfilesError(null);
+    try {
+      await api.deleteAllVoiceProfiles();
+      setVoiceProfiles([]);
+    } catch (err) {
+      setProfilesError(errorText(err));
+    }
+  };
 
   const handleCreateBackup = async () => {
     setBackupMessage(null);
@@ -383,6 +421,81 @@ export const PrivacyTab: React.FC<PrivacyTabProps> = ({
           <p className="text-[12.5px] m-0" style={{ color: "var(--recording)" }}>
             {backupError}
           </p>
+        )}
+      </div>
+
+      <div
+        className="space-y-3 p-3.5 rounded-xl border"
+        style={{ borderColor: "var(--border-hairline)" }}
+      >
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <div className="text-[14px] font-medium">Voice Profiles (Offline)</div>
+          {voiceProfiles.length > 0 && (
+            <button
+              type="button"
+              onClick={() => void handleDeleteAllVoiceProfiles()}
+              className="px-2.5 py-1 rounded-lg border text-[12px] cursor-pointer"
+              style={{
+                backgroundColor: "var(--bg-surface)",
+                borderColor: "var(--border-hairline)",
+                color: "var(--recording)",
+              }}
+            >
+              Delete all
+            </button>
+          )}
+        </div>
+        <p className="text-[12.5px] m-0" style={{ color: "var(--ink-secondary)" }}>
+          Local speaker voiceprints saved when you rename a speaker with &ldquo;Remember voice
+          offline&rdquo;. Stored strictly in your local SQLite database and never uploaded.
+        </p>
+
+        {profilesError && (
+          <p className="text-[12px] m-0" style={{ color: "var(--recording)" }}>
+            {profilesError}
+          </p>
+        )}
+
+        {voiceProfiles.length === 0 ? (
+          <p className="text-[12.5px] m-0" style={{ color: "var(--ink-muted)" }}>
+            No saved voice profiles yet.
+          </p>
+        ) : (
+          <ul className="space-y-1.5">
+            {voiceProfiles.map((profile) => (
+              <li
+                key={profile.id}
+                className="flex items-center justify-between gap-2 px-3 py-2 rounded-lg border"
+                style={{
+                  backgroundColor: "var(--bg-surface)",
+                  borderColor: "var(--border-hairline)",
+                }}
+              >
+                <div className="min-w-0">
+                  <div className="text-[13px] font-medium truncate">{profile.displayName}</div>
+                  <div className="text-[11.5px]" style={{ color: "var(--ink-muted)" }}>
+                    {profile.sampleCount}{" "}
+                    {profile.sampleCount === 1 ? "sample" : "samples"}
+                  </div>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => void handleDeleteVoiceProfile(profile.id)}
+                  aria-label={`Delete ${profile.displayName} voice profile`}
+                  title={`Delete ${profile.displayName}`}
+                  className="inline-flex items-center gap-1 px-2 py-1 rounded-md border text-[12px] cursor-pointer shrink-0"
+                  style={{
+                    backgroundColor: "var(--bg-canvas)",
+                    borderColor: "var(--border-hairline)",
+                    color: "var(--ink-secondary)",
+                  }}
+                >
+                  <Trash2 className="w-3.5 h-3.5" />
+                  Delete
+                </button>
+              </li>
+            ))}
+          </ul>
         )}
       </div>
     </section>

@@ -7,7 +7,7 @@ use std::path::PathBuf;
 
 /// Current SQLite schema version, stored in `PRAGMA user_version`.
 /// Bump when adding a migration in `apply_migrations`.
-pub const SCHEMA_VERSION: i64 = 6;
+pub const SCHEMA_VERSION: i64 = 7;
 
 /// v1 baseline schema (shared by fresh installs and legacy `user_version = 0`
 /// upgrades before `apply_migrations` runs 1 -> 2 -> ... -> SCHEMA_VERSION).
@@ -210,6 +210,19 @@ pub(super) const BOOKMARKS_TABLE_SQL: &str = "
                 ON meeting_bookmarks(meeting_id, timestamp_ms);
 ";
 
+/// Cross-meeting speaker voiceprint profiles introduced in schema v7.
+pub(super) const VOICE_PROFILES_TABLE_SQL: &str = "
+            CREATE TABLE IF NOT EXISTS voice_profiles (
+                id TEXT PRIMARY KEY,
+                display_name TEXT NOT NULL,
+                embedding BLOB NOT NULL,
+                sample_count INTEGER NOT NULL DEFAULT 1,
+                updated_at TEXT NOT NULL
+            );
+            CREATE UNIQUE INDEX IF NOT EXISTS idx_voice_profiles_name_nocase
+                ON voice_profiles(display_name COLLATE NOCASE);
+";
+
 impl Database {
     pub(super) fn schema_version(conn: &Connection) -> AppResult<i64> {
         Ok(conn.pragma_query_value(None, "user_version", |row| row.get(0))?)
@@ -224,20 +237,32 @@ impl Database {
         Ok(exists)
     }
 
-    fn ensure_calendar_event_id_column(conn: &Connection) -> AppResult<()> {
+    fn ensure_column(
+        conn: &Connection,
+        table: &str,
+        column: &str,
+        alter_sql: &str,
+    ) -> AppResult<()> {
         let has_column = {
-            let mut stmt = conn.prepare("PRAGMA table_info(meetings)")?;
+            let mut stmt = conn.prepare(&format!("PRAGMA table_info({table})"))?;
             let cols = stmt
                 .query_map([], |r| r.get::<_, String>(1))?
                 .collect::<Result<Vec<String>, _>>()?;
-            cols.iter().any(|c| c == "calendar_event_id")
+            cols.iter().any(|c| c == column)
         };
         if !has_column {
-            conn.execute_batch(
-                "ALTER TABLE meetings ADD COLUMN calendar_event_id TEXT REFERENCES calendar_events(id) ON DELETE SET NULL;",
-            )?;
+            conn.execute_batch(alter_sql)?;
         }
         Ok(())
+    }
+
+    fn ensure_calendar_event_id_column(conn: &Connection) -> AppResult<()> {
+        Self::ensure_column(
+            conn,
+            "meetings",
+            "calendar_event_id",
+            "ALTER TABLE meetings ADD COLUMN calendar_event_id TEXT REFERENCES calendar_events(id) ON DELETE SET NULL;",
+        )
     }
 
     pub(super) fn init_schema(&self) -> AppResult<()> {
@@ -328,6 +353,41 @@ PRAGMA foreign_keys = ON;",
                     conn.execute_batch(BOOKMARKS_TABLE_SQL)?;
                     conn.pragma_update(None, "user_version", 6)?;
                     version = 6;
+                }
+                6 => {
+                    conn.execute_batch(VOICE_PROFILES_TABLE_SQL)?;
+                    Self::ensure_column(
+                        conn,
+                        "speakers",
+                        "suggested_speaker_name",
+                        "ALTER TABLE speakers ADD COLUMN suggested_speaker_name TEXT;",
+                    )?;
+                    Self::ensure_column(
+                        conn,
+                        "speakers",
+                        "suggested_confidence",
+                        "ALTER TABLE speakers ADD COLUMN suggested_confidence REAL;",
+                    )?;
+                    Self::ensure_column(
+                        conn,
+                        "speakers",
+                        "voice_embedding",
+                        "ALTER TABLE speakers ADD COLUMN voice_embedding BLOB;",
+                    )?;
+                    Self::ensure_column(
+                        conn,
+                        "chunks",
+                        "embedding_model",
+                        "ALTER TABLE chunks ADD COLUMN embedding_model TEXT;",
+                    )?;
+                    Self::ensure_column(
+                        conn,
+                        "chunks",
+                        "embedding_dim",
+                        "ALTER TABLE chunks ADD COLUMN embedding_dim INTEGER;",
+                    )?;
+                    conn.pragma_update(None, "user_version", 7)?;
+                    version = 7;
                 }
                 _ => {
                     return Err(AppError::InvalidState(format!(

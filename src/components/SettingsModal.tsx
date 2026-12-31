@@ -287,6 +287,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
           {tab === "calendar" && (
             <CalendarTab
               form={form}
+              onChangeForm={setForm}
               onPickCalendarFile={handlePickCalendarFile}
               onCalendarChanged={async () => {
                 onSettingsUpdated(await api.getSettings());

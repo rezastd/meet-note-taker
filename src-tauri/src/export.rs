@@ -926,6 +926,8 @@ mod tests {
                 speaker_key: "you".into(),
                 display_name: "Alex".into(),
                 color: "#1F5E4B".into(),
+                suggested_speaker_name: None,
+                suggested_confidence: None,
             }],
             segments: vec![TranscriptSegment {
                 id: "seg1".into(),
@@ -1074,6 +1076,8 @@ mod tests {
                 speaker_key: "you".into(),
                 display_name: "Alex".into(),
                 color: "#1F5E4B".into(),
+                suggested_speaker_name: None,
+                suggested_confidence: None,
             }],
             segments: vec![TranscriptSegment {
                 id: "seg1".into(),

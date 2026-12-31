@@ -129,3 +129,35 @@ pub fn get_meeting_brief(
 ) -> AppResult<Option<calendar::MeetingBrief>> {
     calendar::find_meeting_brief(&state.db, &event_id)
 }
+
+#[tauri::command]
+pub async fn connect_calendar_oauth(
+    state: State<'_, AppState>,
+    provider: String,
+    client_id: Option<String>,
+    client_secret: Option<String>,
+) -> AppResult<crate::calendar_oauth::OAuthConnectResult> {
+    let parsed = crate::calendar_oauth::OAuthProvider::parse(&provider)?;
+    crate::calendar_oauth::connect_oauth_calendar(&state.db, parsed, client_id, client_secret).await
+}
+
+#[tauri::command]
+pub async fn sync_calendar_oauth(state: State<'_, AppState>, provider: String) -> AppResult<usize> {
+    let parsed = crate::calendar_oauth::OAuthProvider::parse(&provider)?;
+    crate::calendar_oauth::sync_oauth_calendar(&state.db, parsed).await
+}
+
+#[tauri::command]
+pub async fn disconnect_calendar_oauth(
+    state: State<'_, AppState>,
+    provider: String,
+    clear_events: Option<bool>,
+) -> AppResult<usize> {
+    let parsed = crate::calendar_oauth::OAuthProvider::parse(&provider)?;
+    crate::calendar_oauth::disconnect_oauth_calendar(
+        &state.db,
+        parsed,
+        clear_events.unwrap_or(false),
+    )
+    .await
+}

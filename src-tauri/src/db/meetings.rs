@@ -34,6 +34,8 @@ pub struct Speaker {
     pub speaker_key: String,
     pub display_name: String,
     pub color: String,
+    pub suggested_speaker_name: Option<String>,
+    pub suggested_confidence: Option<f32>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -405,7 +407,8 @@ impl Database {
             let mut detail = row;
 
             let mut sp_stmt = conn.prepare(
-                "SELECT id, meeting_id, speaker_key, display_name, color FROM speakers WHERE meeting_id = ?1 ORDER BY speaker_key ASC",
+                "SELECT id, meeting_id, speaker_key, display_name, color, suggested_speaker_name, suggested_confidence
+                 FROM speakers WHERE meeting_id = ?1 ORDER BY speaker_key ASC",
             )?;
             let sp_rows = sp_stmt.query_map(params![id], |r| {
                 Ok(Speaker {
@@ -414,6 +417,8 @@ impl Database {
                     speaker_key: r.get(2)?,
                     display_name: r.get(3)?,
                     color: r.get(4)?,
+                    suggested_speaker_name: r.get(5)?,
+                    suggested_confidence: r.get(6)?,
                 })
             })?;
             for s in sp_rows {
@@ -628,7 +633,8 @@ impl Database {
         self.with_write(|conn| {
             if let Some(existing) = conn
                 .query_row(
-                    "SELECT id, meeting_id, speaker_key, display_name, color FROM speakers WHERE meeting_id = ?1 AND speaker_key = ?2",
+                    "SELECT id, meeting_id, speaker_key, display_name, color, suggested_speaker_name, suggested_confidence
+                     FROM speakers WHERE meeting_id = ?1 AND speaker_key = ?2",
                     params![meeting_id, speaker_key],
                     |r| {
                         Ok(Speaker {
@@ -637,6 +643,8 @@ impl Database {
                             speaker_key: r.get(2)?,
                             display_name: r.get(3)?,
                             color: r.get(4)?,
+                            suggested_speaker_name: r.get(5)?,
+                            suggested_confidence: r.get(6)?,
                         })
                     },
                 )
@@ -651,6 +659,8 @@ impl Database {
                 speaker_key: speaker_key.to_string(),
                 display_name: default_display_name.to_string(),
                 color: speaker_color_for_key(speaker_key),
+                suggested_speaker_name: None,
+                suggested_confidence: None,
             };
             conn.execute(
                 "INSERT INTO speakers (id, meeting_id, speaker_key, display_name, color) VALUES (?1, ?2, ?3, ?4, ?5)",
@@ -672,11 +682,14 @@ impl Database {
                 return Err(AppError::InvalidState("Speaker name cannot be empty".into()));
             }
             conn.execute(
-                "UPDATE speakers SET display_name = ?1 WHERE meeting_id = ?2 AND speaker_key = ?3",
+                "UPDATE speakers
+                 SET display_name = ?1, suggested_speaker_name = NULL, suggested_confidence = NULL
+                 WHERE meeting_id = ?2 AND speaker_key = ?3",
                 params![trimmed, meeting_id, speaker_key],
             )?;
             let mut stmt = conn.prepare(
-                "SELECT id, meeting_id, speaker_key, display_name, color FROM speakers WHERE meeting_id = ?1 ORDER BY speaker_key ASC",
+                "SELECT id, meeting_id, speaker_key, display_name, color, suggested_speaker_name, suggested_confidence
+                 FROM speakers WHERE meeting_id = ?1 ORDER BY speaker_key ASC",
             )?;
             let rows = stmt.query_map(params![meeting_id], |r| {
                 Ok(Speaker {
@@ -685,6 +698,8 @@ impl Database {
                     speaker_key: r.get(2)?,
                     display_name: r.get(3)?,
                     color: r.get(4)?,
+                    suggested_speaker_name: r.get(5)?,
+                    suggested_confidence: r.get(6)?,
                 })
             })?;
             let mut out = Vec::new();
@@ -743,6 +758,8 @@ impl Database {
                 speaker_key: speaker_key.clone(),
                 display_name: trimmed.to_string(),
                 color: speaker_color_for_key(&speaker_key),
+                suggested_speaker_name: None,
+                suggested_confidence: None,
             };
             conn.execute(
                 "INSERT INTO speakers (id, meeting_id, speaker_key, display_name, color) VALUES (?1, ?2, ?3, ?4, ?5)",

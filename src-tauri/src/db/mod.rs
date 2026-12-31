@@ -6,6 +6,7 @@ mod meetings;
 mod migrations;
 mod settings;
 mod sync;
+mod voice_profiles;
 
 #[cfg(test)]
 mod tests;
@@ -23,6 +24,7 @@ pub use meetings::{
 pub use migrations::SCHEMA_VERSION;
 pub use settings::AppSettings;
 pub use sync::{sync_secret_slot, MeetingSyncState, SyncTarget, SyncTargetInput};
+pub use voice_profiles::{VoiceProfile, VoiceProfileRecord};
 
 use crate::error::AppResult;
 use rusqlite::{params, Connection, OpenFlags};

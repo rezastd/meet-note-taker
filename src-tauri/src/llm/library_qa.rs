@@ -13,9 +13,14 @@ use chrono::{DateTime, Utc};
 use reqwest::blocking::Client;
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
+use std::path::{Path, PathBuf};
 use std::time::Duration;
+use tauri::{AppHandle, Emitter};
 
 use crate::db::{ChunkDraft, ChunkHit, Database, LibraryCitation, MeetingDetail};
+use crate::error::AppResult;
+use crate::llm::local_embed::{embed_with_local_model, EmbedKind, LOCAL_EMBED_TAG};
+use crate::models::manager::resolve_local_embedding_dir;
 
 const TRANSCRIPT_WINDOW_MS: i64 = 45_000;
 const NOTES_CHUNK_CHARS: usize = 1500;
@@ -23,9 +28,110 @@ const NOTES_CHUNK_OVERLAP: usize = 200;
 const MAX_PROMPT_CHARS: usize = 24_000;
 const RRF_K: f64 = 60.0;
 
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum EmbeddingStrategy {
+    LocalCandle {
+        model_dir: PathBuf,
+        model_tag: String,
+    },
+    ProviderApi {
+        model: String,
+        model_tag: String,
+    },
+    Bm25Only,
+}
+
+impl EmbeddingStrategy {
+    pub fn backend_label(&self) -> &'static str {
+        match self {
+            EmbeddingStrategy::LocalCandle { .. } => "local",
+            EmbeddingStrategy::ProviderApi { .. } => "provider",
+            EmbeddingStrategy::Bm25Only => "bm25",
+        }
+    }
+
+    pub fn model_tag(&self) -> Option<&str> {
+        match self {
+            EmbeddingStrategy::LocalCandle { model_tag, .. }
+            | EmbeddingStrategy::ProviderApi { model_tag, .. } => Some(model_tag.as_str()),
+            EmbeddingStrategy::Bm25Only => None,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ReindexSummary {
+    pub total_meetings: usize,
+    pub indexed_meetings: usize,
+    pub skipped_meetings: usize,
+    pub backend_used: String,
+    pub model_tag: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ReindexProgressPayload {
+    pub current: usize,
+    pub total: usize,
+    pub meeting_title: String,
+    pub backend_used: String,
+}
+
+/// Resolves which embedding backend to use for indexing or querying.
+/// `"auto"` prefers the downloaded pure-Rust Candle model, then falls back to
+/// the configured provider API (when allowed by `strict_local_only`), else BM25.
+pub fn resolve_embedding_strategy(
+    app_data_dir: &Path,
+    embedding_backend: &str,
+    provider: &str,
+    base_url: &str,
+    configured_model: &str,
+    strict_local_only: bool,
+) -> EmbeddingStrategy {
+    let local_dir = resolve_local_embedding_dir(app_data_dir);
+    let backend = embedding_backend.trim().to_ascii_lowercase();
+    let allow_provider = !strict_local_only || provider_is_loopback(provider, base_url);
+    let provider_strategy = || {
+        if !allow_provider {
+            return EmbeddingStrategy::Bm25Only;
+        }
+        match embedding_model_for(provider, "", configured_model) {
+            Some(model) => EmbeddingStrategy::ProviderApi {
+                model_tag: format!("{provider}:{model}"),
+                model,
+            },
+            None => EmbeddingStrategy::Bm25Only,
+        }
+    };
+
+    match backend.as_str() {
+        "off" => EmbeddingStrategy::Bm25Only,
+        "local" => match local_dir {
+            Some(model_dir) => EmbeddingStrategy::LocalCandle {
+                model_dir,
+                model_tag: LOCAL_EMBED_TAG.to_string(),
+            },
+            None => EmbeddingStrategy::Bm25Only,
+        },
+        "provider" => provider_strategy(),
+        _ => match local_dir {
+            Some(model_dir) => EmbeddingStrategy::LocalCandle {
+                model_dir,
+                model_tag: LOCAL_EMBED_TAG.to_string(),
+            },
+            None => provider_strategy(),
+        },
+    }
+}
+
 /// Builds chunk drafts for one meeting from its detail record, attaching
-/// embeddings when the caller computed them (same order as the drafts).
-pub fn build_chunks(detail: &MeetingDetail, embeddings: Option<Vec<Vec<f32>>>) -> Vec<ChunkDraft> {
+/// embeddings and model metadata when the caller computed them (same order as the drafts).
+pub fn build_chunks(
+    detail: &MeetingDetail,
+    embeddings: Option<Vec<Vec<f32>>>,
+    embedding_model_tag: Option<&str>,
+) -> Vec<ChunkDraft> {
     let speaker_map: HashMap<&str, &str> = detail
         .speakers
         .iter()
@@ -59,6 +165,8 @@ pub fn build_chunks(detail: &MeetingDetail, embeddings: Option<Vec<Vec<f32>>>) -
     if let Some(vectors) = embeddings {
         for (draft, vector) in drafts.iter_mut().zip(vectors) {
             if !vector.is_empty() {
+                draft.embedding_dim = Some(vector.len() as i64);
+                draft.embedding_model = embedding_model_tag.map(str::to_string);
                 draft.embedding = Some(vector);
             }
         }
@@ -91,6 +199,8 @@ pub fn build_chunks_from(input: MeetingChunksInput) -> Vec<ChunkDraft> {
                         end_ms: Some(last_end),
                         text: text.trim().to_string(),
                         embedding: None,
+                        embedding_model: None,
+                        embedding_dim: None,
                     });
                     *window_start = *start;
                     text.clear();
@@ -109,6 +219,8 @@ pub fn build_chunks_from(input: MeetingChunksInput) -> Vec<ChunkDraft> {
                 end_ms: Some(last_end),
                 text: text.trim().to_string(),
                 embedding: None,
+                embedding_model: None,
+                embedding_dim: None,
             });
         }
     }
@@ -134,6 +246,8 @@ pub fn build_chunks_from(input: MeetingChunksInput) -> Vec<ChunkDraft> {
                     end_ms: None,
                     text: text.trim().to_string(),
                     embedding: None,
+                    embedding_model: None,
+                    embedding_dim: None,
                 });
             }
             if end == chars.len() {
@@ -238,15 +352,17 @@ pub fn embed_texts(
     api_key: Option<&str>,
     model: &str,
     texts: &[String],
+    strict_local_only: bool,
 ) -> Option<Vec<Vec<f32>>> {
     if texts.is_empty() {
         return Some(Vec::new());
     }
+    let url = format!("{}/embeddings", base_url.trim_end_matches('/'));
+    crate::security::enforce_network_policy(&url, strict_local_only).ok()?;
     let client = Client::builder()
         .timeout(Duration::from_secs(30))
         .build()
         .ok()?;
-    let url = format!("{}/embeddings", base_url.trim_end_matches('/'));
     let mut request = client
         .post(&url)
         .json(&serde_json::json!({ "model": model, "input": texts }));
@@ -269,55 +385,102 @@ pub fn embed_texts(
     Some(by_index.into_iter().map(|(_, emb)| emb).collect())
 }
 
-/// Retrieves the best chunks for a question, honoring the privacy rule.
+/// Ranks stored chunks against `query_vector` while strictly isolating vectors
+/// to the exact same `embedding_model` tag and vector dimension.
+pub fn rank_semantic_hits(
+    db: &Database,
+    query_vector: &[f32],
+    active_model_tag: &str,
+    limit: usize,
+) -> Option<Vec<ChunkHit>> {
+    let query_dim = query_vector.len() as i64;
+    if query_dim == 0 {
+        return Some(Vec::new());
+    }
+    let mut scored: Vec<(f32, ChunkHit)> = db
+        .list_all_chunks()
+        .ok()?
+        .into_iter()
+        .filter_map(|hit| {
+            if hit.embedding_model.as_deref() != Some(active_model_tag) {
+                return None;
+            }
+            if hit.embedding_dim != Some(query_dim) {
+                return None;
+            }
+            let emb = hit.embedding.as_deref()?;
+            if emb.len() != query_vector.len() {
+                return None;
+            }
+            let score = cosine(query_vector, emb);
+            if score.is_finite() {
+                Some((score, hit))
+            } else {
+                None
+            }
+        })
+        .collect();
+    scored.sort_by(|a, b| b.0.partial_cmp(&a.0).unwrap_or(std::cmp::Ordering::Equal));
+    Some(scored.into_iter().take(limit).map(|(_, hit)| hit).collect())
+}
+
+/// Retrieves the best chunks for a question, honoring the privacy rule and
+/// strict embedding model/dimension isolation.
 #[allow(clippy::too_many_arguments)]
 pub fn retrieve(
     db: &Database,
+    app_data_dir: &Path,
     question: &str,
+    embedding_backend: &str,
     provider: &str,
     base_url: &str,
     api_key: Option<&str>,
-    embedding_model: Option<&str>,
+    configured_embedding_model: &str,
     strict_local_only: bool,
+    include_local_only: bool,
     limit: usize,
 ) -> Vec<ChunkHit> {
     let loopback = provider_is_loopback(provider, base_url);
-    let allow_remote_embed = !strict_local_only || loopback;
-    let allowed = |hit: &ChunkHit| loopback || !hit.local_only;
+    let allowed = |hit: &ChunkHit| include_local_only || loopback || !hit.local_only;
 
     let bm25 = match fts_query(question) {
         expr if expr.is_empty() => Vec::new(),
         expr => db.search_chunks_bm25(&expr, limit * 2).unwrap_or_default(),
     };
 
-    let semantic = embedding_model
-        .filter(|_| allow_remote_embed)
-        .and_then(|model| {
-            let query_embedding = embed_texts(base_url, api_key, model, &[question.to_string()])?;
-            let query_vector = query_embedding.into_iter().next()?;
-            let mut scored: Vec<(f32, ChunkHit)> = db
-                .list_all_chunks()
-                .ok()?
-                .into_iter()
-                .filter_map(|hit| {
-                    let emb = hit.embedding.as_deref()?;
-                    let score = cosine(&query_vector, emb);
-                    if score.is_finite() {
-                        Some((score, hit))
-                    } else {
-                        None
-                    }
-                })
-                .collect();
-            scored.sort_by(|a, b| b.0.partial_cmp(&a.0).unwrap_or(std::cmp::Ordering::Equal));
-            Some(
-                scored
-                    .into_iter()
-                    .take(limit * 2)
-                    .map(|(_, hit)| hit)
-                    .collect::<Vec<_>>(),
+    let strategy = resolve_embedding_strategy(
+        app_data_dir,
+        embedding_backend,
+        provider,
+        base_url,
+        configured_embedding_model,
+        strict_local_only,
+    );
+
+    let semantic = match strategy {
+        EmbeddingStrategy::LocalCandle {
+            model_dir,
+            model_tag,
+        } => {
+            let query_vec =
+                embed_with_local_model(&model_dir, &[question.to_string()], EmbedKind::Query)
+                    .ok()
+                    .and_then(|v| v.into_iter().next());
+            query_vec.and_then(|qv| rank_semantic_hits(db, &qv, &model_tag, limit * 2))
+        }
+        EmbeddingStrategy::ProviderApi { model, model_tag } => {
+            let query_vec = embed_texts(
+                base_url,
+                api_key,
+                &model,
+                &[question.to_string()],
+                strict_local_only,
             )
-        });
+            .and_then(|v| v.into_iter().next());
+            query_vec.and_then(|qv| rank_semantic_hits(db, &qv, &model_tag, limit * 2))
+        }
+        EmbeddingStrategy::Bm25Only => None,
+    };
 
     fuse_ranks(&bm25, semantic.as_deref().unwrap_or(&[]), limit)
         .into_iter()
@@ -345,28 +508,104 @@ fn meeting_date_label(created_at: &str, timezone: &str) -> String {
 }
 
 /// Convenience wrapper: loads settings + meeting, then rebuilds its chunks.
-pub fn rebuild_meeting_chunks_by_id(db: &Database, meeting_id: &str) {
+pub fn rebuild_meeting_chunks_by_id(db: &Database, app_data_dir: &Path, meeting_id: &str) {
     let Ok(detail) = db.get_meeting(meeting_id) else {
         return;
     };
     let Ok(settings) = db.get_settings() else {
         return;
     };
-    let model = embedding_model_for(
+    let strategy = resolve_embedding_strategy(
+        app_data_dir,
+        &settings.embedding_backend,
         &settings.llm_provider,
-        &settings.llm_model,
+        &settings.llm_base_url,
         &settings.embedding_model,
+        settings.strict_local_only,
     );
-    let api_key = crate::security::get_api_key("llm_api_key").ok().flatten();
-    rebuild_meeting_chunks(
+    let api_key = if matches!(strategy, EmbeddingStrategy::ProviderApi { .. }) {
+        crate::security::get_api_key("llm_api_key").ok().flatten()
+    } else {
+        None
+    };
+    rebuild_meeting_chunks_with_strategy(
         db,
         &detail,
+        &strategy,
         &settings.llm_provider,
         &settings.llm_base_url,
         api_key.as_deref(),
-        model.as_deref(),
         settings.strict_local_only,
     );
+}
+
+/// Re-indexes all non-recording meetings using the active embedding strategy,
+/// emitting `"reindex-progress"` events when an `AppHandle` is supplied.
+pub fn reindex_all_meetings(
+    app: Option<&AppHandle>,
+    db: &Database,
+    app_data_dir: &Path,
+) -> AppResult<ReindexSummary> {
+    let settings = db.get_settings()?;
+    let meetings = db.list_meetings(None)?;
+    let strategy = resolve_embedding_strategy(
+        app_data_dir,
+        &settings.embedding_backend,
+        &settings.llm_provider,
+        &settings.llm_base_url,
+        &settings.embedding_model,
+        settings.strict_local_only,
+    );
+    let api_key = if matches!(strategy, EmbeddingStrategy::ProviderApi { .. }) {
+        crate::security::get_api_key("llm_api_key").ok().flatten()
+    } else {
+        None
+    };
+
+    let total = meetings.len();
+    let backend_used = strategy.backend_label().to_string();
+    let mut indexed = 0usize;
+    let mut skipped = 0usize;
+
+    for (idx, summary) in meetings.iter().enumerate() {
+        if let Some(handle) = app {
+            let _ = handle.emit(
+                "reindex-progress",
+                ReindexProgressPayload {
+                    current: idx + 1,
+                    total,
+                    meeting_title: summary.title.clone(),
+                    backend_used: backend_used.clone(),
+                },
+            );
+        }
+        let Ok(detail) = db.get_meeting(&summary.id) else {
+            skipped += 1;
+            continue;
+        };
+        if detail.status == "recording" {
+            skipped += 1;
+            continue;
+        }
+        rebuild_meeting_chunks_with_strategy(
+            db,
+            &detail,
+            &strategy,
+            &settings.llm_provider,
+            &settings.llm_base_url,
+            api_key.as_deref(),
+            settings.strict_local_only,
+        );
+        indexed += 1;
+    }
+
+    Ok(ReindexSummary {
+        total_meetings: total,
+        indexed_meetings: indexed,
+        skipped_meetings: skipped,
+        backend_used,
+        model_tag: strategy.model_tag().map(str::to_string),
+    })
 }
 
 /// Per-meeting debounced chunk rebuilder so manual note, speaker, and
@@ -392,6 +631,7 @@ impl ChunkRebuildManager {
     pub fn schedule_rebuild(
         self: &std::sync::Arc<Self>,
         db: std::sync::Arc<Database>,
+        app_data_dir: PathBuf,
         meeting_id: String,
         debounce_ms: u64,
     ) {
@@ -413,7 +653,7 @@ impl ChunkRebuildManager {
                 if detail.status == "recording" {
                     return;
                 }
-                rebuild_meeting_chunks_by_id(&db, &mid);
+                rebuild_meeting_chunks_by_id(&db, &app_data_dir, &mid);
             })
             .await;
         });
@@ -480,6 +720,41 @@ pub fn should_embed_remotely(
     !(strict_local_only || meeting_local_only)
 }
 
+pub fn rebuild_meeting_chunks_with_strategy(
+    db: &Database,
+    detail: &MeetingDetail,
+    strategy: &EmbeddingStrategy,
+    provider: &str,
+    base_url: &str,
+    api_key: Option<&str>,
+    strict_local_only: bool,
+) {
+    let drafts = build_chunks(detail, None, None);
+    let texts: Vec<String> = drafts.iter().map(|d| d.text.clone()).collect();
+    let (embeddings, model_tag) = match strategy {
+        EmbeddingStrategy::LocalCandle {
+            model_dir,
+            model_tag,
+        } => (
+            embed_with_local_model(model_dir, &texts, EmbedKind::Passage).ok(),
+            Some(model_tag.as_str()),
+        ),
+        EmbeddingStrategy::ProviderApi { model, model_tag } => {
+            if should_embed_remotely(provider, base_url, strict_local_only, detail.local_only) {
+                (
+                    embed_texts(base_url, api_key, model, &texts, strict_local_only),
+                    Some(model_tag.as_str()),
+                )
+            } else {
+                (None, None)
+            }
+        }
+        EmbeddingStrategy::Bm25Only => (None, None),
+    };
+    let drafts = build_chunks(detail, embeddings, model_tag);
+    let _ = db.replace_chunks(&detail.id, &drafts);
+}
+
 #[allow(clippy::too_many_arguments)]
 pub fn rebuild_meeting_chunks(
     db: &Database,
@@ -490,15 +765,22 @@ pub fn rebuild_meeting_chunks(
     embedding_model: Option<&str>,
     strict_local_only: bool,
 ) {
-    let drafts = build_chunks(detail, None);
-    let embeddings = embedding_model
-        .filter(|_| should_embed_remotely(provider, base_url, strict_local_only, detail.local_only))
-        .and_then(|model| {
-            let texts: Vec<String> = drafts.iter().map(|d| d.text.clone()).collect();
-            embed_texts(base_url, api_key, model, &texts)
-        });
-    let drafts = build_chunks(detail, embeddings);
-    let _ = db.replace_chunks(&detail.id, &drafts);
+    let strategy = match embedding_model {
+        Some(model) => EmbeddingStrategy::ProviderApi {
+            model: model.to_string(),
+            model_tag: format!("{provider}:{model}"),
+        },
+        None => EmbeddingStrategy::Bm25Only,
+    };
+    rebuild_meeting_chunks_with_strategy(
+        db,
+        detail,
+        &strategy,
+        provider,
+        base_url,
+        api_key,
+        strict_local_only,
+    );
 }
 
 /// A semantic-search result row for the sidebar search.
@@ -553,6 +835,8 @@ mod tests {
             end_ms: Some(90000),
             text: text.into(),
             embedding: None,
+            embedding_model: None,
+            embedding_dim: None,
         }
     }
 
@@ -635,6 +919,147 @@ mod tests {
         );
         assert!(embedding_model_for("custom", "my-model", "").is_none());
         assert!(embedding_model_for("groq", "x", "").is_none());
+    }
+
+    #[test]
+    fn embedding_strategy_auto_fallback_and_local_zero_network() {
+        let empty_dir = std::env::temp_dir().join(format!(
+            "folio_embed_strategy_empty_{}",
+            uuid::Uuid::new_v4()
+        ));
+        let _ = std::fs::create_dir_all(&empty_dir);
+
+        // "local" without downloaded model strictly stays BM25 (never calls remote provider).
+        assert_eq!(
+            resolve_embedding_strategy(
+                &empty_dir,
+                "local",
+                "openai",
+                "https://api.openai.com/v1",
+                "",
+                false
+            ),
+            EmbeddingStrategy::Bm25Only
+        );
+
+        // "auto" without local model falls back to provider when allowed, else BM25 under strict_local_only.
+        assert_eq!(
+            resolve_embedding_strategy(
+                &empty_dir,
+                "auto",
+                "openai",
+                "https://api.openai.com/v1",
+                "",
+                false
+            ),
+            EmbeddingStrategy::ProviderApi {
+                model: "text-embedding-3-small".into(),
+                model_tag: "openai:text-embedding-3-small".into(),
+            }
+        );
+        assert_eq!(
+            resolve_embedding_strategy(
+                &empty_dir,
+                "auto",
+                "openai",
+                "https://api.openai.com/v1",
+                "",
+                true
+            ),
+            EmbeddingStrategy::Bm25Only
+        );
+
+        // "off" always stays BM25 even when model files exist.
+        let model_dir = empty_dir
+            .join("models")
+            .join("embeddings")
+            .join("multilingual-e5-small");
+        std::fs::create_dir_all(&model_dir).unwrap();
+        std::fs::write(model_dir.join("config.json"), "{}").unwrap();
+        std::fs::write(model_dir.join("tokenizer.json"), "{}").unwrap();
+        std::fs::write(model_dir.join("model.safetensors"), "stub").unwrap();
+        assert_eq!(
+            resolve_embedding_strategy(
+                &empty_dir,
+                "off",
+                "openai",
+                "https://api.openai.com/v1",
+                "",
+                false
+            ),
+            EmbeddingStrategy::Bm25Only
+        );
+        assert!(matches!(
+            resolve_embedding_strategy(
+                &empty_dir,
+                "auto",
+                "openai",
+                "https://api.openai.com/v1",
+                "",
+                true
+            ),
+            EmbeddingStrategy::LocalCandle { model_tag, .. } if model_tag == LOCAL_EMBED_TAG
+        ));
+
+        let _ = std::fs::remove_dir_all(&empty_dir);
+    }
+
+    #[test]
+    fn semantic_ranking_isolates_model_and_dimension() {
+        let db = Database::open_in_memory().unwrap();
+        let m1 = db
+            .create_meeting(Some("Local Vec".into()), "live", true, None, None, None)
+            .unwrap();
+        let m2 = db
+            .create_meeting(Some("OpenAI Vec".into()), "live", false, None, None, None)
+            .unwrap();
+        let m3 = db
+            .create_meeting(Some("Wrong Dim".into()), "live", false, None, None, None)
+            .unwrap();
+
+        db.replace_chunks(
+            &m1.id,
+            &[ChunkDraft {
+                kind: "notes".into(),
+                start_ms: None,
+                end_ms: None,
+                text: "local match".into(),
+                embedding: Some(vec![1.0, 0.0, 0.0, 0.0]),
+                embedding_model: Some(LOCAL_EMBED_TAG.into()),
+                embedding_dim: Some(4),
+            }],
+        )
+        .unwrap();
+        db.replace_chunks(
+            &m2.id,
+            &[ChunkDraft {
+                kind: "notes".into(),
+                start_ms: None,
+                end_ms: None,
+                text: "openai same dim".into(),
+                embedding: Some(vec![1.0, 0.0, 0.0, 0.0]),
+                embedding_model: Some("openai:text-embedding-3-small".into()),
+                embedding_dim: Some(4),
+            }],
+        )
+        .unwrap();
+        db.replace_chunks(
+            &m3.id,
+            &[ChunkDraft {
+                kind: "notes".into(),
+                start_ms: None,
+                end_ms: None,
+                text: "same tag wrong dim".into(),
+                embedding: Some(vec![1.0, 0.0]),
+                embedding_model: Some(LOCAL_EMBED_TAG.into()),
+                embedding_dim: Some(2),
+            }],
+        )
+        .unwrap();
+
+        let ranked = rank_semantic_hits(&db, &[1.0, 0.0, 0.0, 0.0], LOCAL_EMBED_TAG, 10).unwrap();
+        assert_eq!(ranked.len(), 1);
+        assert_eq!(ranked[0].meeting_id, m1.id);
     }
 
     #[test]
