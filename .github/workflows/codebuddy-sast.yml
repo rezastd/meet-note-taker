@@ -93,7 +93,13 @@ jobs:
           GH_TOKEN: ${{ github.token }}
           PR_NUMBER: ${{ github.event.pull_request.number || inputs.pr_number }}
         run: |
-          gh pr diff "$PR_NUMBER" --repo "$GITHUB_REPOSITORY" > "$RUNNER_TEMP/sast/pr-diff.patch" || true
+          # Fail CLOSED on collection failure (self-review MEDIUM): an empty
+          # patch + PASS verdict must never turn the gate green.
+          gh pr diff "$PR_NUMBER" --repo "$GITHUB_REPOSITORY" > "$RUNNER_TEMP/sast/pr-diff.patch"
+          if [ ! -s "$RUNNER_TEMP/sast/pr-diff.patch" ]; then
+            echo "::error::PR diff is empty (collection failed or PR has no changes) — refusing to scan an empty diff."
+            exit 1
+          fi
           gh pr view "$PR_NUMBER" --repo "$GITHUB_REPOSITORY" --json title,body,baseRefName,headRefName > "$RUNNER_TEMP/sast/pr-meta.json"
           wc -c "$RUNNER_TEMP/sast/pr-diff.patch"; head -c 500 "$RUNNER_TEMP/sast/pr-meta.json"; echo
 
@@ -153,7 +159,7 @@ jobs:
           tar --exclude=.git --exclude=node_modules -cf - -C "$GITHUB_WORKSPACE" . | tar -xf - -C "$SCAN_DIR/tree"
           rm -rf "$SCAN_DIR/tree/.git"
           cp "$RUNNER_TEMP/sast/pr-diff.patch" "$RUNNER_TEMP/sast/pr-meta.json" "$RUNNER_TEMP/sast/sast-prompt.txt" "$SCAN_DIR/"
-          printf '%s' '{"permissions":{"allow":["Read","Grep","Glob"],"deny":["Read(.env)","Read(.env.*)","Read(**/*.pem)","Read(**/*.key)","Edit(**)","Write(**)","Bash(*)"]}}' > "$SCAN_DIR/home/.codebuddy/settings.json"
+          printf '%s' '{"permissions":{"allow":["Read","Grep","Glob"],"deny":["Read(.env)","Read(.env.*)","Read(**/*.pem)","Read(**/*.key)","Read(/proc/**)","Edit(**)","Write(**)","Bash(*)"]}}' > "$SCAN_DIR/home/.codebuddy/settings.json"
           CB_VENDOR=$(mktemp -d /tmp/cb-vendor-XXXXXX)
           chmod 755 "$CB_VENDOR"
           mkdir -p "$CB_VENDOR/pkg" "$CB_VENDOR/bin"
