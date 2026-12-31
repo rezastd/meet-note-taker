@@ -104,11 +104,12 @@ pub fn render_meeting_markdown(meeting: &MeetingDetail) -> String {
 /// Renders the structured action items as a Markdown checklist section.
 /// Returns an empty string when there are no items.
 pub fn render_action_items_checklist(items: &[ActionItem]) -> String {
-    if items.is_empty() {
+    let active: Vec<&ActionItem> = items.iter().filter(|i| i.status != "dropped").collect();
+    if active.is_empty() {
         return String::new();
     }
     let mut md = String::from("## Action Items\n\n");
-    for item in items {
+    for item in active {
         let checkbox = if item.status == "done" { "x" } else { " " };
         md.push_str(&format!("- [{checkbox}] "));
         if let Some(owner) = item.owner_name.as_deref().map(str::trim) {
@@ -231,6 +232,7 @@ mod tests {
             qa_messages: vec![],
             action_items: vec![],
             calendar_event_id: None,
+            bookmarks: vec![],
         };
 
         let md = render_meeting_markdown(&detail);
@@ -266,6 +268,7 @@ mod tests {
             qa_messages: vec![],
             action_items: vec![],
             calendar_event_id: None,
+            bookmarks: vec![],
         };
 
         let vault = tmp.to_string_lossy().to_string();
@@ -312,6 +315,19 @@ mod tests {
                 owner_name: None,
                 due_date: None,
                 status: "done".into(),
+                evidence_start_ms: None,
+                source: "user".into(),
+                created_at: "".into(),
+                updated_at: "".into(),
+            },
+            ActionItem {
+                id: "a3".into(),
+                meeting_id: "m1".into(),
+                title: "Dropped task".into(),
+                owner_speaker_key: None,
+                owner_name: None,
+                due_date: None,
+                status: "dropped".into(),
                 evidence_start_ms: None,
                 source: "user".into(),
                 created_at: "".into(),

@@ -3,6 +3,7 @@ import type {
   AudioCaptureWarningPayload,
   AudioLevelPayload,
   AutoEnhanceStatusPayload,
+  BookmarkAddedPayload,
   LiveNotesStatusPayload,
   LiveNotesUpdatedPayload,
   LiveSttStatusPayload,
@@ -254,6 +255,7 @@ interface UseTauriEventsParams {
   handleStartRecording: (reuseActiveIfDraft?: boolean) => Promise<void>;
   handleStopRecording: () => Promise<void>;
   onRecordingStopped?: () => void;
+  onBookmarkAdded?: (payload: BookmarkAddedPayload) => void;
   pushToast: (kind: ToastItem["kind"], message: string) => void;
 }
 
@@ -284,6 +286,7 @@ export function useTauriEvents(params: UseTauriEventsParams) {
     handleStartRecording,
     handleStopRecording,
     onRecordingStopped,
+    onBookmarkAdded,
     pushToast,
   } = params;
 
@@ -292,6 +295,7 @@ export function useTauriEvents(params: UseTauriEventsParams) {
     handleStartRecording,
     handleStopRecording,
     onRecordingStopped,
+    onBookmarkAdded,
     pushToast,
   });
 
@@ -301,9 +305,17 @@ export function useTauriEvents(params: UseTauriEventsParams) {
       handleStartRecording,
       handleStopRecording,
       onRecordingStopped,
+      onBookmarkAdded,
       pushToast,
     };
-  }, [refreshMeetings, handleStartRecording, handleStopRecording, onRecordingStopped, pushToast]);
+  }, [
+    refreshMeetings,
+    handleStartRecording,
+    handleStopRecording,
+    onRecordingStopped,
+    onBookmarkAdded,
+    pushToast,
+  ]);
 
   useEffect(() => {
     let cancelled = false;
@@ -472,6 +484,38 @@ export function useTauriEvents(params: UseTauriEventsParams) {
         if (!recording && isRecordingRef.current) {
           callbacksRef.current.onRecordingStopped?.();
         }
+      })
+    );
+
+    track(
+      listenEvent<boolean>("recording-paused-changed", (paused) => {
+        if (cancelled) return;
+        setIsPaused(paused);
+      })
+    );
+
+    track(
+      listenEvent<BookmarkAddedPayload>("meeting-bookmark-added", (p) => {
+        if (cancelled) return;
+        if (p.meetingId === activeMeetingIdRef.current) {
+          setActiveMeeting((prev) => {
+            if (!prev || prev.id !== p.meetingId) return prev;
+            const hasBookmark = prev.bookmarks.some((b) => b.id === p.bookmark.id);
+            if (hasBookmark) return prev;
+            const nextManual = prev.manualNotes.trim()
+              ? `${prev.manualNotes.trimEnd()}\n${p.formattedLine}`
+              : p.formattedLine;
+            return {
+              ...prev,
+              bookmarks: [...prev.bookmarks, p.bookmark],
+              manualNotes: nextManual,
+            };
+          });
+        }
+        if (typeof window !== "undefined") {
+          window.dispatchEvent(new CustomEvent("folio:bookmark-added", { detail: p }));
+        }
+        callbacksRef.current.onBookmarkAdded?.(p);
       })
     );
 

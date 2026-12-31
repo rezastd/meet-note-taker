@@ -255,7 +255,11 @@ pub fn list_model_statuses(app_data_dir: &Path) -> Vec<ModelStatus> {
                 }
                 "runtime-sherpa-onnx" => {
                     let p = resolve_sherpa_diarize_cli(app_data_dir);
-                    (p.is_some(), p.map(|x| x.to_string_lossy().to_string()), None)
+                    (
+                        p.is_some(),
+                        p.map(|x| x.to_string_lossy().to_string()),
+                        None,
+                    )
                 }
                 _ => {
                     let p = root.join(&artifact.relative_path);
@@ -530,7 +534,8 @@ pub async fn download_artifact(
             return Err(AppError::Io(std::io::Error::other(msg)));
         }
         let releases: Vec<GitHubRelease> = meta_resp.json().await?;
-        let Some((resolved_url, resolved_kind)) = select_release_asset(&artifact.id, &releases) else {
+        let Some((resolved_url, resolved_kind)) = select_release_asset(&artifact.id, &releases)
+        else {
             let msg = format!(
                 "No compatible Windows x64 release asset found for {}",
                 artifact.name
@@ -792,7 +797,11 @@ mod tests {
     fn resolves_whisper_cli_ignoring_deprecated_main_exe() {
         let tmp = std::env::temp_dir().join("folio_test_whisper_cli_priority");
         let _ = std::fs::remove_dir_all(&tmp);
-        let release_dir = tmp.join("models").join("bin").join("whisper").join("Release");
+        let release_dir = tmp
+            .join("models")
+            .join("bin")
+            .join("whisper")
+            .join("Release");
         std::fs::create_dir_all(&release_dir).unwrap();
         std::fs::write(release_dir.join("main.exe"), b"stub").unwrap();
         std::fs::write(release_dir.join("whisper-cli.exe"), b"real").unwrap();

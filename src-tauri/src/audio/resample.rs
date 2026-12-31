@@ -295,8 +295,9 @@ impl VadChunker {
             if !self.in_speech {
                 if rms >= enter_thresh {
                     self.in_speech = true;
-                    self.chunk_start_sample =
-                        self.total_samples_seen.saturating_sub(self.pre_roll.len() as u64);
+                    self.chunk_start_sample = self
+                        .total_samples_seen
+                        .saturating_sub(self.pre_roll.len() as u64);
                     self.buffer.clear();
                     self.buffer.extend(self.pre_roll.iter().copied());
                     self.pre_roll.clear();
@@ -363,8 +364,7 @@ impl VadChunker {
                 }
 
                 let chunk_samples = self.buffer[..best_split].to_vec();
-                let start_ms =
-                    ((self.chunk_start_sample * 1000) / self.sample_rate as u64) as i64;
+                let start_ms = ((self.chunk_start_sample * 1000) / self.sample_rate as u64) as i64;
                 let end_ms = start_ms
                     + ((chunk_samples.len() as u64 * 1000) / self.sample_rate as u64) as i64;
                 emitted.push(VadChunk {
@@ -377,8 +377,9 @@ impl VadChunker {
                 let retain_from = best_split.saturating_sub(self.overlap_samples);
                 let remainder = self.buffer[retain_from..].to_vec();
                 self.buffer = remainder;
-                self.chunk_start_sample =
-                    self.total_samples_seen.saturating_sub(self.buffer.len() as u64);
+                self.chunk_start_sample = self
+                    .total_samples_seen
+                    .saturating_sub(self.buffer.len() as u64);
                 self.silence_counter = 0;
                 self.speech_samples = self.buffer.len();
             }
@@ -493,7 +494,9 @@ pub fn extract_speech_spans(samples: &[i16], sample_rate: u32) -> Vec<(i64, Vec<
     for (mut s, e) in merged {
         while e - s > max_span_samples {
             let window_end = s + max_span_samples;
-            let search_lo = window_end.saturating_sub(split_search_samples).max(s + frame_size);
+            let search_lo = window_end
+                .saturating_sub(split_search_samples)
+                .max(s + frame_size);
             let mut best_cut = window_end;
             let mut best_rms = f64::INFINITY;
             let mut pos = search_lo;
@@ -580,9 +583,7 @@ mod tests {
     fn vad_emits_speech_chunk_after_silence() {
         let mut vad = VadChunker::new(16000);
         // 2 seconds of tone
-        let tone: Vec<f32> = (0..32000)
-            .map(|i| 0.25 * (i as f32 * 0.05).sin())
-            .collect();
+        let tone: Vec<f32> = (0..32000).map(|i| 0.25 * (i as f32 * 0.05).sin()).collect();
         assert!(vad.push("mic", &tone).is_empty());
 
         // 1 second of silence triggers hangover

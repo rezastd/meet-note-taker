@@ -1,4 +1,4 @@
-import React from "react";
+import React, { useState } from "react";
 import type { AppSettings, AudioDeviceInfo } from "../../types";
 import { INPUT_STYLE } from "./constants";
 
@@ -9,12 +9,77 @@ interface AudioTabProps {
   onChangeForm: React.Dispatch<React.SetStateAction<AppSettings>>;
 }
 
+function isMacPlatform(): boolean {
+  return (
+    typeof navigator !== "undefined" &&
+    /Mac|iPhone|iPad|iPod/i.test(navigator.platform || navigator.userAgent)
+  );
+}
+
+function formatAcceleratorLabel(accel: string): string {
+  if (!accel.trim()) return "Not set";
+  const mac = isMacPlatform();
+  return accel
+    .split("+")
+    .map((part) => {
+      if (part === "CommandOrControl") return mac ? "⌘" : "Ctrl";
+      if (part === "Shift") return mac ? "⇧" : "Shift";
+      if (part === "Alt") return mac ? "⌥" : "Alt";
+      return part;
+    })
+    .join(mac ? " " : " + ");
+}
+
+function keyEventToAccelerator(e: React.KeyboardEvent): string | null {
+  const key = e.key;
+  if (["Control", "Shift", "Alt", "Meta", "OS"].includes(key)) return null;
+  const parts: string[] = [];
+  if (e.metaKey || e.ctrlKey) parts.push("CommandOrControl");
+  if (e.altKey) parts.push("Alt");
+  if (e.shiftKey) parts.push("Shift");
+  if (parts.length === 0) return null;
+
+  let normalizedKey = key.length === 1 ? key.toUpperCase() : key;
+  if (normalizedKey === " ") normalizedKey = "Space";
+  parts.push(normalizedKey);
+  return parts.join("+");
+}
+
+type ShortcutField =
+  | "globalShortcutRecord"
+  | "globalShortcutBookmark"
+  | "globalShortcutPause";
+
+const SHORTCUT_ROWS: ReadonlyArray<{
+  field: ShortcutField;
+  label: string;
+  description: string;
+}> = [
+  {
+    field: "globalShortcutRecord",
+    label: "Start / Stop Recording",
+    description: "Toggle live recording from any app.",
+  },
+  {
+    field: "globalShortcutBookmark",
+    label: "Bookmark Key Moment",
+    description: "Drop a ★ timestamp into the active recording's notes.",
+  },
+  {
+    field: "globalShortcutPause",
+    label: "Pause / Resume Recording",
+    description: "Optional hotkey to pause or resume capture.",
+  },
+];
+
 export const AudioTab: React.FC<AudioTabProps> = ({
   form,
   mics,
   loopbacks,
   onChangeForm,
 }) => {
+  const [capturing, setCapturing] = useState<ShortcutField | null>(null);
+
   return (
     <section className="space-y-4">
       <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
@@ -87,6 +152,88 @@ export const AudioTab: React.FC<AudioTabProps> = ({
           </option>
         </select>
       </label>
+
+      <div
+        className="space-y-3 p-3.5 rounded-xl border"
+        style={{
+          backgroundColor: "var(--bg-surface)",
+          borderColor: "var(--border-hairline)",
+        }}
+      >
+        <div>
+          <div className="text-[14px] font-medium">Global Keyboard Shortcuts</div>
+          <p className="text-[12.5px] m-0 mt-0.5" style={{ color: "var(--ink-secondary)" }}>
+            Work system-wide even while Folio is minimized. Leave empty to disable.
+          </p>
+        </div>
+
+        <div className="space-y-2.5">
+          {SHORTCUT_ROWS.map((row) => {
+            const isCapturing = capturing === row.field;
+            const value = form[row.field];
+            return (
+              <div
+                key={row.field}
+                className="flex flex-wrap items-center justify-between gap-2 pt-2 first:pt-0 border-t first:border-t-0"
+                style={{ borderColor: "var(--border-hairline)" }}
+              >
+                <div className="min-w-0">
+                  <div className="text-[13px] font-medium">{row.label}</div>
+                  <div className="text-[12px]" style={{ color: "var(--ink-muted)" }}>
+                    {row.description}
+                  </div>
+                </div>
+
+                <div className="flex items-center gap-1.5 shrink-0">
+                  <button
+                    type="button"
+                    onClick={() => setCapturing(isCapturing ? null : row.field)}
+                    onBlur={() => {
+                      if (isCapturing) setCapturing(null);
+                    }}
+                    onKeyDown={(e) => {
+                      if (!isCapturing) return;
+                      e.preventDefault();
+                      e.stopPropagation();
+                      if (e.key === "Escape") {
+                        setCapturing(null);
+                        return;
+                      }
+                      const accel = keyEventToAccelerator(e);
+                      if (accel) {
+                        onChangeForm((f) => ({ ...f, [row.field]: accel }));
+                        setCapturing(null);
+                      }
+                    }}
+                    className="font-mono-time px-2.5 py-1 rounded-lg border text-[12px] cursor-pointer min-w-[128px] text-center"
+                    style={{
+                      backgroundColor: isCapturing ? "var(--accent-subtle)" : "var(--bg-canvas)",
+                      borderColor: isCapturing ? "var(--accent)" : "var(--border-hairline)",
+                      color: isCapturing ? "var(--accent)" : "var(--ink-primary)",
+                    }}
+                  >
+                    {isCapturing ? "Press combo..." : formatAcceleratorLabel(value)}
+                  </button>
+                  {value && (
+                    <button
+                      type="button"
+                      onClick={() => onChangeForm((f) => ({ ...f, [row.field]: "" }))}
+                      className="px-2 py-1 rounded-lg border text-[12px] cursor-pointer"
+                      style={{
+                        backgroundColor: "var(--bg-canvas)",
+                        borderColor: "var(--border-hairline)",
+                        color: "var(--ink-secondary)",
+                      }}
+                    >
+                      Clear
+                    </button>
+                  )}
+                </div>
+              </div>
+            );
+          })}
+        </div>
+      </div>
     </section>
   );
 };

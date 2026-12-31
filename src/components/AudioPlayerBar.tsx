@@ -1,10 +1,12 @@
 import React, { useEffect, useState } from "react";
 import { Download, Pause, Play, RotateCcw, RotateCw } from "lucide-react";
+import type { MeetingBookmark } from "../types";
 
 interface AudioPlayerBarProps {
   audioRef: React.RefObject<HTMLAudioElement | null>;
   audioSrc: string;
   fallbackDurationSecs: number;
+  bookmarks?: MeetingBookmark[];
   onPlaybackUpdate: (currentTimeMs: number, isPlaying: boolean) => void;
   onExportAudio?: () => void;
 }
@@ -38,6 +40,7 @@ export const AudioPlayerBar: React.FC<AudioPlayerBarProps> = ({
   audioRef,
   audioSrc,
   fallbackDurationSecs,
+  bookmarks = [],
   onPlaybackUpdate,
   onExportAudio,
 }) => {
@@ -198,16 +201,47 @@ export const AudioPlayerBar: React.FC<AudioPlayerBarProps> = ({
         {formatPlaybackTime(currentSecs)}
       </span>
 
-      <input
-        type="range"
-        min={0}
-        max={maxRange}
-        step={0.1}
-        value={Math.min(currentSecs, maxRange)}
-        onChange={handleSeek}
-        aria-label="Seek recording"
-        className="flex-1 min-w-0 h-1.5 cursor-pointer accent-[var(--accent)]"
-      />
+      <div className="relative flex-1 min-w-0 flex items-center">
+        <input
+          type="range"
+          min={0}
+          max={maxRange}
+          step={0.1}
+          value={Math.min(currentSecs, maxRange)}
+          onChange={handleSeek}
+          aria-label="Seek recording"
+          className="w-full h-1.5 cursor-pointer accent-[var(--accent)]"
+        />
+        {durationSecs > 0 &&
+          bookmarks.map((b) => {
+            const pct = Math.min(100, Math.max(0, (b.timestampMs / 1000 / maxRange) * 100));
+            const tsLabel = formatPlaybackTime(b.timestampMs / 1000);
+            const title = `★ [${tsLabel}]${b.label ? ` ${b.label}` : ""}`;
+            return (
+              <button
+                key={b.id}
+                type="button"
+                title={title}
+                aria-label={`Jump to bookmark ${title}`}
+                onClick={() => {
+                  const target = Math.max(0, b.timestampMs / 1000);
+                  setCurrentSecs(target);
+                  if (audioRef.current) {
+                    audioRef.current.currentTime = target;
+                    onPlaybackUpdate(target * 1000, !audioRef.current.paused);
+                    audioRef.current.play().catch(() => {});
+                  }
+                }}
+                className="absolute top-1/2 -translate-x-1/2 -translate-y-1/2 w-2.5 h-2.5 rounded-full border cursor-pointer transition-transform hover:scale-125"
+                style={{
+                  left: `${pct}%`,
+                  backgroundColor: "var(--warning)",
+                  borderColor: "var(--bg-surface)",
+                }}
+              />
+            );
+          })}
+      </div>
 
       <span className="font-mono-time text-[11.5px] shrink-0" style={{ color: "var(--ink-muted)" }}>
         {formatPlaybackTime(durationSecs)}

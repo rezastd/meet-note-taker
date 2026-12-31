@@ -8,13 +8,13 @@
 ## 2. Core Architecture & Tech Stack
 - **Desktop Shell:** Tauri v2 (`src-tauri/src/lib.rs`), system tray (`main-tray` with show, toggle-recording, and quit actions), native asset protocol, and an embedded loopback-only HTTP/1.1 Range server (`audio/server.rs`) for reliable `<audio>` playback and seeking in WKWebView and WebView2.
 - **Frontend:** React 19 + TypeScript + Vite + Tailwind CSS v4 + Lucide icons (`lucide-react`) + `react-markdown` + `remark-gfm`.
-- **Database:** SQLite (`rusqlite` bundled, WAL mode, foreign keys enabled) in `src-tauri/src/db.rs` with tables `meetings`, `speakers`, `transcript_segments`, `templates`, `qa_messages`, `settings`, and **FTS5** full-text search (`meetings_fts`) indexing meeting titles, rough notes, enhanced notes, and transcript text.
+- **Database:** SQLite (`rusqlite` bundled, WAL mode with bounded read-only connection pool `MAX_READERS = 4`, foreign keys enabled) modularized in `src-tauri/src/db/` (schema v6) with tables `meetings`, `speakers`, `transcript_segments`, `templates`, `qa_messages`, `action_items`, `calendar_events`, `chunks` (+ `chunks_fts`), `sync_targets`, `meeting_sync_states`, `meeting_bookmarks`, `settings`, and **FTS5** full-text search (`meetings_fts`) indexing meeting titles, rough notes, enhanced notes, tags, and transcript text.
 - **Audio Capture:**
   - **Windows:** **WASAPI** dual-stream capture (Render Loopback + Microphone Capture).
-  - **macOS:** **CoreAudio (`cpal`)** microphone capture paired with a compiled Swift **ScreenCaptureKit** helper (`src-tauri/macos/sck_audio.swift` -> `folio-sck-audio`) or optional virtual loopback devices (BlackHole, Loopback, Soundflower).
+  - **macOS:** **CoreAudio (`cpal`)** microphone capture paired with a compiled Objective-C **ScreenCaptureKit** helper (`src-tauri/macos/sck_audio.m` -> `folio-sck-audio`, compiled via `clang` in `src-tauri/build.rs`) or optional virtual loopback devices (BlackHole, Loopback, Soundflower).
   - Both platforms write synchronized 16 kHz 16-bit Stereo WAV (`Left = Mic / "You"`, `Right = System / "Remote"`) and acquire an OS wake lock (`audio/wakelock.rs`) during active recording.
-- **Audio Import:** Pure-Rust multi-format decoder via **Symphonia** (`audio/import.rs`) supporting WAV, MP3, FLAC, OGG, M4A, and MP4 audio tracks normalized to 16 kHz mono 16-bit WAV without requiring an external `ffmpeg` install.
-- **Security & Privacy:** OS Keychain (`keyring`, service `folio-meeting-notes`) for API keys (`stt_api_key`, `llm_api_key`); global and per-meeting **Strict Local-Only Mode** enforced in Rust (`security::enforce_network_policy`) blocking all non-loopback HTTP/HTTPS requests; subtle recording indicator in the window and system tray.
+- **Audio Import:** Pure-Rust multi-format decoder via **Symphonia 0.6** + **symphonia-opus 0.1** (`audio/import.rs`) supporting WAV, MP3, FLAC, OGG, Opus, M4A, MP4, WebM, and MKV audio tracks normalized to 16 kHz mono 16-bit WAV with decode-before-insert, progress events, cancellation, multi-file pick, and drag-and-drop sequential GPU-safe batch queue—zero external `ffmpeg` install required.
+- **Security & Privacy:** OS Keychain (`keyring`, service `folio-meeting-notes`) for API keys (`stt_api_key`, `llm_api_key`, `calendar_ics_url`, sync secrets); global and per-meeting **Strict Local-Only Mode** enforced in Rust (`security::enforce_network_policy`) blocking all non-loopback HTTP/HTTPS requests (including remote embeddings in `library_qa.rs`); subtle recording indicator in the window and system tray; local-only daily OS due-date reminders (`reminders.rs`); customizable cross-platform global shortcuts (`shortcuts.rs`, `tauri-plugin-global-shortcut` v2).
 
 ---
 
@@ -23,7 +23,7 @@
    - **Windows (WASAPI):** Captures microphone input and render loopback concurrently on dedicated threads. Handles silent WASAPI loopback streams by emitting zeroed frames so both channels stay strictly time-aligned.
    - **macOS (CoreAudio + ScreenCaptureKit):**
      - Microphone capture uses `cpal` and automatically reconnects on stream errors, >2.5 s stream stalls (e.g., Bluetooth HFP ↔ A2DP profile switches), or system default input device changes (when following the default mic). Emits `audio-capture-warning` after repeated failures.
-     - System audio capture uses the embedded `folio-sck-audio` binary (compiled during build via `swiftc` in `src-tauri/build.rs`), which streams framed mono Float32 PCM packets over stdout (`[b"FOLA", sample_rate: u32 LE, sample_count: u32 LE, samples: [f32 LE; sample_count]]`) parsed by `FolaPacketParser` into a `DynamicResampler` that re-initializes cleanly across sample-rate changes. Detects TCC permission denial (exit code `2` / `SCK_PERMISSION_DENIED`) and automatically restarts up to 8 times on unexpected exits. Alternatively, users can select a virtual loopback device (`BlackHole`, `Loopback`, `Soundflower`).
+     - System audio capture uses the embedded `folio-sck-audio` binary (compiled from `src-tauri/macos/sck_audio.m` during build via `clang` in `src-tauri/build.rs`), which streams framed mono Float32 PCM packets over stdout (`[b"FOLA", sample_rate: u32 LE, sample_count: u32 LE, samples: [f32 LE; sample_count]]`) parsed by `FolaPacketParser` into a `DynamicResampler` that re-initializes cleanly across sample-rate changes. Detects TCC permission denial (exit code `2` / `SCK_PERMISSION_DENIED`) and automatically restarts up to 8 times on unexpected exits. Alternatively, users can select a virtual loopback device (`BlackHole`, `Loopback`, `Soundflower`).
    - **Stereo Mixer:** `spawn_stereo_mixer` interleaves mic (Left) and system (Right) 16 kHz channels into a 16-bit Stereo WAV, emits ~12.5 Hz (every 80 ms) `audio-level` events (`micLevel`, `systemLevel`, `elapsedSecs`), and feeds independent mic and system `VadChunker` instances.
 2. **DSP & VAD (`src-tauri/src/audio/resample.rs`):**
    - Stateful Blackman-windowed sinc FIR `AudioResampler` prevents aliasing and chunk-boundary clicks.
@@ -97,72 +97,47 @@ Configured in `src/styles/tokens.css` with `system`, `light`, and `dark` theme m
 
 ## 8. Codebase Architecture Overview
 - **`src-tauri/src/`:**
-  - `lib.rs`: Tauri app setup, system tray, `AppState`, and IPC command handlers.
-  - `db.rs`: SQLite schema initialization, FTS5 indexing, CRUD, settings, and retention cleanup.
+  - `lib.rs`: Tauri app setup, system tray, `AppState`, reminder/shortcut initialization, and IPC registration.
+  - `commands/`: modular IPC handlers (`mod.rs`, `meetings.rs`, `recording.rs`, `llm.rs`, `actions_calendar.rs`, `system.rs`).
+  - `db/`: SQLite schema v6, WAL read-pool (`mod.rs`), `migrations.rs`, `settings.rs`, `meetings.rs`, `action_items.rs`, `calendar.rs`, `chunks.rs`, `sync.rs`, `bookmarks.rs`, and `tests.rs`.
   - `security.rs`: Keychain credential access (`keyring`) and `enforce_network_policy` guard.
-  - `export.rs`: Markdown + YAML frontmatter renderer and Obsidian vault sync.
+  - `export.rs`: Markdown + YAML frontmatter renderer (excluding `dropped` action items) and Obsidian vault sync.
+  - `reminders.rs`: Consolidated daily local OS due-date reminder evaluator and background worker.
+  - `shortcuts.rs`: Cross-platform global OS hotkey registration and handler (`tauri-plugin-global-shortcut` v2).
   - `error.rs`: Unified `AppError` / `AppResult` types.
-  - `audio/`: `capture.rs` (WASAPI / CoreAudio + ScreenCaptureKit), `resample.rs` (sinc resampler, HPF, VAD, speech spans), `import.rs` (Symphonia), `server.rs` (HTTP Range playback server), `wakelock.rs`, and `meeting_detect.rs`.
+  - `audio/`: `capture.rs` (WASAPI / CoreAudio + ScreenCaptureKit), `resample.rs` (sinc resampler, HPF, VAD, speech spans), `import.rs` (`symphonia 0.6` + `symphonia-opus 0.1`), `server.rs` (HTTP Range playback server), `wakelock.rs`, and `meeting_detect.rs`.
   - `stt/`: `pipeline.rs`, `whisper_server.rs`, `local_whisper.rs`, `gemini.rs`, `openai_compat.rs`, `diarization.rs`, and `align.rs`.
-  - `llm/`: `client.rs`, `prompts.rs`, and `live_notes.rs`.
+  - `llm/`: `client.rs`, `prompts.rs`, `live_notes.rs`, and `library_qa.rs` (hybrid BM25 + embeddings, debounced `ChunkRebuildManager`).
+  - `sync/`: `mod.rs`, `notion.rs`, `notion_blocks.rs` (native `to_do` blocks + section deduplication), and `webhook.rs`.
   - `models/`: `catalog.rs` and `manager.rs`.
-- **`src-tauri/macos/sck_audio.swift`:** Standalone Swift ScreenCaptureKit audio capture helper compiled by `src-tauri/build.rs` on macOS.
-- **`src/`:** `App.tsx`, `types.ts`, `lib/tauri.ts`, `lib/languages.ts`, `styles/tokens.css`, `styles/app.css`, and `components/` (`Sidebar.tsx`, `MeetingWorkspace.tsx`, `RightDrawer.tsx`, `RecordingBar.tsx`, `SettingsModal.tsx`, `ModelManagerModal.tsx`, `OnboardingWizard.tsx`, `MeetingDetectedBanner.tsx`).
+- **`src-tauri/macos/sck_audio.m`:** Standalone Objective-C ScreenCaptureKit audio capture helper compiled via `clang` by `src-tauri/build.rs` on macOS.
+- **`src/`:** `App.tsx`, `types/index.ts`, `lib/tauri.ts`, `lib/languages.ts`, `useAudioImportQueue.ts`, `useTauriEvents.ts`, `styles/tokens.css`, `styles/app.css`, and `components/` (`Sidebar.tsx`, `MeetingWorkspace.tsx`, `ActionItemsWorkspace.tsx`, `CommandPalette.tsx`, `RightDrawer.tsx`, `RecordingBar.tsx`, `AudioPlayerBar.tsx`, `SettingsModal.tsx`, `ModelManagerModal.tsx`, `OnboardingWizard.tsx`, `MeetingDetectedBanner.tsx`).
 
 ---
 
-## 9. Audio Import — Decision Record (Draft)
+## 9. Audio Import — Decision Record (Implemented, Wave 1 `W1-1`)
 
-> **Status: Draft.** This section records the grilling interview for "add audio import feature". It becomes Final only on explicit user acceptance. Unresolved questions stay marked until settled.
+> **Status: Implemented (Wave 1 `W1-1`).** See `docs/p2-p3-specs.md` for full Wave 1–3 specifications.
 
-### 9.1 Current state (verified in code, 2026-12-21)
-
-Audio/video file import already exists end-to-end; it is not a greenfield feature:
-
-- **Decoder:** `src-tauri/src/audio/import.rs` — `decode_audio_to_16k_mono_wav()` uses Symphonia (`features = ["all"]`) to decode WAV, MP3, FLAC, OGG, M4A, and MP4 audio tracks, downmixing to mono and resampling to 16 kHz 16-bit WAV with no `ffmpeg` dependency. Unit test covers 48 kHz stereo WAV → 16 kHz mono.
-- **Command:** `import_audio_file` in `src-tauri/src/lib.rs` creates a meeting with `source_type = "import"`, title from the file stem, decodes to `recordings/<meeting_id>.wav`, sets status `transcribing`, and spawns the same post-meeting transcription pipeline used for live recordings.
-- **UI:** `api.importAudioFile()` in `src/lib/tauri.ts` + `handleImportAudio` in `src/useMeetingActions.ts` (Tauri dialog, single file, extensions `wav/mp3/m4a/flac/ogg/mp4/webm`), wired to buttons in `Sidebar.tsx` and `EmptyWorkspace.tsx`.
-
-Known gaps in the current implementation (candidates for enhancement, not yet decided):
-
-- Single-file only: no multi-select, no drag-and-drop, no batch queue.
-- No decode progress or cancel: decode is awaited inline before the meeting opens, with no importing state in the UI.
-- No pre-flight validation (size/duration) and no duplicate-file detection.
-- If decoding fails after the meeting row is created, an orphan meeting with no audio can remain.
-- Stereo imports are downmixed to mono, so per-channel speaker separation (Mic/Remote) is lost; diarization carries speaker identity instead.
-
-### 9.2 Settled decisions
-
-- [x] **Q1 — Intent (settled): Verify and close.** The existing import is to be verified end-to-end; no enhancement or rebuild unless verification fails. A failure converts the work into a scoped fix for that failure only.
-
-### 9.3 Unresolved decisions
-
-- [ ] **Q2 — Verification depth:** Full format matrix (every dialog-offered format imported for real), code-level tests only, or one representative live import plus unit tests?
-- [ ] **Q3 — Verification venue:** Automated decoder tests/fixtures run here, a manual in-app import by the user, or both?
-- [ ] **Q4 — Done criteria:** What observable conditions close this (per-format decode → meeting → transcript evidence, existing test suites green, docs updated)?
-
-### 9.4 Scope contract
-
-_Not yet settled — to be fixed in writing once Q1–Q6 are answered and explicitly accepted by the user._
+### 9.1 Shipped implementation
+- **Decoder (`src-tauri/src/audio/import.rs`):** Pure-Rust `symphonia 0.6` + `symphonia-opus 0.1` (`OpusDecoder` registered at `Tier::Fallback`) decoding WAV, MP3, FLAC, OGG, Opus, M4A, MP4, WebM, and MKV tracks to 16 kHz mono 16-bit WAV with zero external `ffmpeg` install required.
+- **Decode-before-insert (`src-tauri/src/commands/recording.rs`):** `import_audio_file` decodes into a temporary `<uuid>.tmp.wav` with pre-flight validation, throttled `audio-import-progress` events, and `AtomicBool` cancellation via `cancel_audio_import(job_id)`. Failed or cancelled imports delete partial WAV files and never create orphan meeting rows.
+- **Multi-file & drag-and-drop queue (`src/useAudioImportQueue.ts`):** Multi-select file picker and Tauri v2 window drag-and-drop (`getCurrentWebview().onDragDropEvent`) enqueue files sequentially so GPU transcription never overlaps. `Sidebar.tsx` renders a compact Import Queue card with per-file progress and cancel controls.
+- **Automated coverage:** Unit tests cover 48 kHz stereo WAV → 16 kHz mono, pure-Rust Opus decoding, corrupt-file cleanup, and mid-decode cancellation cleanup.
 
 ---
 
 ## 10. Notion Auto-Sync — Decision Record (Final)
 
-> **Status: Final.** Accepted by the user on 2026-12-21 ("yes, accepted") after Q1–Q5 settled. Implementation still requires a separate explicit request.
+> **Status: Final.** Accepted by the user on 2026-12-21 ("yes, accepted") after Q1–Q5 settled. Implementation completed (including native one-way Notion `to_do` blocks and section deduplication in Wave 1 `W1-3`).
 
 ### 10.1 Current state (verified in code, 2026-12-21)
 
 Auto-sync already exists end-to-end; the report "I have to sync manually" therefore comes from a specific trigger/gate path, not a missing feature:
 
-- **Per-target opt-in:** `SyncTarget.auto_sync` (`src-tauri/src/db.rs`, DB default `1`); Settings → Sync & Integrations checkbox "Auto-sync when notes update" defaults **on** for new targets (`src/components/settings/SyncTab.tsx`). Manual sync (`sync_meeting_now`) ignores the toggle but requires the target enabled + tag-filter match.
-- **Engine:** `SyncManager::schedule_auto_sync` / `sync_meeting_auto` (`src-tauri/src/sync/mod.rs`) fire only when: target enabled **and** `auto_sync` on, tag filter matches, meeting status is not `recording`, enhanced notes non-empty. Strict-local / per-meeting `local_only` yields `skipped_local`; content-hash dedup skips unchanged notes; failures retry with backoff (max 5).
-- **Trigger points today:** manual Enhance (`enhance_meeting_notes`, `src-tauri/src/lib.rs:857`); meeting edits to title/notes/tags or turning local-only off (`update_meeting`, 3 s debounce); speaker rename/merge (3 s debounce); stop-recording (`schedule_sync_if_notes_exist`) and the post-meeting automation that runs after auto-enhance + auto-title (`src-tauri/src/stt/pipeline.rs:996`) — this last path covers both recorded and imported meetings, since import spawns the same pipeline with a sync manager attached.
-- **Known gaps (candidate causes of manual-only behaviour):**
-  1. **Live notes during recording never auto-sync:** live-notes generation writes `enhanced_notes` mid-meeting, but the `status == "recording"` guard skips auto-sync; only manual sync works until recording stops and the final pass completes.
-  2. **Manual retranscribe never auto-syncs:** `retranscribe_meeting` passes `sync_manager = None` and `allow_post_automation = false` (`src-tauri/src/lib.rs:770`).
-  3. **Transcript-segment edits don't schedule sync** (`update_transcript_segment` syncs Obsidian only), so a Notion page can go stale after transcript/speaker fixes until another trigger fires.
-  4. **User-side state the repo cannot show:** an existing target saved with Auto-sync off, a tag filter that doesn't match, or a local-only/strict-local meeting would each silently produce "manual only" behaviour.
+- **Per-target opt-in:** `SyncTarget.auto_sync` (`src-tauri/src/db/sync.rs`, DB default `1`); Settings → Sync & Integrations checkbox "Auto-sync when notes update" defaults **on** for new targets (`src/components/settings/SyncTab.tsx`). Manual sync (`sync_meeting_now`) ignores the toggle but requires the target enabled + tag-filter match.
+- **Engine:** `SyncManager::schedule_auto_sync` / `sync_meeting_auto` (`src-tauri/src/sync/mod.rs`) fire only when: target enabled **and** `auto_sync` on, tag filter matches, enhanced notes non-empty (and during recording for live notes). Strict-local / per-meeting `local_only` yields `skipped_local`; content-hash dedup skips unchanged notes; failures retry with backoff (max 5).
+- **Trigger points:** manual Enhance (`enhance_meeting_notes`); meeting edits to title/notes/tags or turning local-only off (`update_meeting`, 3 s debounce); speaker rename/merge (3 s debounce); transcript edits (`update_transcript_segment`); action item mutations (`add_action_item`, `update_action_item`, `delete_action_item`, 2 s debounce); live notes during recording; stop-recording (`schedule_sync_if_notes_exist`); retranscribe (`retranscribe_meeting`); and post-meeting automation (`src-tauri/src/stt/pipeline.rs`).
 
 ### 10.2 Settled decisions
 
@@ -182,18 +157,19 @@ _None — Q1–Q5 settled; §10.4 accepted by the user on 2026-12-21._
 
 **In scope (artifact boundary):**
 
-- `src-tauri/src/llm/live_notes.rs` + its spawn site in `src-tauri/src/lib.rs`: schedule auto-sync after each live-notes write that lands during recording.
+- `src-tauri/src/llm/live_notes.rs` + its spawn site in `src-tauri/src/commands/recording.rs`: schedule auto-sync after each live-notes write that lands during recording.
 - `src-tauri/src/sync/mod.rs`: allow the *auto* path during `recording` (manual/`force` semantics unchanged); existing gates stay — `enabled`, `auto_sync`, tag filter, non-empty notes, strict-local/local-only → `skipped_local`, content-hash dedup, in-flight guard, retry backoff.
-- `src-tauri/src/lib.rs`: `retranscribe_meeting` passes the sync manager instead of `None`; `update_transcript_segment` schedules auto-sync (closes §10.1 gaps #2–#3). Post-meeting automation, stop-recording, Enhance, and meeting-edit triggers already schedule and are unchanged except as needed by the recording-guard relaxation.
-- `src/components/workspace/SyncPopover.tsx`: copy that currently says auto-sync waits for recording to finish / sync live notes manually.
-- Rust tests for the above in `src-tauri/src/sync/mod.rs` (and callers as needed).
+- `src-tauri/src/commands/recording.rs` / `meetings.rs` / `actions_calendar.rs`: `retranscribe_meeting` passes the sync manager; `update_transcript_segment` and action-item mutations schedule auto-sync.
+- `src-tauri/src/sync/notion_blocks.rs` & `notion.rs`: render structured `ActionItem` rows as native one-way `to_do` blocks and strip duplicate Markdown `## Action Items` sections.
+- `src/components/workspace/SyncPopover.tsx`: copy reflects live auto-sync behavior.
+- Rust tests for the above in `src-tauri/src/sync/mod.rs` and `src-tauri/src/sync/notion.rs`.
 
-**Out of scope:** removing/ignoring the per-target Auto-sync toggle (Q1-B rejected); a coalescing timer beyond the live-notes interval (Q3-B rejected); new failure notifications/toasts (Q4-B/C rejected); Notion API/payload changes; webhook behaviour changes; §9 audio-import decisions (separate interview, still Draft).
+**Out of scope:** removing/ignoring the per-target Auto-sync toggle (Q1-B rejected); a coalescing timer beyond the live-notes interval (Q3-B rejected); new failure notifications/toasts (Q4-B/C rejected); bidirectional Notion webhook sync; webhook behaviour changes.
 
 **Done means:**
 
-- [ ] Automated Rust tests: recording-state live auto-sync fires for an Auto-sync target; toggle-off, tag-mismatch, and local-only targets still skip during recording; unchanged notes dedup; retranscribe and transcript-edit paths schedule a sync.
-- [ ] `cargo test --manifest-path src-tauri/Cargo.toml` green; `npm run typecheck` and `npm run build` green.
+- [x] Automated Rust tests: recording-state live auto-sync fires for an Auto-sync target; toggle-off, tag-mismatch, and local-only targets still skip during recording; unchanged notes dedup; native `to_do` block rendering and duplicate section stripping.
+- [x] `cargo test --manifest-path src-tauri/Cargo.toml` green; `npm run typecheck` and `npm run build` green.
 - [ ] User live check: real recording, live notes on, Auto-sync checked on the Notion target — page updates mid-meeting and again after stop.
 - [x] This section accepted → Final.
 

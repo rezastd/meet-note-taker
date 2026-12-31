@@ -2,7 +2,9 @@ pub mod notion;
 pub mod notion_blocks;
 pub mod webhook;
 
-use crate::db::{sync_secret_slot, Database, MeetingDetail, MeetingSyncState, SyncTarget};
+use crate::db::{
+    sync_secret_slot, ActionItem, Database, MeetingDetail, MeetingSyncState, SyncTarget,
+};
 use crate::error::{AppError, AppResult};
 use crate::export::format_duration;
 use crate::security::{enforce_network_policy, get_api_key};
@@ -30,6 +32,7 @@ pub struct SyncPayload {
     pub speakers: Vec<String>,
     pub enhanced_notes: String,
     pub action_items_markdown: String,
+    pub action_items: Vec<ActionItem>,
 }
 
 #[derive(Debug, Clone)]
@@ -88,7 +91,10 @@ pub fn target_matches_meeting_tags(filter_tags: &[String], meeting_tags: &[Strin
     }
     filter_tags.iter().any(|ft| {
         let f = ft.trim().to_ascii_lowercase();
-        !f.is_empty() && meeting_tags.iter().any(|mt| mt.trim().to_ascii_lowercase() == f)
+        !f.is_empty()
+            && meeting_tags
+                .iter()
+                .any(|mt| mt.trim().to_ascii_lowercase() == f)
     })
 }
 
@@ -152,6 +158,7 @@ fn build_sync_payload(db: &Database, meeting: &MeetingDetail) -> SyncPayload {
         speakers,
         enhanced_notes: meeting.enhanced_notes.clone(),
         action_items_markdown: crate::export::render_action_items_checklist(&meeting.action_items),
+        action_items: meeting.action_items.clone(),
     }
 }
 
@@ -178,10 +185,7 @@ pub fn destination_endpoint_for_policy(target: &SyncTarget) -> Option<String> {
     }
 }
 
-pub fn check_sync_network_policy(
-    target: &SyncTarget,
-    strict_local: bool,
-) -> AppResult<()> {
+pub fn check_sync_network_policy(target: &SyncTarget, strict_local: bool) -> AppResult<()> {
     if let Some(url) = destination_endpoint_for_policy(target) {
         enforce_network_policy(&url, strict_local)?;
     }
@@ -230,7 +234,12 @@ impl SyncManager {
         guard.insert(meeting_id, handle);
     }
 
-    pub async fn sync_meeting_auto(self: &Arc<Self>, app: &AppHandle, db: &Database, meeting_id: &str) {
+    pub async fn sync_meeting_auto(
+        self: &Arc<Self>,
+        app: &AppHandle,
+        db: &Database,
+        meeting_id: &str,
+    ) {
         self.sync_meeting_auto_with(Some(app), db, meeting_id).await;
     }
 
@@ -453,7 +462,9 @@ impl SyncManager {
 
         if !force {
             if let Some(ref st) = existing {
-                if st.status == "synced" && st.content_hash.as_deref() == Some(content_hash.as_str()) {
+                if st.status == "synced"
+                    && st.content_hash.as_deref() == Some(content_hash.as_str())
+                {
                     return Ok(Some(st.clone()));
                 }
             }
@@ -562,7 +573,10 @@ impl SyncManager {
                     MAX_RETRY_ATTEMPTS
                 };
                 let next_retry_at = if err.retryable && next_count < MAX_RETRY_ATTEMPTS {
-                    Some((Utc::now() + ChronoDuration::seconds(retry_backoff_secs(next_count))).to_rfc3339())
+                    Some(
+                        (Utc::now() + ChronoDuration::seconds(retry_backoff_secs(next_count)))
+                            .to_rfc3339(),
+                    )
                 } else {
                     None
                 };
@@ -737,7 +751,14 @@ mod tests {
 
     fn recording_meeting_with_notes(db: &Database, local_only: bool) -> MeetingDetail {
         let m = db
-            .create_meeting(Some("Live Meeting".into()), "live", local_only, None, None, None)
+            .create_meeting(
+                Some("Live Meeting".into()),
+                "live",
+                local_only,
+                None,
+                None,
+                None,
+            )
             .unwrap();
         db.update_meeting_fields(
             &m.id,
@@ -848,6 +869,9 @@ mod tests {
             .unwrap();
         let on = notion_target(&db, true, vec![]);
         sm.sync_meeting_auto_with(None, &db, &empty.id).await;
-        assert!(db.get_meeting_sync_state(&empty.id, &on.id).unwrap().is_none());
+        assert!(db
+            .get_meeting_sync_state(&empty.id, &on.id)
+            .unwrap()
+            .is_none());
     }
 }

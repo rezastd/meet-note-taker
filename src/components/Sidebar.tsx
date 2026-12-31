@@ -1,5 +1,6 @@
 import React from "react";
 import {
+  Command,
   Cpu,
   FileAudio,
   ListChecks,
@@ -10,8 +11,10 @@ import {
   Settings,
   Sparkles,
   Trash2,
+  X,
 } from "lucide-react";
-import type { MeetingSummary } from "../types";
+import type { MeetingSummary, SemanticHit } from "../types";
+import type { AudioImportQueueItem } from "../useAudioImportQueue";
 
 interface SidebarProps {
   meetings: MeetingSummary[];
@@ -34,6 +37,15 @@ interface SidebarProps {
   overdueActionCount?: number;
   semanticEnabled?: boolean;
   onSemanticToggle?: (enabled: boolean) => void;
+  workspaceMode?: "meetings" | "actions";
+  onOpenActionItems?: () => void;
+  onOpenCommandPalette?: () => void;
+  isSemanticActive?: boolean;
+  semanticHits?: Record<string, SemanticHit>;
+  onOpenCitation?: (meetingId: string, startMs: number | null) => void;
+  importQueue?: AudioImportQueueItem[];
+  onCancelImport?: (jobId: string) => void;
+  onClearFinishedImports?: () => void;
 }
 
 function groupMeetings(items: MeetingSummary[]) {
@@ -65,6 +77,30 @@ function formatShortTime(iso: string, isEarlier: boolean): string {
     return d.toLocaleDateString(undefined, { month: "short", day: "numeric" });
   }
   return d.toLocaleTimeString(undefined, { hour: "numeric", minute: "2-digit" });
+}
+
+function formatInlineDate(iso: string): string {
+  const now = new Date();
+  const startOfToday = new Date(now.getFullYear(), now.getMonth(), now.getDate()).getTime();
+  const startOfYesterday = startOfToday - 86_400_000;
+  const d = new Date(iso);
+  const t = d.getTime();
+  if (t >= startOfToday) return "Today";
+  if (t >= startOfYesterday) return "Yesterday";
+  return d.toLocaleDateString(undefined, { month: "short", day: "numeric" });
+}
+
+function formatCitationTime(ms: number): string {
+  const safe = Math.max(0, Math.floor(ms / 1000));
+  const h = Math.floor(safe / 3600);
+  const m = Math.floor((safe % 3600) / 60);
+  const s = safe % 60;
+  const pad = (n: number) => String(n).padStart(2, "0");
+  return h > 0 ? `${h}:${pad(m)}:${pad(s)}` : `${pad(m)}:${pad(s)}`;
+}
+
+function isMacPlatform(): boolean {
+  return typeof navigator !== "undefined" && /Mac|iPhone|iPad|iPod/i.test(navigator.platform || navigator.userAgent);
 }
 
 function SidebarHeader({
@@ -114,7 +150,7 @@ function SidebarHeader({
         <button
           type="button"
           onClick={onImportAudio}
-          title="Import audio or video file"
+          title="Import audio or video files"
           className="p-1.5 rounded-md transition-colors cursor-pointer"
           style={{ color: "var(--ink-secondary)" }}
           onMouseEnter={(e) => (e.currentTarget.style.backgroundColor = "var(--bg-hover)")}
@@ -158,6 +194,7 @@ function SidebarSearchAndTags({
   onSelectTag,
   semanticEnabled = false,
   onSemanticToggle,
+  onOpenCommandPalette,
 }: {
   searchQuery: string;
   allTags: string[];
@@ -166,9 +203,39 @@ function SidebarSearchAndTags({
   onSelectTag: (tag: string | null) => void;
   semanticEnabled?: boolean;
   onSemanticToggle?: (enabled: boolean) => void;
+  onOpenCommandPalette?: () => void;
 }) {
+  const mac = isMacPlatform();
   return (
     <div className="px-3 pb-3 space-y-2">
+      {onOpenCommandPalette && (
+        <button
+          type="button"
+          onClick={onOpenCommandPalette}
+          aria-label="Open command palette"
+          className="w-full flex items-center justify-between gap-2 px-2.5 py-1.5 rounded-lg border text-[12.5px] cursor-pointer transition-colors"
+          style={{
+            backgroundColor: "var(--bg-surface)",
+            borderColor: "var(--border-hairline)",
+            color: "var(--ink-secondary)",
+          }}
+        >
+          <span className="flex items-center gap-1.5 truncate">
+            <Command className="w-3.5 h-3.5 shrink-0" style={{ color: "var(--ink-muted)" }} />
+            Quick actions...
+          </span>
+          <kbd
+            className="font-mono-time text-[10.5px] px-1.5 py-0.5 rounded border shrink-0"
+            style={{
+              backgroundColor: "var(--bg-canvas)",
+              borderColor: "var(--border-hairline)",
+              color: "var(--ink-muted)",
+            }}
+          >
+            {mac ? "⌘K" : "Ctrl+K"}
+          </kbd>
+        </button>
+      )}
       <div
         className="flex items-center gap-2 px-2.5 py-1.5 rounded-lg border"
         style={{
@@ -242,6 +309,109 @@ function SidebarSearchAndTags({
   );
 }
 
+function SidebarImportQueue({
+  items,
+  onCancel,
+  onClearFinished,
+}: {
+  items: AudioImportQueueItem[];
+  onCancel?: (jobId: string) => void;
+  onClearFinished?: () => void;
+}) {
+  if (items.length === 0) return null;
+  const hasFinished = items.some(
+    (it) => it.status === "done" || it.status === "error" || it.status === "cancelled"
+  );
+
+  return (
+    <div
+      className="mx-3 mb-2 p-2.5 rounded-xl border space-y-1.5"
+      style={{
+        backgroundColor: "var(--bg-surface)",
+        borderColor: "var(--border-hairline)",
+      }}
+    >
+      <div className="flex items-center justify-between gap-2">
+        <span className="text-[11px] font-medium uppercase tracking-wider" style={{ color: "var(--ink-muted)" }}>
+          Import Queue ({items.length})
+        </span>
+        {hasFinished && onClearFinished && (
+          <button
+            type="button"
+            onClick={onClearFinished}
+            className="text-[11px] underline cursor-pointer"
+            style={{ color: "var(--accent)" }}
+          >
+            Clear
+          </button>
+        )}
+      </div>
+      <div className="space-y-1.5 max-h-[140px] overflow-y-auto">
+        {items.map((item) => {
+          const canCancel = item.status === "queued" || item.status === "decoding";
+          const label =
+            item.status === "queued"
+              ? "Queued"
+              : item.status === "decoding"
+                ? `Decoding ${item.percent}%`
+                : item.status === "transcribing"
+                  ? "Transcribing…"
+                  : item.status === "done"
+                    ? "Done"
+                    : item.status === "cancelled"
+                      ? "Cancelled"
+                      : "Failed";
+          const statusColor =
+            item.status === "error"
+              ? "var(--recording)"
+              : item.status === "done"
+                ? "var(--accent)"
+                : "var(--ink-muted)";
+          return (
+            <div key={item.jobId} className="space-y-1">
+              <div className="flex items-center justify-between gap-1.5 text-[12px]">
+                <span className="truncate" style={{ color: "var(--ink-primary)" }}>
+                  {item.fileName}
+                </span>
+                <div className="flex items-center gap-1 shrink-0">
+                  <span className="text-[10.5px]" style={{ color: statusColor }}>
+                    {label}
+                  </span>
+                  {canCancel && onCancel && (
+                    <button
+                      type="button"
+                      onClick={() => onCancel(item.jobId)}
+                      aria-label={`Cancel import ${item.fileName}`}
+                      className="p-0.5 rounded cursor-pointer"
+                      style={{ color: "var(--ink-muted)" }}
+                    >
+                      <X className="w-3 h-3" />
+                    </button>
+                  )}
+                </div>
+              </div>
+              {item.status === "decoding" && (
+                <div
+                  className="h-1 w-full rounded-full overflow-hidden"
+                  style={{ backgroundColor: "var(--bg-canvas)" }}
+                >
+                  <div
+                    className="h-full transition-all duration-150"
+                    style={{
+                      width: `${Math.max(4, item.percent)}%`,
+                      backgroundColor: "var(--accent)",
+                    }}
+                  />
+                </div>
+              )}
+            </div>
+          );
+        })}
+      </div>
+    </div>
+  );
+}
+
 function SidebarMeetingTags({ tags }: { tags: string[] }) {
   if (tags.length === 0) return null;
   return (
@@ -273,6 +443,10 @@ function SidebarMeetingItem({
   isActive,
   isLive,
   isEarlier,
+  dateLabelOverride,
+  snippetOverride,
+  citationStartMs,
+  onOpenCitation,
   onSelect,
   onRequestDelete,
 }: {
@@ -280,9 +454,14 @@ function SidebarMeetingItem({
   isActive: boolean;
   isLive: boolean;
   isEarlier: boolean;
+  dateLabelOverride?: string;
+  snippetOverride?: string;
+  citationStartMs?: number | null;
+  onOpenCitation?: (meetingId: string, startMs: number | null) => void;
   onSelect: (id: string) => void;
   onRequestDelete: (meeting: MeetingSummary) => void;
 }) {
+  const snippet = snippetOverride || meeting.preview;
   return (
     <div
       onClick={() => onSelect(meeting.id)}
@@ -325,7 +504,7 @@ function SidebarMeetingItem({
             <Lock className="w-3 h-3" style={{ color: "var(--ink-muted)" }} />
           )}
           <span className="text-[11.5px]" style={{ color: "var(--ink-muted)" }}>
-            {formatShortTime(meeting.createdAt, isEarlier)}
+            {dateLabelOverride ?? formatShortTime(meeting.createdAt, isEarlier)}
           </span>
           {!isLive && (
             <button
@@ -343,18 +522,41 @@ function SidebarMeetingItem({
           )}
         </div>
       </div>
-      {meeting.preview && (
+      {snippet && (
         <p className="text-[12px] truncate mt-0.5 m-0" style={{ color: "var(--ink-secondary)" }}>
-          {meeting.preview}
+          {snippet}
         </p>
       )}
-      <SidebarMeetingTags tags={meeting.tags} />
+      <div className="flex items-center justify-between gap-2">
+        <SidebarMeetingTags tags={meeting.tags} />
+        {citationStartMs != null && onOpenCitation && (
+          <button
+            type="button"
+            onClick={(e) => {
+              e.stopPropagation();
+              onOpenCitation(meeting.id, citationStartMs);
+            }}
+            className="mt-1 font-mono-time text-[10.5px] px-1.5 py-0 rounded border cursor-pointer shrink-0"
+            style={{
+              backgroundColor: "var(--accent-subtle)",
+              borderColor: "transparent",
+              color: "var(--accent)",
+            }}
+            title="Jump to matching timestamp"
+          >
+            [{formatCitationTime(citationStartMs)}]
+          </button>
+        )}
+      </div>
     </div>
   );
 }
 
 function SidebarMeetingList({
   groups,
+  flatMeetings,
+  isSemanticActive,
+  semanticHits,
   hasFilter,
   selectedTag,
   activeMeetingId,
@@ -362,8 +564,12 @@ function SidebarMeetingList({
   onSelectTag,
   onSelectMeeting,
   onRequestDeleteMeeting,
+  onOpenCitation,
 }: {
   groups: { label: string; items: MeetingSummary[] }[];
+  flatMeetings: MeetingSummary[];
+  isSemanticActive: boolean;
+  semanticHits?: Record<string, SemanticHit>;
   hasFilter: boolean;
   selectedTag: string | null;
   activeMeetingId: string | null;
@@ -371,8 +577,10 @@ function SidebarMeetingList({
   onSelectTag: (tag: string | null) => void;
   onSelectMeeting: (id: string) => void;
   onRequestDeleteMeeting: (meeting: MeetingSummary) => void;
+  onOpenCitation?: (meetingId: string, startMs: number | null) => void;
 }) {
-  if (groups.length === 0) {
+  const isEmpty = isSemanticActive ? flatMeetings.length === 0 : groups.length === 0;
+  if (isEmpty) {
     return (
       <div className="flex-1 overflow-y-auto px-2 space-y-4 pb-4">
         <div className="px-3 py-8 text-center text-[13px] space-y-2" style={{ color: "var(--ink-muted)" }}>
@@ -391,6 +599,38 @@ function SidebarMeetingList({
               Clear tag filter
             </button>
           )}
+        </div>
+      </div>
+    );
+  }
+
+  if (isSemanticActive) {
+    return (
+      <div className="flex-1 overflow-y-auto px-2 space-y-4 pb-4">
+        <div>
+          <div className="px-2.5 pb-1 text-[12px] font-medium" style={{ color: "var(--ink-muted)" }}>
+            Best matches
+          </div>
+          <div className="space-y-0.5">
+            {flatMeetings.map((m) => {
+              const hit = semanticHits?.[m.id];
+              return (
+                <SidebarMeetingItem
+                  key={m.id}
+                  meeting={m}
+                  isActive={m.id === activeMeetingId}
+                  isLive={m.id === recordingMeetingId}
+                  isEarlier={false}
+                  dateLabelOverride={formatInlineDate(m.createdAt)}
+                  snippetOverride={hit?.snippet}
+                  citationStartMs={hit?.startMs ?? null}
+                  onOpenCitation={onOpenCitation}
+                  onSelect={onSelectMeeting}
+                  onRequestDelete={onRequestDeleteMeeting}
+                />
+              );
+            })}
+          </div>
         </div>
       </div>
     );
@@ -481,14 +721,24 @@ export const Sidebar: React.FC<SidebarProps> = ({
   overdueActionCount = 0,
   semanticEnabled = false,
   onSemanticToggle,
+  workspaceMode = "meetings",
+  onOpenActionItems,
+  onOpenCommandPalette,
+  isSemanticActive = false,
+  semanticHits,
+  onOpenCitation,
+  importQueue = [],
+  onCancelImport,
+  onClearFinishedImports,
 }) => {
   if (!isOpen) return null;
 
   const visibleMeetings = selectedTag
     ? meetings.filter((m) => m.tags.includes(selectedTag))
     : meetings;
-  const groups = groupMeetings(visibleMeetings);
+  const groups = isSemanticActive ? [] : groupMeetings(visibleMeetings);
   const hasFilter = Boolean(searchQuery.trim() || selectedTag);
+  const actionsActive = workspaceMode === "actions";
 
   return (
     <aside
@@ -512,29 +762,79 @@ export const Sidebar: React.FC<SidebarProps> = ({
         onSelectTag={onSelectTag}
         semanticEnabled={semanticEnabled}
         onSemanticToggle={onSemanticToggle}
+        onOpenCommandPalette={onOpenCommandPalette}
       />
-      {overdueActionCount > 0 && (
-        <div className="px-3.5 pb-1.5">
-          <div
-            className="flex items-center gap-1.5 text-[12px] font-medium"
-            style={{ color: "var(--recording)" }}
-            title="Open action items past their due date"
+      {onOpenActionItems ? (
+        <div className="px-2 pb-2">
+          <button
+            type="button"
+            onClick={onOpenActionItems}
+            className="w-full flex items-center justify-between gap-2 px-2.5 py-1.5 rounded-lg text-[13px] font-medium cursor-pointer transition-colors"
+            style={{
+              backgroundColor: actionsActive ? "var(--bg-active)" : "transparent",
+              color: actionsActive ? "var(--accent)" : "var(--ink-primary)",
+            }}
+            onMouseEnter={(e) => {
+              if (!actionsActive) e.currentTarget.style.backgroundColor = "var(--bg-hover)";
+            }}
+            onMouseLeave={(e) => {
+              if (!actionsActive) e.currentTarget.style.backgroundColor = "transparent";
+            }}
           >
-            <ListChecks className="w-3.5 h-3.5 shrink-0" />
-            {overdueActionCount} overdue{" "}
-            {overdueActionCount === 1 ? "action item" : "action items"}
-          </div>
+            <span className="flex items-center gap-2 min-w-0">
+              <ListChecks
+                className="w-4 h-4 shrink-0"
+                style={{ color: actionsActive ? "var(--accent)" : "var(--ink-secondary)" }}
+              />
+              <span className="truncate">Action Items</span>
+            </span>
+            {overdueActionCount > 0 && (
+              <span
+                className="font-mono-time text-[11px] px-1.5 py-0.5 rounded-full shrink-0"
+                style={{
+                  backgroundColor: "var(--recording)",
+                  color: "#FFFFFF",
+                }}
+                title={`${overdueActionCount} overdue action items`}
+              >
+                {overdueActionCount}
+              </span>
+            )}
+          </button>
         </div>
+      ) : (
+        overdueActionCount > 0 && (
+          <div className="px-3.5 pb-1.5">
+            <div
+              className="flex items-center gap-1.5 text-[12px] font-medium"
+              style={{ color: "var(--recording)" }}
+              title="Open action items past their due date"
+            >
+              <ListChecks className="w-3.5 h-3.5 shrink-0" />
+              {overdueActionCount} overdue{" "}
+              {overdueActionCount === 1 ? "action item" : "action items"}
+            </div>
+          </div>
+        )
       )}
+      <SidebarImportQueue
+        items={importQueue}
+        onCancel={onCancelImport}
+        onClearFinished={onClearFinishedImports}
+      />
       <SidebarMeetingList
         groups={groups}
+        flatMeetings={visibleMeetings}
+        isSemanticActive={isSemanticActive}
+        semanticHits={semanticHits}
         hasFilter={hasFilter}
         selectedTag={selectedTag}
-        activeMeetingId={activeMeetingId}
+        activeMeetingId={actionsActive ? null : activeMeetingId}
         recordingMeetingId={recordingMeetingId}
         onSelectTag={onSelectTag}
         onSelectMeeting={onSelectMeeting}
         onRequestDeleteMeeting={onRequestDeleteMeeting}
+        onOpenCitation={onOpenCitation}
       />
       <SidebarFooter onOpenModels={onOpenModels} onOpenSettings={onOpenSettings} />
     </aside>

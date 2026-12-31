@@ -153,6 +153,30 @@ export const PrivacyTab: React.FC<PrivacyTabProps> = ({
         </div>
       </label>
 
+      <label
+        className="flex items-start gap-3 p-3.5 rounded-xl border cursor-pointer"
+        style={{
+          backgroundColor: "var(--bg-surface)",
+          borderColor: "var(--border-hairline)",
+        }}
+      >
+        <input
+          type="checkbox"
+          className="mt-1"
+          checked={form.actionRemindersEnabled}
+          onChange={(e) =>
+            onChangeForm((f) => ({ ...f, actionRemindersEnabled: e.target.checked }))
+          }
+        />
+        <div>
+          <div className="text-[14px] font-medium">Daily due-date notifications</div>
+          <p className="text-[12.5px] m-0 mt-0.5" style={{ color: "var(--ink-secondary)" }}>
+            Send at most one local OS notification per day summarizing overdue and due-today
+            action items. Checked on launch and at 9:00 AM local time.
+          </p>
+        </div>
+      </label>
+
       <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
         <label className="block space-y-1 text-[13px]">
           <span style={{ color: "var(--ink-secondary)" }}>Default Audio Language</span>

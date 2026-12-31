@@ -63,6 +63,14 @@ export interface SemanticHit {
   kind: string;
 }
 
+export interface MeetingBookmark {
+  id: string;
+  meetingId: string;
+  timestampMs: number;
+  label: string;
+  createdAt: string;
+}
+
 export interface MeetingDetail {
   id: string;
   title: string;
@@ -84,6 +92,7 @@ export interface MeetingDetail {
   qaMessages: QaMessage[];
   actionItems: ActionItem[];
   calendarEventId: string | null;
+  bookmarks: MeetingBookmark[];
 }
 
 export interface CalendarEvent {
@@ -116,6 +125,24 @@ export interface ActionItem {
   source: string;
   createdAt: string;
   updatedAt: string;
+}
+
+export interface ActionItemWithMeeting extends ActionItem {
+  meetingTitle: string;
+  meetingCreatedAt: string;
+}
+
+export interface AudioImportProgressPayload {
+  jobId: string;
+  fileName: string;
+  stage: "decoding" | "completed" | "error" | string;
+  percent: number;
+}
+
+export interface BookmarkAddedPayload {
+  meetingId: string;
+  bookmark: MeetingBookmark;
+  formattedLine: string;
 }
 
 export interface ActionItemInput {
@@ -184,6 +211,11 @@ export interface AppSettings {
   backupLastAt: string;
   embeddingModel: string;
   calendarHasIcsUrl: boolean;
+  actionRemindersEnabled: boolean;
+  actionReminderLastDate: string;
+  globalShortcutRecord: string;
+  globalShortcutBookmark: string;
+  globalShortcutPause: string;
 }
 
 export interface BackupManifest {

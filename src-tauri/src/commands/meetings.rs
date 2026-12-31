@@ -1,0 +1,301 @@
+use crate::db::{AppSettings, MeetingDetail, MeetingSummary, Speaker, Template, TranscriptSegment};
+use crate::error::{AppError, AppResult};
+use crate::export::{sync_to_obsidian, sync_to_obsidian_with_previous_title};
+use crate::AppState;
+use std::collections::HashMap;
+use std::path::PathBuf;
+use tauri::{AppHandle, State};
+
+const CHUNK_REBUILD_DEBOUNCE_MS: u64 = 2500;
+
+#[tauri::command]
+pub fn get_settings(state: State<'_, AppState>) -> AppResult<AppSettings> {
+    state.db.get_settings()
+}
+
+#[tauri::command]
+pub fn update_settings(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    patch: HashMap<String, String>,
+) -> AppResult<AppSettings> {
+    let has_stt_key = patch.contains_key("stt_api_key");
+    let has_llm_key = patch.contains_key("llm_api_key");
+    let shortcuts_changed = patch.contains_key("global_shortcut_record")
+        || patch.contains_key("global_shortcut_bookmark")
+        || patch.contains_key("global_shortcut_pause");
+    let updated = state.db.update_settings(patch)?;
+    state.config_tx.send_modify(|rev| {
+        rev.settings = rev.settings.wrapping_add(1);
+        if has_stt_key {
+            rev.stt_api_key = rev.stt_api_key.wrapping_add(1);
+        }
+        if has_llm_key {
+            rev.llm_api_key = rev.llm_api_key.wrapping_add(1);
+        }
+    });
+    if shortcuts_changed {
+        let _ = crate::shortcuts::sync_global_shortcuts(&app, &updated);
+    }
+    Ok(updated)
+}
+
+#[tauri::command]
+pub fn list_meetings(
+    state: State<'_, AppState>,
+    query: Option<String>,
+) -> AppResult<Vec<MeetingSummary>> {
+    state.db.list_meetings(query.as_deref())
+}
+
+#[tauri::command]
+pub fn get_meeting(state: State<'_, AppState>, id: String) -> AppResult<MeetingDetail> {
+    state.db.get_meeting(&id)
+}
+
+#[tauri::command]
+pub fn create_meeting(
+    state: State<'_, AppState>,
+    title: Option<String>,
+    local_only: Option<bool>,
+    language: Option<String>,
+    summary_language: Option<String>,
+    template_id: Option<String>,
+) -> AppResult<MeetingDetail> {
+    state.db.create_meeting(
+        title,
+        "live",
+        local_only.unwrap_or(false),
+        language,
+        summary_language,
+        template_id,
+    )
+}
+
+#[tauri::command]
+#[allow(clippy::too_many_arguments)]
+pub fn update_meeting(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    id: String,
+    title: Option<String>,
+    manual_notes: Option<String>,
+    enhanced_notes: Option<String>,
+    local_only: Option<bool>,
+    language: Option<String>,
+    summary_language: Option<String>,
+    template_id: Option<String>,
+    tags: Option<Vec<String>>,
+) -> AppResult<MeetingDetail> {
+    let live_cfg_changed = local_only.is_some()
+        || language.is_some()
+        || summary_language.is_some()
+        || template_id.is_some();
+    let should_sync_fields =
+        title.is_some() || enhanced_notes.is_some() || tags.is_some() || local_only == Some(false);
+    let should_rebuild_chunks = title.is_some()
+        || manual_notes.is_some()
+        || enhanced_notes.is_some()
+        || local_only.is_some();
+    let prev_title = state.db.get_meeting(&id).ok().map(|m| m.title);
+    let detail = state.db.update_meeting_fields(
+        &id,
+        title,
+        manual_notes,
+        enhanced_notes,
+        local_only,
+        language,
+        summary_language,
+        template_id,
+        tags,
+    )?;
+
+    if live_cfg_changed {
+        state
+            .config_tx
+            .send_modify(|rev| rev.meeting = rev.meeting.wrapping_add(1));
+    }
+
+    if let Ok(settings) = state.db.get_settings() {
+        if !settings.obsidian_vault_path.trim().is_empty() {
+            let _ = sync_to_obsidian_with_previous_title(
+                &detail,
+                &settings.obsidian_vault_path,
+                prev_title.as_deref(),
+            );
+        }
+    }
+
+    if should_rebuild_chunks && detail.status != "recording" {
+        state.chunk_manager.schedule_rebuild(
+            state.db.clone(),
+            id.clone(),
+            CHUNK_REBUILD_DEBOUNCE_MS,
+        );
+    }
+
+    if should_sync_fields
+        && detail.status != "recording"
+        && !detail.enhanced_notes.trim().is_empty()
+    {
+        state
+            .sync_manager
+            .schedule_auto_sync(app, state.db.clone(), id, 3000);
+    }
+
+    Ok(detail)
+}
+
+#[tauri::command]
+pub fn delete_meeting(state: State<'_, AppState>, id: String) -> AppResult<()> {
+    {
+        let guard = state.recording.lock().unwrap();
+        if guard.as_ref().is_some_and(|h| h.meeting_id == id) {
+            return Err(AppError::InvalidState(
+                "Stop the active recording before deleting this meeting.".into(),
+            ));
+        }
+    }
+    if let Some(audio_path) = state.db.delete_meeting(&id)? {
+        let p = PathBuf::from(audio_path);
+        if p.is_file() {
+            let _ = std::fs::remove_file(p);
+        }
+    }
+    Ok(())
+}
+
+#[tauri::command]
+pub fn rename_speaker(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    meeting_id: String,
+    speaker_key: String,
+    new_name: String,
+) -> AppResult<Vec<Speaker>> {
+    let speakers = state
+        .db
+        .rename_speaker(&meeting_id, &speaker_key, &new_name)?;
+    if let Ok(detail) = state.db.get_meeting(&meeting_id) {
+        if let Ok(settings) = state.db.get_settings() {
+            if !settings.obsidian_vault_path.trim().is_empty() {
+                let _ = sync_to_obsidian(&detail, &settings.obsidian_vault_path);
+            }
+        }
+        if detail.status != "recording" {
+            state.chunk_manager.schedule_rebuild(
+                state.db.clone(),
+                meeting_id.clone(),
+                CHUNK_REBUILD_DEBOUNCE_MS,
+            );
+        }
+        if detail.status != "recording" && !detail.enhanced_notes.trim().is_empty() {
+            state
+                .sync_manager
+                .schedule_auto_sync(app, state.db.clone(), meeting_id, 3000);
+        }
+    }
+    Ok(speakers)
+}
+
+#[tauri::command]
+pub fn list_all_tags(state: State<'_, AppState>) -> AppResult<Vec<String>> {
+    state.db.list_all_tags()
+}
+
+#[tauri::command]
+pub fn add_speaker(
+    state: State<'_, AppState>,
+    meeting_id: String,
+    display_name: String,
+) -> AppResult<Speaker> {
+    state.db.add_speaker(&meeting_id, &display_name)
+}
+
+#[tauri::command]
+pub fn merge_speakers(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    meeting_id: String,
+    from_speaker_key: String,
+    into_speaker_key: String,
+) -> AppResult<MeetingDetail> {
+    let detail = state
+        .db
+        .merge_speakers(&meeting_id, &from_speaker_key, &into_speaker_key)?;
+    if let Ok(settings) = state.db.get_settings() {
+        if !settings.obsidian_vault_path.trim().is_empty() {
+            let _ = sync_to_obsidian(&detail, &settings.obsidian_vault_path);
+        }
+    }
+    if detail.status != "recording" {
+        state.chunk_manager.schedule_rebuild(
+            state.db.clone(),
+            meeting_id.clone(),
+            CHUNK_REBUILD_DEBOUNCE_MS,
+        );
+    }
+    if detail.status != "recording" && !detail.enhanced_notes.trim().is_empty() {
+        state
+            .sync_manager
+            .schedule_auto_sync(app, state.db.clone(), meeting_id, 3000);
+    }
+    Ok(detail)
+}
+
+#[tauri::command]
+pub fn update_transcript_segment(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    meeting_id: String,
+    segment_id: String,
+    text: Option<String>,
+    speaker_key: Option<String>,
+) -> AppResult<TranscriptSegment> {
+    let seg = state
+        .db
+        .update_transcript_segment(&meeting_id, &segment_id, text, speaker_key)?;
+    if let Ok(detail) = state.db.get_meeting(&meeting_id) {
+        if let Ok(settings) = state.db.get_settings() {
+            if !settings.obsidian_vault_path.trim().is_empty() {
+                let _ = sync_to_obsidian(&detail, &settings.obsidian_vault_path);
+            }
+        }
+        if detail.status != "recording" {
+            state.chunk_manager.schedule_rebuild(
+                state.db.clone(),
+                meeting_id.clone(),
+                CHUNK_REBUILD_DEBOUNCE_MS,
+            );
+        }
+        if detail.status != "recording" && !detail.enhanced_notes.trim().is_empty() {
+            state
+                .sync_manager
+                .schedule_auto_sync(app, state.db.clone(), meeting_id, 3000);
+        }
+    }
+    Ok(seg)
+}
+
+#[tauri::command]
+pub fn list_templates(state: State<'_, AppState>) -> AppResult<Vec<Template>> {
+    state.db.list_templates()
+}
+
+#[tauri::command]
+pub fn upsert_template(
+    state: State<'_, AppState>,
+    id: Option<String>,
+    name: String,
+    description: String,
+    system_prompt: String,
+) -> AppResult<Template> {
+    state
+        .db
+        .upsert_template(id, name, description, system_prompt)
+}
+
+#[tauri::command]
+pub fn delete_template(state: State<'_, AppState>, id: String) -> AppResult<()> {
+    state.db.delete_template(&id)
+}

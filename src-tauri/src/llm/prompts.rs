@@ -34,8 +34,32 @@ pub fn format_transcript_for_llm(meeting: &MeetingDetail) -> String {
         .join("\n")
 }
 
+pub fn format_bookmarks_for_llm(meeting: &MeetingDetail) -> Option<String> {
+    if meeting.bookmarks.is_empty() {
+        return None;
+    }
+    let lines: Vec<String> = meeting
+        .bookmarks
+        .iter()
+        .map(|b| {
+            let at = format_timestamp_ms(b.timestamp_ms);
+            let win_start = format_timestamp_ms((b.timestamp_ms - 30_000).max(0));
+            let win_end = format_timestamp_ms(b.timestamp_ms + 30_000);
+            let desc = if b.label.trim().is_empty() {
+                "User highlighted this moment".to_string()
+            } else {
+                b.label.trim().to_string()
+            };
+            format!("- ★ [{at}] (focus window {win_start}–{win_end}): {desc}")
+        })
+        .collect();
+    Some(lines.join("\n"))
+}
+
 pub fn build_enhance_messages(meeting: &MeetingDetail, template: &Template) -> Vec<ChatMessage> {
-    let lang_directive = if meeting.summary_language == "same" || meeting.summary_language.trim().is_empty() {
+    let lang_directive = if meeting.summary_language == "same"
+        || meeting.summary_language.trim().is_empty()
+    {
         "Write the notes in the same primary language used in the meeting transcript (or the user's rough notes if no transcript exists).".to_string()
     } else {
         format!(
@@ -50,6 +74,7 @@ pub fn build_enhance_messages(meeting: &MeetingDetail, template: &Template) -> V
          \n\
          Rules:\n\
          - Treat the user's rough notes as high-signal anchors: preserve every point they jotted down, expand them with accurate context from the transcript, and organize everything cleanly.\n\
+         - Treat any user-bookmarked key moments (★) as highest priority: capture their surrounding context, decisions, and outcomes explicitly with their [MM:SS] timestamp.\n\
          - Ground every claim, decision, and action item strictly in the transcript or rough notes. Never invent facts, numbers, or commitments.\n\
          - Attribute speakers by their exact display names when relevant.\n\
          - When citing key decisions, quotes, or action items from the transcript, include inline timestamps in [MM:SS] format (matching the transcript, e.g. [04:12]) where helpful.\n\
@@ -67,13 +92,18 @@ pub fn build_enhance_messages(meeting: &MeetingDetail, template: &Template) -> V
         meeting.manual_notes.trim()
     };
 
+    let bookmarks_section = match format_bookmarks_for_llm(meeting) {
+        Some(b) => format!("\n\n=== USER-BOOKMARKED KEY MOMENTS (HIGH PRIORITY) ===\n{b}"),
+        None => String::new(),
+    };
+
     let transcript = format_transcript_for_llm(meeting);
 
     let user_prompt = format!(
         "Meeting Title: {}\n\n\
-         === USER'S ROUGH NOTES ===\n{}\n\n\
+         === USER'S ROUGH NOTES ===\n{}{}\n\n\
          === DIARIZED TRANSCRIPT ===\n{}",
-        meeting.title, rough, transcript
+        meeting.title, rough, bookmarks_section, transcript
     );
 
     vec![
@@ -151,12 +181,12 @@ pub fn sanitize_generated_title(raw: &str) -> Option<String> {
 }
 
 pub fn build_title_messages(meeting: &MeetingDetail) -> Vec<ChatMessage> {
-    let lang_hint = if meeting.summary_language == "same" || meeting.summary_language.trim().is_empty()
-    {
-        "Use the same primary language as the meeting content.".to_string()
-    } else {
-        format!("Write the title in {}.", meeting.summary_language)
-    };
+    let lang_hint =
+        if meeting.summary_language == "same" || meeting.summary_language.trim().is_empty() {
+            "Use the same primary language as the meeting content.".to_string()
+        } else {
+            format!("Write the title in {}.", meeting.summary_language)
+        };
 
     let system_prompt = format!(
         "You generate short, descriptive meeting titles.\n\
@@ -249,8 +279,13 @@ pub fn build_qa_messages(
 
 /// Builds a rolling near-realtime update prompt for an in-progress meeting,
 /// integrating any previous live summary, rough notes, and latest transcript lines.
-pub fn build_live_update_messages(meeting: &MeetingDetail, template: &Template) -> Vec<ChatMessage> {
-    let lang_directive = if meeting.summary_language == "same" || meeting.summary_language.trim().is_empty() {
+pub fn build_live_update_messages(
+    meeting: &MeetingDetail,
+    template: &Template,
+) -> Vec<ChatMessage> {
+    let lang_directive = if meeting.summary_language == "same"
+        || meeting.summary_language.trim().is_empty()
+    {
         "Write in the same primary language used in the transcript (or rough notes).".to_string()
     } else {
         format!("Write the output in {}.", meeting.summary_language)
@@ -263,6 +298,7 @@ pub fn build_live_update_messages(meeting: &MeetingDetail, template: &Template) 
          - Keep formatting clean and scannable (Overview so far, Key Points, Decisions / Action Items).\n\
          - Ground every point strictly in the provided transcript and rough notes. Do not invent facts.\n\
          - Cite notable decisions or quotes with [MM:SS] timestamps when helpful.\n\
+         - Prioritize any user-bookmarked key moments (★) and reflect their context.\n\
          - {lang_directive}\n\
          - Output clean Markdown only (no outer code fences).\n\
          \n\
@@ -283,14 +319,19 @@ pub fn build_live_update_messages(meeting: &MeetingDetail, template: &Template) 
         meeting.manual_notes.trim()
     };
 
+    let bookmarks_section = match format_bookmarks_for_llm(meeting) {
+        Some(b) => format!("\n\n=== USER-BOOKMARKED KEY MOMENTS (HIGH PRIORITY) ===\n{b}"),
+        None => String::new(),
+    };
+
     let transcript = format_transcript_for_llm(meeting);
 
     let user_prompt = format!(
         "Meeting Title (in progress): {}\n\n\
          === PREVIOUS LIVE NOTES ===\n{}\n\n\
-         === USER'S ROUGH NOTES ===\n{}\n\n\
+         === USER'S ROUGH NOTES ===\n{}{}\n\n\
          === LIVE TRANSCRIPT SO FAR ===\n{}",
-        meeting.title, prev, rough, transcript
+        meeting.title, prev, rough, bookmarks_section, transcript
     );
 
     vec![
@@ -374,7 +415,11 @@ pub fn build_action_items_messages(meeting: &MeetingDetail) -> Vec<ChatMessage> 
         "Meeting Title: {}\nMeeting Date: {}\n\n=== NOTES ===\n{}\n\n=== TRANSCRIPT ===\n{}",
         meeting.title,
         meeting_date,
-        if notes_context.is_empty() { "(none)" } else { notes_context },
+        if notes_context.is_empty() {
+            "(none)"
+        } else {
+            notes_context
+        },
         transcript,
     );
 
@@ -429,7 +474,9 @@ pub fn parse_action_item_drafts(
 
     let mut drafts = Vec::new();
     for item in items {
-        let Some(title_raw) = item.title else { continue };
+        let Some(title_raw) = item.title else {
+            continue;
+        };
         let title = title_raw.trim().to_string();
         if title.is_empty() {
             continue;
@@ -464,10 +511,7 @@ pub fn parse_action_item_drafts(
                 .ok()
                 .map(|d| d.format("%Y-%m-%d").to_string())
         });
-        let evidence_start_ms = item
-            .evidence
-            .as_deref()
-            .and_then(parse_timestamp_to_ms);
+        let evidence_start_ms = item.evidence.as_deref().and_then(parse_timestamp_to_ms);
 
         drafts.push(ActionItemDraft {
             title,
@@ -491,7 +535,9 @@ mod tests {
         assert_eq!(msgs.len(), 2);
         assert!(msgs[1].content.contains("Reviewed sprint goals."));
         assert!(msgs[1].content.contains("- Check release blocker"));
-        assert!(msgs[1].content.contains("[01:00] You: Let's deploy the hotfix today."));
+        assert!(msgs[1]
+            .content
+            .contains("[01:00] You: Let's deploy the hotfix today."));
     }
 
     fn build_live_update_prompt_preserving_notes_helper() -> Vec<ChatMessage> {
@@ -532,6 +578,7 @@ mod tests {
             qa_messages: vec![],
             action_items: vec![],
             calendar_event_id: None,
+            bookmarks: vec![],
         };
         let tpl = Template {
             id: "tpl-general".into(),
@@ -600,6 +647,7 @@ mod tests {
             qa_messages: vec![],
             action_items: vec![],
             calendar_event_id: None,
+            bookmarks: vec![],
         }
     }
 
@@ -651,5 +699,33 @@ mod tests {
         assert!(msgs[0].content.contains("Elena Park"));
         assert!(msgs[0].content.contains("ONLY a JSON object"));
         assert!(msgs[1].content.contains("Meeting Date: 2026-12-16"));
+    }
+
+    #[test]
+    fn bookmarks_weighted_in_enhance_and_live_prompts() {
+        let mut meeting = meeting_with_speakers();
+        meeting.bookmarks.push(crate::db::MeetingBookmark {
+            id: "bm1".into(),
+            meeting_id: "m1".into(),
+            timestamp_ms: 95_000,
+            label: "Pricing approved".into(),
+            created_at: "2026-12-16T10:01:35Z".into(),
+        });
+        let tpl = Template {
+            id: "tpl-general".into(),
+            name: "General Meeting".into(),
+            description: "".into(),
+            system_prompt: "Overview".into(),
+            is_builtin: true,
+            created_at: "".into(),
+        };
+        let enh = build_enhance_messages(&meeting, &tpl);
+        assert!(enh[1].content.contains("USER-BOOKMARKED KEY MOMENTS"));
+        assert!(enh[1].content.contains("★ [01:35]"));
+        assert!(enh[1].content.contains("Pricing approved"));
+
+        let live = build_live_update_messages(&meeting, &tpl);
+        assert!(live[1].content.contains("USER-BOOKMARKED KEY MOMENTS"));
+        assert!(live[1].content.contains("★ [01:35]"));
     }
 }

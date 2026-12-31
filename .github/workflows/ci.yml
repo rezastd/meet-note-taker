@@ -56,5 +56,11 @@ jobs:
         with:
           workspaces: src-tauri
 
+      - name: Check formatting
+        run: cargo fmt --manifest-path src-tauri/Cargo.toml -- --check
+
+      - name: Clippy lints
+        run: cargo clippy --manifest-path src-tauri/Cargo.toml --all-targets -- -D warnings
+
       - name: Rust backend tests
         run: cargo test --manifest-path src-tauri/Cargo.toml

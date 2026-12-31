@@ -4,12 +4,14 @@ import type {
   ActionItem,
   ActionItemInput,
   ActionItemPatch,
+  ActionItemWithMeeting,
   AppSettings,
   AudioDeviceInfo,
   BackupManifest,
   CalendarEvent,
   HardwareInfo,
   LibraryQaMessage,
+  MeetingBookmark,
   MeetingBrief,
   MeetingDetail,
   MeetingSummary,
@@ -88,6 +90,11 @@ const mockSettings: AppSettings = {
   backupLastAt: "",
   embeddingModel: "",
   calendarHasIcsUrl: false,
+  actionRemindersEnabled: true,
+  actionReminderLastDate: "",
+  globalShortcutRecord: "CommandOrControl+Shift+R",
+  globalShortcutBookmark: "CommandOrControl+Shift+B",
+  globalShortcutPause: "",
 };
 
 const mockMeeting: MeetingDetail = {
@@ -151,6 +158,7 @@ const mockMeeting: MeetingDetail = {
   qaMessages: [],
   actionItems: [],
   calendarEventId: null,
+  bookmarks: [],
 };
 
 function isoDateDaysFromNow(days: number): string {
@@ -395,8 +403,37 @@ export const api = {
   stopRecording: (runFinalPass = true): Promise<MeetingDetail> =>
     invoke("stop_recording", { runFinalPass }),
 
-  importAudioFile: (filePath: string, title?: string): Promise<MeetingDetail> =>
-    invoke("import_audio_file", { filePath, title: title ?? null }),
+  importAudioFile: (filePath: string, title?: string, jobId?: string): Promise<MeetingDetail> =>
+    invoke("import_audio_file", {
+      filePath,
+      title: title ?? null,
+      jobId: jobId ?? null,
+    }),
+
+  cancelAudioImport: (jobId: string): Promise<boolean> =>
+    isTauriEnv() ? invoke("cancel_audio_import", { jobId }) : Promise.resolve(false),
+
+  addMeetingBookmark: (params?: {
+    meetingId?: string;
+    timestampMs?: number;
+    label?: string;
+  }): Promise<MeetingBookmark> =>
+    isTauriEnv()
+      ? invoke("add_meeting_bookmark", {
+          meetingId: params?.meetingId ?? null,
+          timestampMs: params?.timestampMs ?? null,
+          label: params?.label ?? null,
+        })
+      : Promise.resolve({
+          id: `bm-${Date.now()}`,
+          meetingId: params?.meetingId ?? mockMeeting.id,
+          timestampMs: params?.timestampMs ?? 0,
+          label: params?.label ?? "",
+          createdAt: new Date().toISOString(),
+        }),
+
+  deleteMeetingBookmark: (id: string): Promise<boolean> =>
+    isTauriEnv() ? invoke("delete_meeting_bookmark", { id }) : Promise.resolve(true),
 
   retranscribeMeeting: (meetingId: string): Promise<void> =>
     invoke("retranscribe_meeting", { meetingId }),
@@ -514,6 +551,19 @@ export const api = {
                 (!params.status || item.status === params.status),
             ),
           ),
+        ),
+
+  listActionItemsInbox: (status?: string): Promise<ActionItemWithMeeting[]> =>
+    isTauriEnv()
+      ? invoke("list_action_items_inbox", { status: status ?? null })
+      : Promise.resolve(
+          sortActionItems(
+            mockActionItems.filter((i) => !status || i.status === status),
+          ).map((item) => ({
+            ...item,
+            meetingTitle: mockMeeting.title,
+            meetingCreatedAt: mockMeeting.createdAt,
+          })),
         ),
 
   addActionItem: (input: ActionItemInput): Promise<ActionItem> =>

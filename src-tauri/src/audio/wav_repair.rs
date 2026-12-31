@@ -21,12 +21,8 @@ pub fn repair_unfinalized_wav(path: &Path) -> AppResult<i64> {
     if &riff_head[0..4] != b"RIFF" || &riff_head[8..12] != b"WAVE" {
         return Err(AppError::Audio("Not a valid RIFF/WAVE file".into()));
     }
-    let existing_riff_size = u32::from_le_bytes([
-        riff_head[4],
-        riff_head[5],
-        riff_head[6],
-        riff_head[7],
-    ]);
+    let existing_riff_size =
+        u32::from_le_bytes([riff_head[4], riff_head[5], riff_head[6], riff_head[7]]);
 
     let mut channels: u16 = 0;
     let mut sample_rate: u32 = 0;
@@ -43,12 +39,8 @@ pub fn repair_unfinalized_wav(path: &Path) -> AppResult<i64> {
         let mut chunk_hdr = [0u8; 8];
         file.read_exact(&mut chunk_hdr)?;
         let chunk_id = &chunk_hdr[0..4];
-        let chunk_size = u32::from_le_bytes([
-            chunk_hdr[4],
-            chunk_hdr[5],
-            chunk_hdr[6],
-            chunk_hdr[7],
-        ]);
+        let chunk_size =
+            u32::from_le_bytes([chunk_hdr[4], chunk_hdr[5], chunk_hdr[6], chunk_hdr[7]]);
 
         if chunk_id == b"fmt " {
             if (chunk_size as u64) < 16 || offset + 8 + 16 > file_len {
@@ -140,10 +132,7 @@ fn read_wav_as_stereo_16k_i16(path: &Path) -> AppResult<Vec<(i16, i16)>> {
                 32 => 2_147_483_647.0f32,
                 _ => i16::MAX as f32,
             };
-            let raw: Vec<i32> = reader
-                .samples::<i32>()
-                .map(|s| s.unwrap_or(0))
-                .collect();
+            let raw: Vec<i32> = reader.samples::<i32>().map(|s| s.unwrap_or(0)).collect();
             let frames = raw.len() / channels;
             let mut left = Vec::with_capacity(frames);
             let mut right = Vec::with_capacity(frames);
@@ -160,10 +149,7 @@ fn read_wav_as_stereo_16k_i16(path: &Path) -> AppResult<Vec<(i16, i16)>> {
             (left, right)
         }
         SampleFormat::Float => {
-            let raw: Vec<f32> = reader
-                .samples::<f32>()
-                .map(|s| s.unwrap_or(0.0))
-                .collect();
+            let raw: Vec<f32> = reader.samples::<f32>().map(|s| s.unwrap_or(0.0)).collect();
             let frames = raw.len() / channels;
             let mut left = Vec::with_capacity(frames);
             let mut right = Vec::with_capacity(frames);
@@ -230,12 +216,8 @@ fn inspect_pcm_wav_info(path: &Path) -> Option<PcmWavInfo> {
         let mut chunk_hdr = [0u8; 8];
         file.read_exact(&mut chunk_hdr).ok()?;
         let chunk_id = &chunk_hdr[0..4];
-        let chunk_size = u32::from_le_bytes([
-            chunk_hdr[4],
-            chunk_hdr[5],
-            chunk_hdr[6],
-            chunk_hdr[7],
-        ]);
+        let chunk_size =
+            u32::from_le_bytes([chunk_hdr[4], chunk_hdr[5], chunk_hdr[6], chunk_hdr[7]]);
 
         if chunk_id == b"fmt " {
             if (chunk_size as u64) < 16 || offset + 8 + 16 > file_len {
@@ -293,7 +275,10 @@ fn try_fast_append_stereo_16k_wav(base_path: &Path, part_path: &Path) -> AppResu
     let aligned_base_bytes = (base_raw_bytes / 4) * 4;
     let base_extends_to_eof = base.data_size == 0
         || base.data_size == u32::MAX
-        || base.data_payload_offset.saturating_add(base.data_size as u64) == base.file_len;
+        || base
+            .data_payload_offset
+            .saturating_add(base.data_size as u64)
+            == base.file_len;
     if !base_extends_to_eof {
         return Ok(None);
     }
@@ -444,7 +429,11 @@ mod tests {
         // Simulate a crash before finalize: zero out RIFF size (offset 4) and data size (offset 40),
         // and append 3 stray unaligned trailing bytes.
         {
-            let mut f = OpenOptions::new().read(true).write(true).open(&wav_path).unwrap();
+            let mut f = OpenOptions::new()
+                .read(true)
+                .write(true)
+                .open(&wav_path)
+                .unwrap();
             f.seek(SeekFrom::Start(4)).unwrap();
             f.write_all(&0u32.to_le_bytes()).unwrap();
             f.seek(SeekFrom::Start(40)).unwrap();
@@ -608,7 +597,11 @@ mod tests {
             bits_per_sample: 16,
             sample_format: SampleFormat::Int,
         };
-        for (path, val) in [(&base_path, 10i16), (&part1_path, 20i16), (&part2_path, 30i16)] {
+        for (path, val) in [
+            (&base_path, 10i16),
+            (&part1_path, 20i16),
+            (&part2_path, 30i16),
+        ] {
             let mut w = WavWriter::create(path, spec).unwrap();
             for _ in 0..16_000 {
                 w.write_sample(val).unwrap();

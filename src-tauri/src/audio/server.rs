@@ -284,11 +284,7 @@ mod tests {
 
         let token = "secret-test-token".to_string();
 
-        async fn run_raw_http(
-            db: Arc<Database>,
-            token: String,
-            req: &str,
-        ) -> (String, Vec<u8>) {
+        async fn run_raw_http(db: Arc<Database>, token: String, req: &str) -> (String, Vec<u8>) {
             let (mut client, server) = tokio::io::duplex(65_536);
             let srv = tokio::spawn(async move {
                 handle_connection(server, db, token).await.unwrap();
@@ -311,7 +307,10 @@ mod tests {
         let (head, _) = run_raw_http(
             db.clone(),
             token.clone(),
-            &format!("GET /audio/wrong/{}.wav HTTP/1.1\r\nHost: 127.0.0.1\r\n\r\n", meeting.id),
+            &format!(
+                "GET /audio/wrong/{}.wav HTTP/1.1\r\nHost: 127.0.0.1\r\n\r\n",
+                meeting.id
+            ),
         )
         .await;
         assert!(head.starts_with("HTTP/1.1 403 Forbidden"));
@@ -320,7 +319,10 @@ mod tests {
         let (head, body) = run_raw_http(
             db.clone(),
             token.clone(),
-            &format!("GET /audio/{token}/{}.wav?v=1 HTTP/1.1\r\nHost: 127.0.0.1\r\n\r\n", meeting.id),
+            &format!(
+                "GET /audio/{token}/{}.wav?v=1 HTTP/1.1\r\nHost: 127.0.0.1\r\n\r\n",
+                meeting.id
+            ),
         )
         .await;
         assert!(head.starts_with("HTTP/1.1 200 OK"));
@@ -337,7 +339,10 @@ mod tests {
         )
         .await;
         assert!(head.starts_with("HTTP/1.1 206 Partial Content"));
-        assert!(head.contains(&format!("Content-Range: bytes 0-15/{}", expected_bytes.len())));
+        assert!(head.contains(&format!(
+            "Content-Range: bytes 0-15/{}",
+            expected_bytes.len()
+        )));
         assert_eq!(body, expected_bytes[0..16]);
 
         let _ = std::fs::remove_dir_all(&tmp);

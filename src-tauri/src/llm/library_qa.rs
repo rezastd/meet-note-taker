@@ -188,11 +188,15 @@ pub fn fuse_ranks(bm25: &[ChunkHit], semantic: &[ChunkHit], limit: usize) -> Vec
     let mut by_id: HashMap<String, ChunkHit> = HashMap::new();
     for (rank, hit) in bm25.iter().enumerate() {
         *scores.entry(hit.chunk_id.clone()).or_default() += 1.0 / (RRF_K + rank as f64 + 1.0);
-        by_id.entry(hit.chunk_id.clone()).or_insert_with(|| hit.clone());
+        by_id
+            .entry(hit.chunk_id.clone())
+            .or_insert_with(|| hit.clone());
     }
     for (rank, hit) in semantic.iter().enumerate() {
         *scores.entry(hit.chunk_id.clone()).or_default() += 1.0 / (RRF_K + rank as f64 + 1.0);
-        by_id.entry(hit.chunk_id.clone()).or_insert_with(|| hit.clone());
+        by_id
+            .entry(hit.chunk_id.clone())
+            .or_insert_with(|| hit.clone());
     }
     let mut ranked: Vec<(String, f64)> = scores.into_iter().collect();
     ranked.sort_by(|a, b| b.1.partial_cmp(&a.1).unwrap_or(std::cmp::Ordering::Equal));
@@ -266,6 +270,7 @@ pub fn embed_texts(
 }
 
 /// Retrieves the best chunks for a question, honoring the privacy rule.
+#[allow(clippy::too_many_arguments)]
 pub fn retrieve(
     db: &Database,
     question: &str,
@@ -273,9 +278,11 @@ pub fn retrieve(
     base_url: &str,
     api_key: Option<&str>,
     embedding_model: Option<&str>,
+    strict_local_only: bool,
     limit: usize,
 ) -> Vec<ChunkHit> {
     let loopback = provider_is_loopback(provider, base_url);
+    let allow_remote_embed = !strict_local_only || loopback;
     let allowed = |hit: &ChunkHit| loopback || !hit.local_only;
 
     let bm25 = match fts_query(question) {
@@ -283,32 +290,34 @@ pub fn retrieve(
         expr => db.search_chunks_bm25(&expr, limit * 2).unwrap_or_default(),
     };
 
-    let semantic = embedding_model.and_then(|model| {
-        let query_embedding = embed_texts(base_url, api_key, model, &[question.to_string()])?;
-        let query_vector = query_embedding.into_iter().next()?;
-        let mut scored: Vec<(f32, ChunkHit)> = db
-            .list_all_chunks()
-            .ok()?
-            .into_iter()
-            .filter_map(|hit| {
-                let emb = hit.embedding.as_deref()?;
-                let score = cosine(&query_vector, emb);
-                if score.is_finite() {
-                    Some((score, hit))
-                } else {
-                    None
-                }
-            })
-            .collect();
-        scored.sort_by(|a, b| b.0.partial_cmp(&a.0).unwrap_or(std::cmp::Ordering::Equal));
-        Some(
-            scored
+    let semantic = embedding_model
+        .filter(|_| allow_remote_embed)
+        .and_then(|model| {
+            let query_embedding = embed_texts(base_url, api_key, model, &[question.to_string()])?;
+            let query_vector = query_embedding.into_iter().next()?;
+            let mut scored: Vec<(f32, ChunkHit)> = db
+                .list_all_chunks()
+                .ok()?
                 .into_iter()
-                .take(limit * 2)
-                .map(|(_, hit)| hit)
-                .collect::<Vec<_>>(),
-        )
-    });
+                .filter_map(|hit| {
+                    let emb = hit.embedding.as_deref()?;
+                    let score = cosine(&query_vector, emb);
+                    if score.is_finite() {
+                        Some((score, hit))
+                    } else {
+                        None
+                    }
+                })
+                .collect();
+            scored.sort_by(|a, b| b.0.partial_cmp(&a.0).unwrap_or(std::cmp::Ordering::Equal));
+            Some(
+                scored
+                    .into_iter()
+                    .take(limit * 2)
+                    .map(|(_, hit)| hit)
+                    .collect::<Vec<_>>(),
+            )
+        });
 
     fuse_ranks(&bm25, semantic.as_deref().unwrap_or(&[]), limit)
         .into_iter()
@@ -321,7 +330,10 @@ fn meeting_date_label(created_at: &str, timezone: &str) -> String {
         Ok(parsed) => {
             let utc: DateTime<Utc> = parsed.with_timezone(&Utc);
             if timezone == "Local" {
-                return utc.with_timezone(&chrono::Local).format("%Y-%m-%d").to_string();
+                return utc
+                    .with_timezone(&chrono::Local)
+                    .format("%Y-%m-%d")
+                    .to_string();
             }
             match timezone.parse::<chrono_tz::Tz>() {
                 Ok(tz) => utc.with_timezone(&tz).format("%Y-%m-%d").to_string(),
@@ -353,7 +365,60 @@ pub fn rebuild_meeting_chunks_by_id(db: &Database, meeting_id: &str) {
         &settings.llm_base_url,
         api_key.as_deref(),
         model.as_deref(),
+        settings.strict_local_only,
     );
+}
+
+/// Per-meeting debounced chunk rebuilder so manual note, speaker, and
+/// transcript edits keep BM25/semantic search fresh without thrashing HTTP
+/// embedding calls on every keystroke.
+pub struct ChunkRebuildManager {
+    debounces: std::sync::Mutex<HashMap<String, tauri::async_runtime::JoinHandle<()>>>,
+}
+
+impl Default for ChunkRebuildManager {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+impl ChunkRebuildManager {
+    pub fn new() -> Self {
+        Self {
+            debounces: std::sync::Mutex::new(HashMap::new()),
+        }
+    }
+
+    pub fn schedule_rebuild(
+        self: &std::sync::Arc<Self>,
+        db: std::sync::Arc<Database>,
+        meeting_id: String,
+        debounce_ms: u64,
+    ) {
+        let mut guard = self.debounces.lock().unwrap();
+        if let Some(prev) = guard.remove(&meeting_id) {
+            prev.abort();
+        }
+        let manager = std::sync::Arc::clone(self);
+        let mid = meeting_id.clone();
+        let handle = tauri::async_runtime::spawn(async move {
+            if debounce_ms > 0 {
+                tokio::time::sleep(Duration::from_millis(debounce_ms)).await;
+            }
+            manager.debounces.lock().unwrap().remove(&mid);
+            let _ = tokio::task::spawn_blocking(move || {
+                let Ok(detail) = db.get_meeting(&mid) else {
+                    return;
+                };
+                if detail.status == "recording" {
+                    return;
+                }
+                rebuild_meeting_chunks_by_id(&db, &mid);
+            })
+            .await;
+        });
+        guard.insert(meeting_id, handle);
+    }
 }
 
 /// Builds the library QA prompt and its citation list.
@@ -401,7 +466,21 @@ pub fn format_timestamp_ms(ms: i64) -> String {
 }
 
 /// Rebuilds one meeting's chunks (best-effort embeddings) and stores them.
-/// Embedding `local_only` content is skipped for non-loopback providers.
+/// Embedding `local_only` content (or anything under global `strict_local_only`)
+/// is skipped for non-loopback providers while still refreshing local BM25 chunks.
+pub fn should_embed_remotely(
+    provider: &str,
+    base_url: &str,
+    strict_local_only: bool,
+    meeting_local_only: bool,
+) -> bool {
+    if provider_is_loopback(provider, base_url) {
+        return true;
+    }
+    !(strict_local_only || meeting_local_only)
+}
+
+#[allow(clippy::too_many_arguments)]
 pub fn rebuild_meeting_chunks(
     db: &Database,
     detail: &MeetingDetail,
@@ -409,15 +488,15 @@ pub fn rebuild_meeting_chunks(
     base_url: &str,
     api_key: Option<&str>,
     embedding_model: Option<&str>,
+    strict_local_only: bool,
 ) {
     let drafts = build_chunks(detail, None);
-    let embeddings = embedding_model.and_then(|model| {
-        if detail.local_only && !provider_is_loopback(provider, base_url) {
-            return None;
-        }
-        let texts: Vec<String> = drafts.iter().map(|d| d.text.clone()).collect();
-        embed_texts(base_url, api_key, model, &texts)
-    });
+    let embeddings = embedding_model
+        .filter(|_| should_embed_remotely(provider, base_url, strict_local_only, detail.local_only))
+        .and_then(|model| {
+            let texts: Vec<String> = drafts.iter().map(|d| d.text.clone()).collect();
+            embed_texts(base_url, api_key, model, &texts)
+        });
     let drafts = build_chunks(detail, embeddings);
     let _ = db.replace_chunks(&detail.id, &drafts);
 }
@@ -513,7 +592,10 @@ mod tests {
 
     #[test]
     fn fts_query_quotes_tokens_and_ignores_short() {
-        assert_eq!(fts_query("what about the Q3-* launch?"), "\"what\" OR \"about\" OR \"the\" OR \"Q3\" OR \"launch\"");
+        assert_eq!(
+            fts_query("what about the Q3-* launch?"),
+            "\"what\" OR \"about\" OR \"the\" OR \"Q3\" OR \"launch\""
+        );
         assert_eq!(fts_query("a b"), "");
     }
 
@@ -529,16 +611,28 @@ mod tests {
 
     #[test]
     fn loopback_detection() {
-        assert!(provider_is_loopback("local_ollama", "http://localhost:11434/v1"));
+        assert!(provider_is_loopback(
+            "local_ollama",
+            "http://localhost:11434/v1"
+        ));
         assert!(provider_is_loopback("custom", "http://127.0.0.1:8000/v1"));
         assert!(!provider_is_loopback("openai", "https://api.openai.com/v1"));
     }
 
     #[test]
     fn embedding_model_heuristic() {
-        assert_eq!(embedding_model_for("local_ollama", "llama3.2", "").unwrap(), "nomic-embed-text");
-        assert_eq!(embedding_model_for("openai", "gpt-4o-mini", "").unwrap(), "text-embedding-3-small");
-        assert_eq!(embedding_model_for("openai", "gpt-4o-mini", "custom-emb").unwrap(), "custom-emb");
+        assert_eq!(
+            embedding_model_for("local_ollama", "llama3.2", "").unwrap(),
+            "nomic-embed-text"
+        );
+        assert_eq!(
+            embedding_model_for("openai", "gpt-4o-mini", "").unwrap(),
+            "text-embedding-3-small"
+        );
+        assert_eq!(
+            embedding_model_for("openai", "gpt-4o-mini", "custom-emb").unwrap(),
+            "custom-emb"
+        );
         assert!(embedding_model_for("custom", "my-model", "").is_none());
         assert!(embedding_model_for("groq", "x", "").is_none());
     }
@@ -563,5 +657,99 @@ mod tests {
             .filter(|h| provider_is_loopback("openai", "https://api.openai.com") || !h.local_only)
             .collect();
         assert_eq!(filtered.len(), 1);
+    }
+
+    #[test]
+    fn strict_local_only_blocks_remote_embedding_but_allows_loopback() {
+        assert!(!should_embed_remotely(
+            "openai",
+            "https://api.openai.com/v1",
+            true,
+            false
+        ));
+        assert!(!should_embed_remotely(
+            "openai",
+            "https://api.openai.com/v1",
+            false,
+            true
+        ));
+        assert!(should_embed_remotely(
+            "openai",
+            "https://api.openai.com/v1",
+            false,
+            false
+        ));
+        assert!(should_embed_remotely(
+            "local_ollama",
+            "http://localhost:11434/v1",
+            true,
+            true
+        ));
+    }
+
+    #[test]
+    fn edited_notes_and_segments_refresh_bm25_chunks() {
+        let db = Database::open_in_memory().unwrap();
+        let m = db
+            .create_meeting(
+                Some("Freshness Call".into()),
+                "live",
+                true,
+                None,
+                None,
+                None,
+            )
+            .unwrap();
+        let updated = db
+            .update_meeting_fields(
+                &m.id,
+                None,
+                Some("Original banana discussion".into()),
+                None,
+                None,
+                None,
+                None,
+                None,
+                None,
+            )
+            .unwrap();
+        rebuild_meeting_chunks(
+            &db,
+            &updated,
+            "openai",
+            "https://api.openai.com/v1",
+            None,
+            Some("text-embedding-3-small"),
+            true,
+        );
+        assert_eq!(db.search_chunks_bm25("\"banana\"", 5).unwrap().len(), 1);
+
+        let edited = db
+            .update_meeting_fields(
+                &m.id,
+                None,
+                Some("Updated pomegranate decision".into()),
+                None,
+                None,
+                None,
+                None,
+                None,
+                None,
+            )
+            .unwrap();
+        rebuild_meeting_chunks(
+            &db,
+            &edited,
+            "openai",
+            "https://api.openai.com/v1",
+            None,
+            Some("text-embedding-3-small"),
+            true,
+        );
+        assert!(db.search_chunks_bm25("\"banana\"", 5).unwrap().is_empty());
+        assert_eq!(
+            db.search_chunks_bm25("\"pomegranate\"", 5).unwrap().len(),
+            1
+        );
     }
 }

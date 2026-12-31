@@ -64,7 +64,10 @@ pub fn diarize_wav_local(app_data_dir: &Path, wav_path: &Path) -> AppResult<Vec<
 
     let output = cmd
         .args([
-            &format!("--segmentation.pyannote-model={}", seg_model.to_string_lossy()),
+            &format!(
+                "--segmentation.pyannote-model={}",
+                seg_model.to_string_lossy()
+            ),
             &format!("--embedding.model={}", emb_model.to_string_lossy()),
             "--clustering.threshold=0.5",
             &wav_path.to_string_lossy(),

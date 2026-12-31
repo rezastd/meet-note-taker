@@ -6,12 +6,15 @@ import type {
   MeetingSummary,
   MeetingSyncState,
   QaErrorState,
+  SemanticHit,
   SyncTarget,
   Template,
   ToastItem,
 } from "./types";
 import type { SettingsTabId } from "./components/settings/constants";
 import {
+  ActionItemsWorkspace,
+  CommandPalette,
   ConfirmDialog,
   EmptyWorkspace,
   MeetingDetectedBanner,
@@ -26,6 +29,7 @@ import {
   UpdateBanner,
 } from "./components";
 import { useAppBootstrap } from "./useAppBootstrap";
+import { useAudioImportQueue } from "./useAudioImportQueue";
 import { useLlmActions } from "./useLlmActions";
 import { useMeetingActions } from "./useMeetingActions";
 import { useMeetingExports } from "./useMeetingExports";
@@ -171,6 +175,9 @@ export function App() {
   const [activeMeeting, setActiveMeeting] = useState<MeetingDetail | null>(null);
   const [searchQuery, setSearchQuery] = useState("");
   const [semanticSearchEnabled, setSemanticSearchEnabled] = useState(false);
+  const [semanticHits, setSemanticHits] = useState<Record<string, SemanticHit>>({});
+  const [workspaceMode, setWorkspaceMode] = useState<"meetings" | "actions">("meetings");
+  const [showCommandPalette, setShowCommandPalette] = useState(false);
   const [isSidebarOpen, setIsSidebarOpen] = useState(true);
   const [isDrawerOpen, setIsDrawerOpen] = useState(true);
   const [jumpRequest, setJumpRequest] = useState<{ ms: number; seq: number } | null>(null);
@@ -195,6 +202,17 @@ export function App() {
   useEffect(() => {
     activeMeetingIdRef.current = activeId;
   }, [activeId]);
+
+  useEffect(() => {
+    const onKeyDown = (e: KeyboardEvent) => {
+      if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === "k") {
+        e.preventDefault();
+        setShowCommandPalette((prev) => !prev);
+      }
+    };
+    window.addEventListener("keydown", onKeyDown);
+    return () => window.removeEventListener("keydown", onKeyDown);
+  }, []);
 
   useEffect(() => {
     if (!activeId) {
@@ -263,10 +281,13 @@ export function App() {
     [searchQuery]
   );
 
+  const isSemanticActive = semanticSearchEnabled && searchQuery.trim().length > 0;
+
   // Semantic sidebar search: when enabled, order the list by fused
   // BM25+embedding hits instead of the default FTS ordering.
   useEffect(() => {
     if (!semanticSearchEnabled || !searchQuery.trim()) {
+      setSemanticHits({});
       if (semanticSearchEnabled) void refreshMeetings();
       return;
     }
@@ -281,16 +302,22 @@ export function App() {
           if (cancelled) return;
           const byId = new Map(all.map((m) => [m.id, m]));
           const seen = new Set<string>();
+          const bestHits: Record<string, SemanticHit> = {};
           const ordered = hits.flatMap((h) => {
             const summary = byId.get(h.meetingId);
             if (!summary || seen.has(h.meetingId)) return [];
             seen.add(h.meetingId);
+            bestHits[h.meetingId] = h;
             return [summary];
           });
+          setSemanticHits(bestHits);
           setMeetings(ordered);
         } catch {
           // Fall back to the standard search results.
-          if (!cancelled) void refreshMeetings();
+          if (!cancelled) {
+            setSemanticHits({});
+            void refreshMeetings();
+          }
         }
       })();
     }, 400);
@@ -302,6 +329,7 @@ export function App() {
   }, [semanticSearchEnabled, searchQuery]);
 
   const selectMeeting = useCallback(async (id: string) => {
+    setWorkspaceMode("meetings");
     setPlaybackTimeMs(null);
     setIsAudioPlaying(false);
     setTranscriptionProgress(null);
@@ -310,6 +338,13 @@ export function App() {
     setLiveNotesStreamText("");
     setActiveMeeting(await api.getMeeting(id));
   }, []);
+
+  const importQueue = useAudioImportQueue({
+    refreshMeetings,
+    selectMeeting,
+    setIsDrawerOpen,
+    pushToast,
+  });
 
   const recording = useRecording({
     activeMeeting,
@@ -354,6 +389,43 @@ export function App() {
     pushToast,
   });
 
+  const handleNewMeeting = useCallback(async () => {
+    setWorkspaceMode("meetings");
+    await meetingActions.handleNewMeeting();
+  }, [meetingActions]);
+
+  const handleStartRecordingAndFocus = useCallback(
+    async (reuseActiveIfDraft = false) => {
+      setWorkspaceMode("meetings");
+      await recording.handleStartRecording(reuseActiveIfDraft);
+    },
+    [recording]
+  );
+
+  const handleBookmarkMoment = useCallback(async () => {
+    try {
+      const bm = await api.addMeetingBookmark({
+        meetingId: recording.recordingMeetingId ?? undefined,
+      });
+      const totalSecs = Math.max(0, Math.floor(bm.timestampMs / 1000));
+      const mins = String(Math.floor(totalSecs / 60)).padStart(2, "0");
+      const secs = String(totalSecs % 60).padStart(2, "0");
+      pushToast("success", `Bookmarked moment at ${mins}:${secs}`);
+    } catch (e) {
+      pushToast("error", String(e));
+    }
+  }, [recording.recordingMeetingId, pushToast]);
+
+  const handleBookmarkAddedFromEvent = useCallback(
+    (payload: { bookmark: { timestampMs: number } }) => {
+      const totalSecs = Math.max(0, Math.floor(payload.bookmark.timestampMs / 1000));
+      const mins = String(Math.floor(totalSecs / 60)).padStart(2, "0");
+      const secs = String(totalSecs % 60).padStart(2, "0");
+      pushToast("info", `Bookmarked ★ ${mins}:${secs}`);
+    },
+    [pushToast]
+  );
+
   useAppBootstrap({
     settings,
     searchQuery,
@@ -392,9 +464,10 @@ export function App() {
     setDetectedApp: recording.setDetectedApp,
     setActiveSyncStates,
     refreshMeetings,
-    handleStartRecording: recording.handleStartRecording,
+    handleStartRecording: handleStartRecordingAndFocus,
     handleStopRecording: recording.handleStopRecording,
     onRecordingStopped: recording.resetRecordingUiState,
+    onBookmarkAdded: handleBookmarkAddedFromEvent,
     pushToast,
   });
 
@@ -420,6 +493,7 @@ export function App() {
 
   const handleOpenCitation = useCallback(
     (meetingId: string, startMs: number | null) => {
+      setWorkspaceMode("meetings");
       if (meetingId === activeMeetingIdRef.current) {
         if (startMs != null) handleJumpToTimestamp(startMs / 1000);
         else setIsDrawerOpen(true);
@@ -513,12 +587,21 @@ export function App() {
         searchQuery={searchQuery}
         semanticEnabled={semanticSearchEnabled}
         onSemanticToggle={setSemanticSearchEnabled}
+        isSemanticActive={isSemanticActive}
+        semanticHits={semanticHits}
+        onOpenCitation={handleOpenCitation}
+        workspaceMode={workspaceMode}
+        onOpenActionItems={() => setWorkspaceMode("actions")}
+        onOpenCommandPalette={() => setShowCommandPalette(true)}
+        importQueue={importQueue.queue}
+        onCancelImport={importQueue.cancelItem}
+        onClearFinishedImports={importQueue.clearFinished}
         isOpen={isSidebarOpen}
         onClose={() => setIsSidebarOpen(false)}
         onSearchChange={setSearchQuery}
         onSelectMeeting={selectMeeting}
-        onNewMeeting={meetingActions.handleNewMeeting}
-        onImportAudio={meetingActions.handleImportAudio}
+        onNewMeeting={() => void handleNewMeeting()}
+        onImportAudio={() => void importQueue.openImportDialog()}
         onRequestDeleteMeeting={setPendingDeleteMeeting}
         onOpenModels={() => setShowModels(true)}
         onOpenSettings={() => openSettingsTab("providers")}
@@ -526,7 +609,17 @@ export function App() {
         overdueActionCount={overdueActionCount}
       />
 
-      {activeMeeting ? (
+      {workspaceMode === "actions" ? (
+        <ActionItemsWorkspace
+          meetings={meetings}
+          isSidebarOpen={isSidebarOpen}
+          onOpenSidebar={() => setIsSidebarOpen(true)}
+          onOpenMeeting={(id) => void selectMeeting(id)}
+          onOpenCitation={handleOpenCitation}
+          onActionItemsChanged={() => void handleActionItemsChanged()}
+          pushToast={pushToast}
+        />
+      ) : activeMeeting ? (
         <>
           <MeetingWorkspace
             meeting={activeMeeting}
@@ -603,9 +696,9 @@ export function App() {
         <EmptyWorkspace
           isSidebarOpen={isSidebarOpen}
           onOpenSidebar={() => setIsSidebarOpen(true)}
-          onStartRecording={() => void recording.handleStartRecording(false)}
-          onImportAudio={meetingActions.handleImportAudio}
-          onNewMeeting={meetingActions.handleNewMeeting}
+          onStartRecording={() => void handleStartRecordingAndFocus(false)}
+          onImportAudio={() => void importQueue.openImportDialog()}
+          onNewMeeting={() => void handleNewMeeting()}
           onOpenMeeting={(id) => void selectMeeting(id)}
         />
       )}
@@ -620,11 +713,79 @@ export function App() {
         transcriptionMessage={transcriptionProgress}
         liveNotesBadge={liveNotesStatusText}
         canResumeMeeting={canResumeMeeting}
-        onStartRecording={() => void recording.handleStartRecording(true)}
-        onResumeMeeting={() => void recording.handleResumeMeeting()}
+        onStartRecording={() => void handleStartRecordingAndFocus(true)}
+        onResumeMeeting={() => {
+          setWorkspaceMode("meetings");
+          void recording.handleResumeMeeting();
+        }}
         onStopRecording={recording.handleStopRecording}
         onPauseRecording={recording.handlePauseRecording}
         onResumeRecording={recording.handleResumeRecording}
+        onBookmarkMoment={() => void handleBookmarkMoment()}
+      />
+
+      {importQueue.isDragOver && (
+        <div
+          className="fixed inset-0 z-50 flex items-center justify-center p-6 pointer-events-none"
+          style={{ backgroundColor: "rgba(31, 94, 75, 0.12)" }}
+        >
+          <div
+            className="px-10 py-8 rounded-2xl border-2 border-dashed text-center space-y-2 backdrop-blur-md"
+            style={{
+              backgroundColor: "var(--bg-elevated)",
+              borderColor: "var(--accent)",
+              boxShadow: "var(--shadow-modal)",
+            }}
+          >
+            <div className="font-serif-display text-[24px] font-medium" style={{ color: "var(--ink-primary)" }}>
+              Drop audio or video files to import
+            </div>
+            <p className="text-[13px] m-0" style={{ color: "var(--ink-secondary)" }}>
+              Queued sequentially to protect GPU memory (WAV, MP3, M4A, FLAC, OGG, Opus, MP4, WebM, MKV).
+            </p>
+          </div>
+        </div>
+      )}
+
+      <CommandPalette
+        isOpen={showCommandPalette}
+        onClose={() => setShowCommandPalette(false)}
+        meetings={meetings}
+        hasActiveMeeting={activeMeeting !== null}
+        activeMeetingLocalOnly={activeMeeting?.localOnly ?? false}
+        isRecording={recording.isRecording}
+        isPaused={recording.isPaused}
+        semanticSearchEnabled={semanticSearchEnabled}
+        onSelectMeeting={(id) => void selectMeeting(id)}
+        onOpenActionItems={() => setWorkspaceMode("actions")}
+        onNewMeeting={() => void handleNewMeeting()}
+        onImportAudio={() => void importQueue.openImportDialog()}
+        onStartRecording={() => void handleStartRecordingAndFocus(true)}
+        onStopRecording={() => void recording.handleStopRecording()}
+        onTogglePause={() => {
+          if (recording.isPaused) void recording.handleResumeRecording();
+          else void recording.handlePauseRecording();
+        }}
+        onBookmarkMoment={() => void handleBookmarkMoment()}
+        onToggleSemanticSearch={() => setSemanticSearchEnabled((v) => !v)}
+        onToggleDrawer={() => setIsDrawerOpen((v) => !v)}
+        onEnhanceNotes={() => {
+          if (activeMeeting) {
+            setWorkspaceMode("meetings");
+            void llm.handleEnhanceNotes(activeMeeting.templateId);
+          }
+        }}
+        onCopyMarkdown={() => void exports.handleCopyMarkdown()}
+        onExportMarkdown={() => void exports.handleExportMarkdown()}
+        onToggleLocalOnly={() => {
+          if (activeMeeting) {
+            void meetingActions.handleUpdateMeeting(activeMeeting.id, {
+              localOnly: !activeMeeting.localOnly,
+            });
+          }
+        }}
+        onOpenSettings={() => openSettingsTab("providers")}
+        onOpenModels={() => setShowModels(true)}
       />
 
       <AppOverlays
@@ -638,7 +799,7 @@ export function App() {
         settingsInitialTab={settingsInitialTab}
         showModels={showModels}
         activeRecordingLocalOnly={activeRecordingLocalOnly}
-        onStartRecordingFromBanner={() => void recording.handleStartRecording(true)}
+        onStartRecordingFromBanner={() => void handleStartRecordingAndFocus(true)}
         onDismissBanner={() => recording.setDetectedApp(null)}
         onDismissToast={dismissToast}
         onConfirmDelete={meetingActions.handleConfirmDeleteMeeting}

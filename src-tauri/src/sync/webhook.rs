@@ -57,7 +57,10 @@ pub fn build_webhook_payload(format: &str, payload: &SyncPayload, is_update: boo
                 }),
                 json!({ "type": "divider" }),
             ];
-            for chunk in split_chunks(payload.enhanced_notes.trim(), 2900).into_iter().take(40) {
+            for chunk in split_chunks(payload.enhanced_notes.trim(), 2900)
+                .into_iter()
+                .take(40)
+            {
                 blocks.push(json!({
                     "type": "section",
                     "text": {
@@ -179,10 +182,11 @@ fn build_auth_headers(config: &Value, secret: Option<&str>) -> Result<HeaderMap,
                 .and_then(|v| v.as_str())
                 .unwrap_or("X-Webhook-Secret")
                 .trim();
-            let name = HeaderName::from_bytes(raw_name.as_bytes()).map_err(|e| SyncAttemptError {
-                message: format!("Invalid custom header name '{raw_name}': {e}"),
-                retryable: false,
-            })?;
+            let name =
+                HeaderName::from_bytes(raw_name.as_bytes()).map_err(|e| SyncAttemptError {
+                    message: format!("Invalid custom header name '{raw_name}': {e}"),
+                    retryable: false,
+                })?;
             let val = HeaderValue::from_str(secret_val).map_err(|e| SyncAttemptError {
                 message: format!("Invalid custom header value: {e}"),
                 retryable: false,
@@ -233,6 +237,7 @@ pub async fn test_connection(
         speakers: vec!["You".into()],
         enhanced_notes: "## Overview\nConnection test from Folio by Za-Labs.".into(),
         action_items_markdown: String::new(),
+        action_items: vec![],
     };
     let body = build_webhook_payload(format, &sample, false);
     let headers = build_auth_headers(config, secret).map_err(|e| AppError::Sync(e.message))?;
@@ -240,12 +245,19 @@ pub async fn test_connection(
     let client = reqwest::Client::builder()
         .timeout(Duration::from_secs(15))
         .build()?;
-    let resp = client.post(&url).headers(headers).json(&body).send().await?;
+    let resp = client
+        .post(&url)
+        .headers(headers)
+        .json(&body)
+        .send()
+        .await?;
     let status = resp.status();
     if !status.is_success() {
         let err_body = resp.text().await.unwrap_or_default();
         let preview: String = err_body.chars().take(200).collect();
-        return Err(AppError::Sync(format!("Webhook returned HTTP {status}: {preview}")));
+        return Err(AppError::Sync(format!(
+            "Webhook returned HTTP {status}: {preview}"
+        )));
     }
 
     Ok(SyncTestResult {
@@ -340,6 +352,7 @@ mod tests {
             speakers: vec!["You".into(), "Elena".into()],
             enhanced_notes: "## Decisions\nUse Rust reqwest.".into(),
             action_items_markdown: "## Action Items\n\n- [ ] **Elena:** Ship it".into(),
+            action_items: vec![],
         }
     }
 
@@ -349,7 +362,10 @@ mod tests {
         let json_body = build_webhook_payload("json", &p, false);
         assert_eq!(json_body["event"], "meeting.synced");
         assert_eq!(json_body["action"], "created");
-        assert_eq!(json_body["meeting"]["enhancedNotes"], "## Decisions\nUse Rust reqwest.");
+        assert_eq!(
+            json_body["meeting"]["enhancedNotes"],
+            "## Decisions\nUse Rust reqwest."
+        );
         assert!(json_body["meeting"].get("manualNotes").is_none());
         assert!(json_body["meeting"].get("segments").is_none());
 

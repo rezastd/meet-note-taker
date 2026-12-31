@@ -1,6 +1,6 @@
-use crate::audio::resample::{
-    downmix_to_mono, f32_to_i16, rms_level, AudioResampler, HighPassFilter, VadChunk, VadChunker,
-};
+#[cfg(any(target_os = "windows", target_os = "macos"))]
+use crate::audio::resample::{downmix_to_mono, rms_level, HighPassFilter};
+use crate::audio::resample::{f32_to_i16, AudioResampler, VadChunk, VadChunker};
 use crate::audio::wakelock::WakeLockGuard;
 #[allow(unused_imports)]
 use crate::error::{AppError, AppResult};
@@ -126,6 +126,10 @@ impl RecordingHandle {
 
     pub fn is_paused(&self) -> bool {
         self.pause_flag.load(Ordering::SeqCst)
+    }
+
+    pub fn current_elapsed_ms(&self) -> i64 {
+        ((self.recorded_frames.load(Ordering::Relaxed) * 1000) / 16_000) as i64
     }
 
     pub fn stop(self) -> (PathBuf, i64) {
@@ -302,7 +306,10 @@ fn spawn_stereo_mixer(
             let (mut rem_mic, mut rem_sys) = {
                 let mut mic_q = mic_buf.lock().unwrap();
                 let mut sys_q = sys_buf.lock().unwrap();
-                (mic_q.drain(..).collect::<Vec<f32>>(), sys_q.drain(..).collect::<Vec<f32>>())
+                (
+                    mic_q.drain(..).collect::<Vec<f32>>(),
+                    sys_q.drain(..).collect::<Vec<f32>>(),
+                )
             };
             let rem_len = rem_mic.len().max(rem_sys.len());
             if rem_len > 0 {
@@ -335,9 +342,7 @@ fn spawn_stereo_mixer(
 #[cfg(target_os = "windows")]
 mod platform {
     use super::*;
-    use wasapi::{
-        get_default_device, DeviceCollection, Direction, SampleType, StreamMode,
-    };
+    use wasapi::{get_default_device, DeviceCollection, Direction, SampleType, StreamMode};
 
     pub fn list_devices() -> Vec<AudioDeviceInfo> {
         let mut out = Vec::new();
@@ -515,11 +520,11 @@ mod platform {
             let src_rate = desired_format.get_samplespersec();
             let channels = desired_format.get_nchannels() as usize;
             let bits = desired_format.get_bitspersample() as usize;
-            let sample_type = desired_format
-                .get_subformat()
-                .unwrap_or(SampleType::Float);
+            let sample_type = desired_format.get_subformat().unwrap_or(SampleType::Float);
             let frame_bytes = (bits / 8).max(1) * channels.max(1);
-            let (def_period, _) = audio_client.get_device_period().unwrap_or((100_000, 100_000));
+            let (def_period, _) = audio_client
+                .get_device_period()
+                .unwrap_or((100_000, 100_000));
 
             let event_mode = StreamMode::EventsShared {
                 autoconvert: false,
@@ -529,7 +534,8 @@ mod platform {
             let mut h_event = None;
             let mut init_err: Option<String> = None;
 
-            match audio_client.initialize_client(&desired_format, &Direction::Capture, &event_mode) {
+            match audio_client.initialize_client(&desired_format, &Direction::Capture, &event_mode)
+            {
                 Ok(()) => match audio_client.set_get_eventhandle() {
                     Ok(ev) => {
                         h_event = Some(ev);
@@ -563,9 +569,11 @@ mod platform {
                     autoconvert: false,
                     buffer_duration_hns: (def_period * 4).max(1_000_000),
                 };
-                if let Err(e) =
-                    audio_client.initialize_client(&desired_format, &Direction::Capture, &polling_mode)
-                {
+                if let Err(e) = audio_client.initialize_client(
+                    &desired_format,
+                    &Direction::Capture,
+                    &polling_mode,
+                ) {
                     emit_capture_warning(
                         &app,
                         &meeting_id,
@@ -621,7 +629,8 @@ mod platform {
                     if frames == 0 {
                         break;
                     }
-                    if let Ok(buf_flags) = capture_client.read_from_device_to_deque(&mut byte_queue) {
+                    if let Ok(buf_flags) = capture_client.read_from_device_to_deque(&mut byte_queue)
+                    {
                         if !byte_queue.is_empty() {
                             if paused {
                                 byte_queue.clear();
@@ -774,8 +783,12 @@ mod platform {
     use std::ffi::{c_char, c_void, CStr};
     use std::sync::atomic::AtomicU64;
 
-    type SckAudioCallback =
-        extern "C" fn(user_data: *mut c_void, sample_rate: u32, mono_samples: *const f32, sample_count: u32);
+    type SckAudioCallback = extern "C" fn(
+        user_data: *mut c_void,
+        sample_rate: u32,
+        mono_samples: *const f32,
+        sample_count: u32,
+    );
     type SckErrorCallback =
         extern "C" fn(user_data: *mut c_void, is_permission_denied: i32, message: *const c_char);
 
@@ -813,7 +826,8 @@ mod platform {
                 }
                 return;
             }
-            let samples = unsafe { std::slice::from_raw_parts(mono_samples, sample_count as usize) };
+            let samples =
+                unsafe { std::slice::from_raw_parts(mono_samples, sample_count as usize) };
             let samples_16k = match state.resampler.lock() {
                 Ok(mut r) => r.process(sample_rate, samples),
                 Err(_) => return,
@@ -842,7 +856,9 @@ mod platform {
             let msg = if message.is_null() {
                 String::new()
             } else {
-                unsafe { CStr::from_ptr(message) }.to_string_lossy().into_owned()
+                unsafe { CStr::from_ptr(message) }
+                    .to_string_lossy()
+                    .into_owned()
             };
             if let Ok(mut err) = state.error_state.lock() {
                 if err.is_none() {
@@ -854,17 +870,13 @@ mod platform {
 
     fn is_virtual_loopback_name(name: &str) -> bool {
         let lower = name.to_ascii_lowercase();
-        lower.contains("blackhole")
-            || lower.contains("loopback")
-            || lower.contains("soundflower")
+        lower.contains("blackhole") || lower.contains("loopback") || lower.contains("soundflower")
     }
 
     pub fn list_devices() -> Vec<AudioDeviceInfo> {
         let mut out = Vec::new();
         let host = cpal::default_host();
-        let default_name = host
-            .default_input_device()
-            .and_then(|d| d.name().ok());
+        let default_name = host.default_input_device().and_then(|d| d.name().ok());
 
         if let Ok(devs) = host.input_devices() {
             for dev in devs {

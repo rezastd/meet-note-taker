@@ -81,10 +81,7 @@ pub fn split_wav_into_chunks(
     let mut mono_samples: Vec<i16> = Vec::new();
     match spec.sample_format {
         SampleFormat::Int => {
-            let raw: Vec<i16> = reader
-                .samples::<i16>()
-                .map(|r| r.unwrap_or(0))
-                .collect();
+            let raw: Vec<i16> = reader.samples::<i16>().map(|r| r.unwrap_or(0)).collect();
             if channels == 1 {
                 mono_samples = raw;
             } else {
@@ -95,10 +92,7 @@ pub fn split_wav_into_chunks(
             }
         }
         SampleFormat::Float => {
-            let raw: Vec<f32> = reader
-                .samples::<f32>()
-                .map(|r| r.unwrap_or(0.0))
-                .collect();
+            let raw: Vec<f32> = reader.samples::<f32>().map(|r| r.unwrap_or(0.0)).collect();
             for frame in raw.chunks_exact(channels) {
                 let avg: f32 = frame.iter().sum::<f32>() / channels as f32;
                 mono_samples.push((avg.clamp(-1.0, 1.0) * i16::MAX as f32).round() as i16);
@@ -125,7 +119,9 @@ pub fn split_wav_into_chunks(
             mono_samples.len()
         } else {
             let nominal = start_idx + target_samples;
-            let search_lo = nominal.saturating_sub(half_win_samples).max(start_idx + frame_len);
+            let search_lo = nominal
+                .saturating_sub(half_win_samples)
+                .max(start_idx + frame_len);
             let search_hi = (nominal + half_win_samples)
                 .min(start_idx + max_samples)
                 .min(mono_samples.len());
@@ -188,7 +184,8 @@ fn extract_filtered_pieces(
             }
             chunk_text.push_str(&clean);
             let start_ms = offset_ms + (s.start.max(0.0) * 1000.0).round() as i64;
-            let end_ms = offset_ms + ((s.end.max(s.start) * 1000.0).round() as i64).max(start_ms - offset_ms + 200);
+            let end_ms = offset_ms
+                + ((s.end.max(s.start) * 1000.0).round() as i64).max(start_ms - offset_ms + 200);
             pieces.push(RawTranscriptPiece {
                 start_ms,
                 end_ms,
@@ -213,6 +210,7 @@ fn extract_filtered_pieces(
     (pieces, chunk_text)
 }
 
+#[allow(clippy::too_many_arguments)]
 async fn send_chunk_request(
     client: &reqwest::Client,
     endpoint: &str,
@@ -259,6 +257,7 @@ async fn send_chunk_request(
         .map_err(|e| (0u16, format!("Failed to parse transcription response: {e}")))
 }
 
+#[allow(clippy::too_many_arguments)]
 async fn transcribe_single_chunk(
     client: &reqwest::Client,
     endpoint: &str,
@@ -457,10 +456,7 @@ mod tests {
             chunks[0].duration_ms
         );
         assert_eq!(chunks[1].offset_ms, chunks[0].duration_ms);
-        assert_eq!(
-            chunks[2].offset_ms + chunks[2].duration_ms,
-            12_000
-        );
+        assert_eq!(chunks[2].offset_ms + chunks[2].duration_ms, 12_000);
 
         for c in &chunks {
             let reader = WavReader::new(Cursor::new(&c.wav_bytes)).unwrap();

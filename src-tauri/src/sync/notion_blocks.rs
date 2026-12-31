@@ -256,11 +256,7 @@ fn parse_numbered_item(trimmed: &str) -> Option<&str> {
         return None;
     }
     let rest = &trimmed[digits..];
-    if let Some(after) = rest.strip_prefix(". ").or_else(|| rest.strip_prefix(") ")) {
-        Some(after)
-    } else {
-        None
-    }
+    rest.strip_prefix(". ").or_else(|| rest.strip_prefix(") "))
 }
 
 fn parse_checkbox_item(trimmed: &str) -> Option<(bool, &str)> {
@@ -396,7 +392,10 @@ pub fn markdown_to_notion_blocks(md: &str) -> Vec<Value> {
         }
 
         // Headings
-        if let Some(rest) = trimmed.strip_prefix("### ").or_else(|| trimmed.strip_prefix("#### ")) {
+        if let Some(rest) = trimmed
+            .strip_prefix("### ")
+            .or_else(|| trimmed.strip_prefix("#### "))
+        {
             blocks.push(json!({
                 "object": "block",
                 "type": "heading_3",
@@ -439,7 +438,10 @@ pub fn markdown_to_notion_blocks(md: &str) -> Vec<Value> {
         }
 
         // Bulleted list item
-        if let Some(body) = trimmed.strip_prefix("- ").or_else(|| trimmed.strip_prefix("* ")) {
+        if let Some(body) = trimmed
+            .strip_prefix("- ")
+            .or_else(|| trimmed.strip_prefix("* "))
+        {
             blocks.push(json!({
                 "object": "block",
                 "type": "bulleted_list_item",
@@ -577,7 +579,10 @@ pub fn build_metadata_callout(
     speakers: &[String],
     tags: &[String],
 ) -> Value {
-    let mut parts = vec![format!("Date: {date_label}"), format!("Duration: {duration}")];
+    let mut parts = vec![
+        format!("Date: {date_label}"),
+        format!("Duration: {duration}"),
+    ];
     if !template_name.trim().is_empty() {
         parts.push(format!("Template: {template_name}"));
     }
@@ -597,6 +602,122 @@ pub fn build_metadata_callout(
             "rich_text": parse_inline_rich_text(&text)
         }
     })
+}
+
+/// Removes an LLM-generated `## Action Items` or `### Action Items` section up
+/// to the next heading of equal or higher level so structured native Notion
+/// `to_do` blocks are not duplicated underneath prose bullets.
+pub fn strip_markdown_action_items_section(md: &str) -> String {
+    let normalized = md.replace("\r\n", "\n");
+    let mut out = Vec::new();
+    let mut skip_level: Option<usize> = None;
+
+    for line in normalized.split('\n') {
+        let trimmed = line.trim();
+        let heading_level = if trimmed.starts_with('#') {
+            let count = trimmed.bytes().take_while(|&b| b == b'#').count();
+            if (1..=6).contains(&count) && trimmed.as_bytes().get(count) == Some(&b' ') {
+                Some((count, trimmed[count + 1..].trim()))
+            } else {
+                None
+            }
+        } else {
+            None
+        };
+
+        if let Some(level) = skip_level {
+            if let Some((next_level, _)) = heading_level {
+                if next_level <= level {
+                    skip_level = None;
+                    out.push(line);
+                }
+            }
+            continue;
+        }
+
+        if let Some((level, title)) = heading_level {
+            let norm = title
+                .trim_matches(|c: char| !c.is_alphanumeric() && !c.is_whitespace())
+                .to_ascii_lowercase();
+            if matches!(norm.as_str(), "action items" | "next steps & action items") && level >= 2 {
+                skip_level = Some(level);
+                continue;
+            }
+        }
+
+        out.push(line);
+    }
+
+    out.join("\n").trim().to_string()
+}
+
+/// Renders structured `ActionItem` rows as native interactive Notion `to_do`
+/// blocks (one-way Folio -> Notion), excluding dropped items.
+pub fn build_notion_action_items_blocks(items: &[crate::db::ActionItem]) -> Vec<Value> {
+    let active: Vec<&crate::db::ActionItem> =
+        items.iter().filter(|i| i.status != "dropped").collect();
+    if active.is_empty() {
+        return Vec::new();
+    }
+
+    let mut blocks = vec![json!({
+        "object": "block",
+        "type": "heading_2",
+        "heading_2": {
+            "rich_text": parse_inline_rich_text("Action Items")
+        }
+    })];
+
+    for item in active {
+        let mut rich_text = Vec::new();
+        if let Some(owner) = item.owner_name.as_deref().map(str::trim) {
+            if !owner.is_empty() {
+                let bold = InlineStyle {
+                    bold: true,
+                    ..Default::default()
+                };
+                push_styled_text(&mut rich_text, &format!("{owner}: "), &bold);
+            }
+        }
+        push_styled_text(&mut rich_text, item.title.trim(), &InlineStyle::default());
+        if let Some(due) = item.due_date.as_deref().map(str::trim) {
+            if !due.is_empty() {
+                push_styled_text(
+                    &mut rich_text,
+                    &format!(" (due {due})"),
+                    &InlineStyle::default(),
+                );
+            }
+        }
+        if let Some(ms) = item.evidence_start_ms {
+            push_styled_text(&mut rich_text, " ", &InlineStyle::default());
+            let code = InlineStyle {
+                code: true,
+                ..Default::default()
+            };
+            push_styled_text(
+                &mut rich_text,
+                &format!("[{}]", crate::export::format_timestamp_ms(ms)),
+                &code,
+            );
+        }
+        if rich_text.is_empty() {
+            rich_text.push(json!({ "type": "text", "text": { "content": "" } }));
+        } else if rich_text.len() > MAX_RICH_TEXT_ITEMS {
+            rich_text.truncate(MAX_RICH_TEXT_ITEMS);
+        }
+
+        blocks.push(json!({
+            "object": "block",
+            "type": "to_do",
+            "to_do": {
+                "rich_text": rich_text,
+                "checked": item.status == "done"
+            }
+        }));
+    }
+
+    blocks
 }
 
 #[cfg(test)]
@@ -660,7 +781,9 @@ fn main() {}
 
     #[test]
     fn renders_invalid_markdown_link_urls_as_plain_text() {
-        let rt = parse_inline_rich_text("Check [bad link](https://exa mple.com/path) and [good](https://example.com).");
+        let rt = parse_inline_rich_text(
+            "Check [bad link](https://exa mple.com/path) and [good](https://example.com).",
+        );
         let links: Vec<&str> = rt
             .iter()
             .filter_map(|item| item["text"]["link"]["url"].as_str())

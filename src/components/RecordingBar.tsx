@@ -1,5 +1,5 @@
 import React from "react";
-import { Mic, Moon, Pause, Play, Plus, Square, Volume2 } from "lucide-react";
+import { Bookmark, Mic, Moon, Pause, Play, Plus, Square, Volume2 } from "lucide-react";
 
 interface RecordingBarProps {
   isRecording: boolean;
@@ -16,6 +16,7 @@ interface RecordingBarProps {
   onStopRecording: () => void;
   onPauseRecording: () => void;
   onResumeRecording: () => void;
+  onBookmarkMoment?: () => void;
 }
 
 function formatClock(secs: number): string {
@@ -63,6 +64,7 @@ export const RecordingBar: React.FC<RecordingBarProps> = ({
   onStopRecording,
   onPauseRecording,
   onResumeRecording,
+  onBookmarkMoment,
 }) => {
   return (
     <div className="pointer-events-none fixed inset-x-4 bottom-4 z-30 flex justify-center">
@@ -117,6 +119,25 @@ export const RecordingBar: React.FC<RecordingBarProps> = ({
                 </>
               )}
             </button>
+
+            {onBookmarkMoment && (
+              <button
+                type="button"
+                onClick={onBookmarkMoment}
+                disabled={isStopping}
+                aria-label="Bookmark key moment"
+                title="Bookmark key moment"
+                className="flex items-center gap-1.5 px-3 py-1.5 rounded-full border text-[13px] font-medium whitespace-nowrap shrink-0 cursor-pointer transition-colors disabled:opacity-60 disabled:cursor-not-allowed"
+                style={{
+                  backgroundColor: "var(--bg-surface)",
+                  borderColor: "var(--border-strong)",
+                  color: "var(--accent)",
+                }}
+              >
+                <Bookmark className="w-3.5 h-3.5 shrink-0" />
+                <span className="hidden sm:inline">Bookmark</span>
+              </button>
+            )}
 
             <div className="flex items-center gap-2 whitespace-nowrap shrink-0">
               <span
