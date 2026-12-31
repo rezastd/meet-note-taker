@@ -108,7 +108,7 @@ jobs:
             echo "::error::No CodeBuddy credential. Set CODEBUDDY_AUTH_TOKEN (free login token) or CODEBUDDY_API_KEY (Pro) under Settings > Secrets and variables > Actions."
             exit 1
           fi
-          cat > sast-prompt.txt <<'PROMPT'
+          cat > "$RUNNER_TEMP/sast/sast-prompt.txt" <<'PROMPT'
           You are a senior application security engineer performing a SAST review of a GitHub Pull Request for Folio (meet-note-taker): a Tauri 2 desktop app (React/TypeScript frontend + Rust backend) that records meetings, transcribes audio locally (whisper) or via cloud STT APIs, calls LLM APIs, and stores everything in a local SQLite DB. Capabilities are granted per-directory in src-tauri/capabilities/*.json; secrets (API keys for OpenAI/Gemini/etc.) live in the Rust backend / OS keyring / local DB.
 
           The PR diff is in $RUNNER_TEMP/sast/pr-diff.patch and metadata in $RUNNER_TEMP/sast/pr-meta.json. Read the diff first. For any changed file where context is insufficient to judge exploitability, Read/Grep that file (and its callers) before concluding. Budget your work: batch reads (multiple files per turn when possible) and prioritize diff-covered hunks over broad codebase exploration — very large PRs must still finish within the turn budget, so stop expanding scope and conclude once the changed hunks are assessed.
@@ -128,7 +128,7 @@ jobs:
           - If you find nothing reportable, say so plainly.
           - Do NOT edit any files, do NOT run builds/tests/installs. Read-only review.
           PROMPT
-          sed -i "s|\$RUNNER_TEMP|$RUNNER_TEMP|g" sast-prompt.txt
+          sed -i "s|\$RUNNER_TEMP|$RUNNER_TEMP|g" "$RUNNER_TEMP/sast/sast-prompt.txt"
           # NEVER run codebuddy with the PR checkout as project root: it
           # auto-loads <root>/.codebuddy/settings.json, whose hooks execute
           # shell commands on this credential-holding runner (SAST self-review
@@ -142,7 +142,7 @@ jobs:
           ok=0
           for attempt in 1 2 3; do
             echo "--- codebuddy attempt $attempt/3 ---"
-            (cd "$RUNNER_TEMP/sast" && HOME="$RUNNER_TEMP/sast-home" timeout 1200 codebuddy -p "$(cat sast-prompt.txt)" \
+            (cd "$RUNNER_TEMP/sast" && HOME="$RUNNER_TEMP/sast-home" timeout 1200 codebuddy -p "$(cat "$RUNNER_TEMP/sast/sast-prompt.txt")" \
               --output-format json \
               --json-schema '{"type":"object","properties":{"verdict":{"type":"string","enum":["PASS","FAIL"]},"summary":{"type":"string"},"findings":{"type":"array","items":{"type":"object","properties":{"severity":{"type":"string","enum":["CRITICAL","HIGH","MEDIUM","LOW"]},"file":{"type":"string"},"line":{"type":"integer"},"cwe":{"type":"string"},"title":{"type":"string"},"explanation":{"type":"string"},"fix":{"type":"string"}},"required":["severity","file","title","explanation","fix"]}}},"required":["verdict","summary","findings"]}' \
               -y \
