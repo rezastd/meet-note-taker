@@ -134,4 +134,23 @@ describe("AudioPlayerBar", () => {
     fireEvent.click(screen.getByRole("button", { name: /Jump to bookmark.*00:30.*Pricing/ }));
     expect(onPlaybackUpdate).toHaveBeenCalledWith(30_000, false);
   });
+
+  it("bookmarks the current playback position when the star button is clicked", () => {
+    const audioRef = React.createRef<HTMLAudioElement>();
+    const onAddBookmark = vi.fn();
+    render(
+      <AudioPlayerBar
+        audioRef={audioRef}
+        audioSrc="http://127.0.0.1:4321/audio/m1"
+        fallbackDurationSecs={60}
+        onPlaybackUpdate={vi.fn()}
+        onAddBookmark={onAddBookmark}
+      />
+    );
+
+    const slider = screen.getByRole("slider", { name: "Seek recording" });
+    fireEvent.change(slider, { target: { value: "24" } });
+    fireEvent.click(screen.getByRole("button", { name: "Bookmark current playback position" }));
+    expect(onAddBookmark).toHaveBeenCalledWith(24_000);
+  });
 });

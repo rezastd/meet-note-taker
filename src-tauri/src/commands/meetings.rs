@@ -1,6 +1,6 @@
 use crate::db::{
-    AppSettings, Folder, GlossaryTerm, GlossaryTermInput, MeetingDetail, MeetingSummary, Speaker,
-    Template, TranscriptSegment,
+    AppSettings, Folder, GlossaryTerm, GlossaryTermInput, MeetingDetail, MeetingSummary,
+    NoteRevision, Speaker, Template, TranscriptSegment,
 };
 use crate::error::{AppError, AppResult};
 use crate::export::{sync_to_obsidian, sync_to_obsidian_with_previous_title};
@@ -78,19 +78,29 @@ pub fn create_meeting(
     template_id: Option<String>,
     folder_id: Option<String>,
 ) -> AppResult<MeetingDetail> {
+    let clean_folder = folder_id
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty());
+    let effective_template_id = template_id.filter(|t| !t.trim().is_empty()).or_else(|| {
+        clean_folder.and_then(|fid| {
+            state
+                .db
+                .get_folder(fid)
+                .ok()
+                .flatten()
+                .and_then(|f| f.default_template_id)
+        })
+    });
     let detail = state.db.create_meeting(
         title,
         "live",
         local_only.unwrap_or(false),
         language,
         summary_language,
-        template_id,
+        effective_template_id,
     )?;
-    if let Some(fid) = folder_id
-        .as_deref()
-        .map(str::trim)
-        .filter(|s| !s.is_empty())
-    {
+    if let Some(fid) = clean_folder {
         return state.db.set_meeting_folder(&detail.id, Some(fid));
     }
     Ok(detail)
@@ -389,13 +399,51 @@ pub fn upsert_folder(
     id: Option<String>,
     name: String,
     color: Option<String>,
+    default_template_id: Option<String>,
 ) -> AppResult<Folder> {
-    state.db.upsert_folder(id, name, color)
+    state.db.upsert_folder(id, name, color, default_template_id)
 }
 
 #[tauri::command]
 pub fn delete_folder(state: State<'_, AppState>, id: String) -> AppResult<bool> {
     state.db.delete_folder(&id)
+}
+
+#[tauri::command]
+pub fn list_note_revisions(
+    state: State<'_, AppState>,
+    meeting_id: String,
+) -> AppResult<Vec<NoteRevision>> {
+    state.db.list_note_revisions(&meeting_id)
+}
+
+#[tauri::command]
+pub fn restore_note_revision(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    meeting_id: String,
+    revision_id: String,
+) -> AppResult<MeetingDetail> {
+    let detail = state.db.restore_note_revision(&meeting_id, &revision_id)?;
+    if let Ok(settings) = state.db.get_settings() {
+        if !settings.obsidian_vault_path.trim().is_empty() {
+            let _ = sync_to_obsidian(&detail, &settings.obsidian_vault_path);
+        }
+    }
+    if detail.status != "recording" {
+        state.chunk_manager.schedule_rebuild(
+            state.db.clone(),
+            state.app_data_dir.clone(),
+            meeting_id.clone(),
+            CHUNK_REBUILD_DEBOUNCE_MS,
+        );
+    }
+    if detail.status != "recording" && !detail.enhanced_notes.trim().is_empty() {
+        state
+            .sync_manager
+            .schedule_auto_sync(app, state.db.clone(), meeting_id, 3000);
+    }
+    Ok(detail)
 }
 
 #[tauri::command]

@@ -91,7 +91,12 @@ pub fn count_open_overdue_action_items(state: State<'_, AppState>) -> AppResult<
 
 #[tauri::command]
 pub fn import_calendar_file(state: State<'_, AppState>, path: String) -> AppResult<usize> {
-    calendar::import_calendar_file(&state.db, Path::new(&path))
+    let validated = crate::security::validate_readable_import_path(
+        Path::new(&path),
+        &["ics"],
+        Some(20 * 1024 * 1024),
+    )?;
+    calendar::import_calendar_file(&state.db, &validated)
 }
 
 #[tauri::command]

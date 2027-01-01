@@ -129,6 +129,7 @@ describe("Sidebar", () => {
         name: "Engineering",
         color: "#1F5E4B",
         meetingCount: 1,
+        defaultTemplateId: null,
         createdAt: "2026-12-01T00:00:00Z",
         updatedAt: "2026-12-01T00:00:00Z",
       },
@@ -166,6 +167,55 @@ describe("Sidebar", () => {
     fireEvent.click(screen.getByRole("button", { name: "New folder" }));
     fireEvent.change(screen.getByLabelText("Folder name"), { target: { value: "Weekly 1:1" } });
     fireEvent.click(screen.getByRole("button", { name: "Create folder" }));
-    expect(onUpsertFolder).toHaveBeenCalledWith({ name: "Weekly 1:1", color: "#1F5E4B" });
+    expect(onUpsertFolder).toHaveBeenCalledWith({
+      name: "Weekly 1:1",
+      color: "#1F5E4B",
+      defaultTemplateId: null,
+    });
+  });
+
+  it("lets users pick a default template when creating a folder", () => {
+    const onUpsertFolder = vi.fn().mockResolvedValue(undefined);
+    const templates = [
+      {
+        id: "tpl-general",
+        name: "General Meeting",
+        description: "Default summary",
+        systemPrompt: "Summarize",
+        isBuiltin: true,
+        createdAt: "2026-12-01T00:00:00Z",
+      },
+      {
+        id: "tpl-1on1",
+        name: "1:1 Check-in",
+        description: "Manager sync",
+        systemPrompt: "Notes for 1:1",
+        isBuiltin: true,
+        createdAt: "2026-12-01T00:00:00Z",
+      },
+    ];
+
+    render(
+      <Sidebar
+        {...baseProps([])}
+        folders={[]}
+        templates={templates}
+        selectedFolderId={null}
+        onSelectFolder={vi.fn()}
+        onUpsertFolder={onUpsertFolder}
+      />
+    );
+
+    fireEvent.click(screen.getByRole("button", { name: "New folder" }));
+    fireEvent.change(screen.getByLabelText("Folder name"), { target: { value: "Directs" } });
+    fireEvent.change(screen.getByLabelText("Default template"), {
+      target: { value: "tpl-1on1" },
+    });
+    fireEvent.click(screen.getByRole("button", { name: "Create folder" }));
+    expect(onUpsertFolder).toHaveBeenCalledWith({
+      name: "Directs",
+      color: "#1F5E4B",
+      defaultTemplateId: "tpl-1on1",
+    });
   });
 });

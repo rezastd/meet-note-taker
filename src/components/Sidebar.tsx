@@ -13,7 +13,7 @@ import {
   Trash2,
   X,
 } from "lucide-react";
-import type { Folder, MeetingSummary, SemanticHit } from "../types";
+import type { Folder, MeetingSummary, SemanticHit, Template } from "../types";
 import type { AudioImportQueueItem } from "../useAudioImportQueue";
 import { SidebarFolders } from "./SidebarFolders";
 
@@ -23,9 +23,15 @@ interface SidebarProps {
   selectedTag: string | null;
   onSelectTag: (tag: string | null) => void;
   folders?: Folder[];
+  templates?: Template[];
   selectedFolderId?: string | null;
   onSelectFolder?: (folderId: string | null) => void;
-  onUpsertFolder?: (params: { id?: string | null; name: string; color?: string }) => Promise<void>;
+  onUpsertFolder?: (params: {
+    id?: string | null;
+    name: string;
+    color?: string;
+    defaultTemplateId?: string | null;
+  }) => Promise<void>;
   onDeleteFolder?: (id: string) => Promise<void>;
   activeMeetingId: string | null;
   recordingMeetingId: string | null;
@@ -719,6 +725,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
   selectedTag,
   onSelectTag,
   folders = [],
+  templates = [],
   selectedFolderId = null,
   onSelectFolder,
   onUpsertFolder,
@@ -794,6 +801,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
         <SidebarFolders
           folders={folders}
           meetings={meetings}
+          templates={templates}
           selectedFolderId={selectedFolderId}
           onSelectFolder={onSelectFolder}
           onUpsertFolder={onUpsertFolder}

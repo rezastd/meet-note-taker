@@ -182,18 +182,82 @@ pub async fn export_meeting_audio(
     Ok(true)
 }
 
+fn open_folder_pick_dialog(
+    app: &AppHandle,
+    window: &tauri::Window,
+) -> tokio::sync::oneshot::Receiver<Option<FilePath>> {
+    let (tx, rx) = tokio::sync::oneshot::channel();
+    app.dialog()
+        .file()
+        .set_parent(window)
+        .pick_folder(move |picked| {
+            let _ = tx.send(picked);
+        });
+    rx
+}
+
+async fn await_dialog_path(
+    rx: tokio::sync::oneshot::Receiver<Option<FilePath>>,
+) -> AppResult<Option<PathBuf>> {
+    let picked = rx
+        .await
+        .map_err(|_| AppError::InvalidState("Folder dialog closed unexpectedly.".into()))?;
+    match picked {
+        Some(file_path) => file_path
+            .into_path()
+            .map(Some)
+            .map_err(|e| AppError::InvalidState(format!("Unsupported folder path: {e}"))),
+        None => Ok(None),
+    }
+}
+
+#[tauri::command]
+pub async fn pick_backup_folder(
+    window: tauri::Window,
+    app: AppHandle,
+    state: State<'_, AppState>,
+) -> AppResult<Option<String>> {
+    let rx = open_folder_pick_dialog(&app, &window);
+    let Some(selected) = await_dialog_path(rx).await? else {
+        return Ok(None);
+    };
+    let canonical =
+        crate::security::validate_directory_setting(&selected.to_string_lossy(), "backup_folder")?;
+    let mut patch = std::collections::HashMap::new();
+    patch.insert("backup_folder".to_string(), canonical.clone());
+    state.db.update_settings(patch)?;
+    Ok(Some(canonical))
+}
+
 #[tauri::command]
 pub fn create_backup(
     app: AppHandle,
     state: State<'_, AppState>,
-    dest_path: String,
     passphrase: Option<String>,
 ) -> AppResult<backup::BackupManifest> {
+    let settings = state.db.get_settings()?;
+    if settings.backup_folder.trim().is_empty() {
+        return Err(AppError::InvalidState(
+            "Choose a backup folder first.".into(),
+        ));
+    }
+    let validated_dir =
+        crate::security::validate_directory_setting(&settings.backup_folder, "backup_folder")?;
+    let folder = PathBuf::from(&validated_dir);
+    std::fs::create_dir_all(&folder)?;
+    let canonical_dir = std::fs::canonicalize(&folder)?;
+    let stamp = chrono::Local::now().format("%Y%m%d-%H%M%S");
+    let suffix = if passphrase.is_some() {
+        ".folio-backup.enc"
+    } else {
+        ".folio-backup"
+    };
+    let dest_path = canonical_dir.join(format!("folio-backup-{stamp}{suffix}"));
     let app_version = app.package_info().version.to_string();
     backup::create_backup(
         &state.db,
         &state.app_data_dir,
-        &PathBuf::from(dest_path),
+        &dest_path,
         passphrase.as_deref(),
         &app_version,
         state.is_recording.load(Ordering::SeqCst),

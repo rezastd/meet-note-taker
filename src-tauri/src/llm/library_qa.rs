@@ -1319,10 +1319,10 @@ mod tests {
     fn scoped_filter_and_privacy_apply_before_limit() {
         let db = Database::open_in_memory().unwrap();
         let eng = db
-            .upsert_folder(None, "Engineering".into(), Some("#1F5E4B".into()))
+            .upsert_folder(None, "Engineering".into(), Some("#1F5E4B".into()), None)
             .unwrap();
         let sales = db
-            .upsert_folder(None, "Sales".into(), Some("#8C5E3B".into()))
+            .upsert_folder(None, "Sales".into(), Some("#8C5E3B".into()), None)
             .unwrap();
         let tmp = std::env::temp_dir().join("folio_test_library_filter");
         let _ = std::fs::remove_dir_all(&tmp);

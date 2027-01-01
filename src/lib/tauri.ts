@@ -22,6 +22,7 @@ import type {
   MeetingSummary,
   MeetingSyncState,
   ModelStatus,
+  NoteRevision,
   NotionSearchTarget,
   OAuthConnectResult,
   QaMessage,
@@ -369,12 +370,14 @@ export const api = {
     id?: string | null;
     name: string;
     color?: string | null;
+    defaultTemplateId?: string | null;
   }): Promise<Folder> =>
     isTauriEnv()
       ? invoke("upsert_folder", {
           id: params.id ?? null,
           name: params.name,
           color: params.color ?? null,
+          defaultTemplateId: params.defaultTemplateId ?? null,
         })
       : Promise.resolve().then(() => {
           const now = new Date().toISOString();
@@ -385,6 +388,10 @@ export const api = {
                 ...mockFolders[idx],
                 name: params.name.trim(),
                 color: params.color || mockFolders[idx].color,
+                defaultTemplateId:
+                  params.defaultTemplateId === undefined
+                    ? mockFolders[idx].defaultTemplateId
+                    : params.defaultTemplateId || null,
                 updatedAt: now,
               };
               return mockFolders[idx];
@@ -394,6 +401,7 @@ export const api = {
             id: `folder-${Date.now()}`,
             name: params.name.trim(),
             color: params.color || "#1F5E4B",
+            defaultTemplateId: params.defaultTemplateId ?? null,
             meetingCount: 0,
             createdAt: now,
             updatedAt: now,
@@ -401,6 +409,14 @@ export const api = {
           mockFolders = [...mockFolders, created];
           return created;
         }),
+
+  listNoteRevisions: (meetingId: string): Promise<NoteRevision[]> =>
+    isTauriEnv() ? invoke("list_note_revisions", { meetingId }) : Promise.resolve([]),
+
+  restoreNoteRevision: (meetingId: string, revisionId: string): Promise<MeetingDetail> =>
+    isTauriEnv()
+      ? invoke("restore_note_revision", { meetingId, revisionId })
+      : Promise.resolve(mockMeeting),
 
   deleteFolder: (id: string): Promise<boolean> =>
     isTauriEnv()
@@ -560,7 +576,17 @@ export const api = {
     name: string;
     description: string;
     systemPrompt: string;
-  }): Promise<Template> => invoke("upsert_template", params),
+  }): Promise<Template> =>
+    isTauriEnv()
+      ? invoke("upsert_template", params)
+      : Promise.resolve({
+          id: params.id ?? `tpl-${Date.now()}`,
+          name: params.name,
+          description: params.description,
+          systemPrompt: params.systemPrompt,
+          isBuiltin: false,
+          createdAt: new Date().toISOString(),
+        }),
 
   deleteTemplate: (id: string): Promise<void> => invoke("delete_template", { id }),
 
@@ -617,6 +643,17 @@ export const api = {
           meetingId: params?.meetingId ?? mockMeeting.id,
           timestampMs: params?.timestampMs ?? 0,
           label: params?.label ?? "",
+          createdAt: new Date().toISOString(),
+        }),
+
+  updateMeetingBookmark: (id: string, label: string): Promise<MeetingBookmark> =>
+    isTauriEnv()
+      ? invoke("update_meeting_bookmark", { id, label })
+      : Promise.resolve({
+          id,
+          meetingId: mockMeeting.id,
+          timestampMs: 0,
+          label,
           createdAt: new Date().toISOString(),
         }),
 
@@ -732,15 +769,15 @@ export const api = {
       ? invoke("append_recording_quick_note", { note })
       : Promise.resolve(note.startsWith("- ") ? note : `- ${note}`),
 
-  createBackup: (params: {
-    destPath: string;
-    passphrase: string | null;
-  }): Promise<BackupManifest> =>
+  pickBackupFolder: (): Promise<string | null> =>
+    isTauriEnv() ? invoke("pick_backup_folder") : Promise.resolve(null),
+
+  createBackup: (params: { passphrase: string | null }): Promise<BackupManifest> =>
     isTauriEnv()
-      ? invoke("create_backup", { destPath: params.destPath, passphrase: params.passphrase })
+      ? invoke("create_backup", { passphrase: params.passphrase })
       : Promise.resolve({
           appVersion: "0.1.0",
-          schemaVersion: 1,
+          schemaVersion: 9,
           createdAt: new Date().toISOString(),
           meetingCount: 0,
           recordingCount: 0,

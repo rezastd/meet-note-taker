@@ -1180,6 +1180,18 @@ impl Database {
     ) -> AppResult<Template> {
         let tid = self.with_write(|conn| {
             let tid = id.unwrap_or_else(|| format!("tpl-{}", Uuid::new_v4()));
+            let is_builtin: Option<i64> = conn
+                .query_row(
+                    "SELECT is_builtin FROM templates WHERE id = ?1",
+                    params![tid],
+                    |r| r.get(0),
+                )
+                .optional()?;
+            if is_builtin == Some(1) {
+                return Err(AppError::InvalidState(
+                    "Built-in templates cannot be modified; duplicate it instead.".into(),
+                ));
+            }
             let now = Utc::now().to_rfc3339();
             conn.execute(
                 "INSERT INTO templates (id, name, description, system_prompt, is_builtin, created_at)

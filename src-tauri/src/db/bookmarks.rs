@@ -66,6 +66,36 @@ impl Database {
         })
     }
 
+    pub fn update_bookmark(&self, id: &str, label: &str) -> AppResult<MeetingBookmark> {
+        let clean_label: String = label.trim().chars().take(160).collect();
+        self.with_write(|conn| {
+            let changed = conn.execute(
+                "UPDATE meeting_bookmarks SET label = ?1 WHERE id = ?2",
+                params![clean_label, id],
+            )?;
+            if changed == 0 {
+                return Err(crate::error::AppError::NotFound(format!(
+                    "Bookmark {id} not found"
+                )));
+            }
+            let updated = conn.query_row(
+                "SELECT id, meeting_id, timestamp_ms, label, created_at
+                 FROM meeting_bookmarks WHERE id = ?1",
+                params![id],
+                |r| {
+                    Ok(MeetingBookmark {
+                        id: r.get(0)?,
+                        meeting_id: r.get(1)?,
+                        timestamp_ms: r.get(2)?,
+                        label: r.get(3)?,
+                        created_at: r.get(4)?,
+                    })
+                },
+            )?;
+            Ok(updated)
+        })
+    }
+
     pub fn delete_bookmark(&self, id: &str) -> AppResult<bool> {
         self.with_write(|conn| {
             let changed =

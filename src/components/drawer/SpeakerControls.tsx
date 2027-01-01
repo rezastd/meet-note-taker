@@ -1,6 +1,12 @@
-import React from "react";
-import { Check, Edit2, GitMerge, RefreshCw, Search, X } from "lucide-react";
+import React, { useState } from "react";
+import { Check, Copy, Edit2, GitMerge, RefreshCw, Search, X } from "lucide-react";
 import type { MeetingDetail, Speaker } from "../../types";
+import {
+  computeSpeakerTalkStats,
+  formatMs,
+  formatTalkDuration,
+  type SpeakerTalkStat,
+} from "./transcriptUtils";
 
 function TranscriptSearchInput({
   value,
@@ -50,6 +56,7 @@ function TranscriptSearchInput({
 
 function SpeakerPills({
   speakers,
+  talkStats,
   selectedSpeaker,
   onToggleSpeaker,
   onStartEditSpeaker,
@@ -57,78 +64,117 @@ function SpeakerPills({
   onDismissSuggestion,
 }: {
   speakers: Speaker[];
+  talkStats: SpeakerTalkStat[];
   selectedSpeaker: string | null;
   onToggleSpeaker: (speakerKey: string | null) => void;
   onStartEditSpeaker: (sp: Speaker) => void;
   onAcceptSuggestion?: (sp: Speaker) => void;
   onDismissSuggestion?: (speakerKey: string) => void;
 }) {
+  const statsByKey = new Map(talkStats.map((s) => [s.speakerKey, s]));
   return (
-    <div className="flex flex-wrap items-center gap-1.5">
-      {speakers.map((sp) => {
-        const active = selectedSpeaker === sp.speakerKey;
-        const suggestion = sp.suggestedSpeakerName?.trim();
-        return (
-          <div key={sp.id} className="inline-flex items-center gap-1">
-            <div
-              className="inline-flex items-center gap-1 rounded-full px-2 py-0.5 text-[12px] border"
-              style={{
-                backgroundColor: active ? "var(--bg-active)" : "var(--bg-canvas)",
-                borderColor: active ? "var(--accent)" : "var(--border-hairline)",
-              }}
-            >
-              <button
-                type="button"
-                onClick={() => onToggleSpeaker(active ? null : sp.speakerKey)}
-                className="inline-flex items-center gap-1.5 cursor-pointer"
-              >
-                <span className="w-2 h-2 rounded-full" style={{ backgroundColor: sp.color }} />
-                <span>{sp.displayName}</span>
-              </button>
-              <button
-                type="button"
-                title={`Rename ${sp.displayName}`}
-                onClick={() => onStartEditSpeaker(sp)}
-                className="p-0.5 opacity-60 hover:opacity-100 cursor-pointer"
-              >
-                <Edit2 className="w-2.5 h-2.5" />
-              </button>
-            </div>
-            {suggestion && (
+    <div className="space-y-1.5">
+      <div className="flex flex-wrap items-center gap-1.5">
+        {speakers.map((sp) => {
+          const active = selectedSpeaker === sp.speakerKey;
+          const suggestion = sp.suggestedSpeakerName?.trim();
+          const stat = statsByKey.get(sp.speakerKey);
+          return (
+            <div key={sp.id} className="inline-flex items-center gap-1">
               <div
-                className="inline-flex items-center rounded-full border text-[11px] overflow-hidden"
+                className="inline-flex items-center gap-1 rounded-full px-2 py-0.5 text-[12px] border"
                 style={{
-                  backgroundColor: "var(--accent-subtle)",
-                  borderColor: "var(--accent)",
-                  color: "var(--accent)",
+                  backgroundColor: active ? "var(--bg-active)" : "var(--bg-canvas)",
+                  borderColor: active ? "var(--accent)" : "var(--border-hairline)",
                 }}
               >
                 <button
                   type="button"
-                  onClick={() => onAcceptSuggestion?.(sp)}
-                  title={
-                    sp.suggestedConfidence
-                      ? `Accept voice match (${Math.round(sp.suggestedConfidence * 100)}%)`
-                      : `Rename ${sp.displayName} to ${suggestion}`
-                  }
-                  className="px-2 py-0.5 font-medium cursor-pointer"
+                  onClick={() => onToggleSpeaker(active ? null : sp.speakerKey)}
+                  className="inline-flex items-center gap-1.5 cursor-pointer"
                 >
-                  {suggestion}?
+                  <span
+                    className="w-2 h-2 rounded-full"
+                    style={{ backgroundColor: sp.color }}
+                    aria-hidden="true"
+                  />
+                  <span>{sp.displayName}</span>
+                  {stat && (
+                    <span
+                      className="font-mono-time text-[10.5px]"
+                      style={{ color: "var(--ink-muted)" }}
+                      title={formatTalkDuration(stat.durationMs)}
+                    >
+                      · {stat.percent}%
+                    </span>
+                  )}
                 </button>
                 <button
                   type="button"
-                  onClick={() => onDismissSuggestion?.(sp.speakerKey)}
-                  aria-label={`Dismiss suggestion ${suggestion}`}
-                  title="Dismiss suggestion"
-                  className="pr-1.5 pl-0.5 py-0.5 opacity-75 hover:opacity-100 cursor-pointer"
+                  title={`Rename ${sp.displayName}`}
+                  onClick={() => onStartEditSpeaker(sp)}
+                  className="p-0.5 opacity-60 hover:opacity-100 cursor-pointer"
                 >
-                  <X className="w-2.5 h-2.5" />
+                  <Edit2 className="w-2.5 h-2.5" aria-hidden="true" />
                 </button>
               </div>
-            )}
-          </div>
-        );
-      })}
+              {suggestion && (
+                <div
+                  className="inline-flex items-center rounded-full border text-[11px] overflow-hidden"
+                  style={{
+                    backgroundColor: "var(--accent-subtle)",
+                    borderColor: "var(--accent)",
+                    color: "var(--accent)",
+                  }}
+                >
+                  <button
+                    type="button"
+                    onClick={() => onAcceptSuggestion?.(sp)}
+                    title={
+                      sp.suggestedConfidence
+                        ? `Accept voice match (${Math.round(sp.suggestedConfidence * 100)}%)`
+                        : `Rename ${sp.displayName} to ${suggestion}`
+                    }
+                    className="px-2 py-0.5 font-medium cursor-pointer"
+                  >
+                    {suggestion}?
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => onDismissSuggestion?.(sp.speakerKey)}
+                    aria-label={`Dismiss suggestion ${suggestion}`}
+                    title="Dismiss suggestion"
+                    className="pr-1.5 pl-0.5 py-0.5 opacity-75 hover:opacity-100 cursor-pointer"
+                  >
+                    <X className="w-2.5 h-2.5" aria-hidden="true" />
+                  </button>
+                </div>
+              )}
+            </div>
+          );
+        })}
+      </div>
+      {talkStats.length > 0 && (
+        <div
+          role="img"
+          aria-label={`Speaker talk time: ${talkStats
+            .map((s) => `${s.displayName} ${s.percent}% (${formatTalkDuration(s.durationMs)})`)
+            .join(", ")}`}
+          className="h-1.5 w-full rounded-full overflow-hidden flex gap-px"
+          style={{ backgroundColor: "var(--border-hairline)" }}
+        >
+          {talkStats.map((stat) => (
+            <span
+              key={stat.speakerKey}
+              style={{
+                width: `${Math.max(1, stat.percent)}%`,
+                backgroundColor: stat.color,
+              }}
+              title={`${stat.displayName}: ${stat.percent}% (${formatTalkDuration(stat.durationMs)})`}
+            />
+          ))}
+        </div>
+      )}
     </div>
   );
 }
@@ -308,11 +354,28 @@ export const SpeakerBar: React.FC<SpeakerBarProps> = ({
   onAcceptSuggestion,
   onDismissSuggestion,
 }) => {
+  const [copiedTranscript, setCopiedTranscript] = useState(false);
   const canRetranscribe = Boolean(meeting.audioPath && meeting.status !== "recording");
+  const canCopyTranscript = meeting.segments.length > 0;
   const canApplyGlossary = Boolean(
     onApplyGlossary && meeting.segments.length > 0 && meeting.status !== "recording"
   );
   const isTranscribing = meeting.status === "transcribing";
+  const talkStats = computeSpeakerTalkStats(meeting.segments, meeting.speakers);
+
+  const handleCopyTranscript = async () => {
+    const names = new Map(meeting.speakers.map((s) => [s.speakerKey, s.displayName]));
+    const formatted = meeting.segments
+      .map((seg) => `[${formatMs(seg.startMs)}] ${names.get(seg.speakerKey) ?? seg.speakerKey}: ${seg.text.trim()}`)
+      .join("\n");
+    try {
+      await navigator.clipboard.writeText(formatted);
+      setCopiedTranscript(true);
+      window.setTimeout(() => setCopiedTranscript(false), 1800);
+    } catch {
+      // Clipboard unavailable in some restricted environments.
+    }
+  };
 
   return (
     <div className="px-3.5 py-2.5 border-b space-y-2" style={{ borderColor: "var(--border-hairline)" }}>
@@ -321,8 +384,29 @@ export const SpeakerBar: React.FC<SpeakerBarProps> = ({
           {meeting.segments.length} segments
           {meeting.speakers.length > 0 ? `, ${meeting.speakers.length} speakers` : ""}
         </span>
-        {(canRetranscribe || canApplyGlossary) && (
-          <div className="flex items-center gap-1.5 shrink-0">
+        {(canCopyTranscript || canRetranscribe || canApplyGlossary) && (
+          <div className="flex flex-wrap items-center gap-1.5 shrink-0">
+            {canCopyTranscript && (
+              <button
+                type="button"
+                onClick={() => void handleCopyTranscript()}
+                aria-label="Copy transcript"
+                title="Copy timestamped transcript"
+                className="inline-flex items-center gap-1 text-[12px] px-2 py-1 rounded-md border whitespace-nowrap shrink-0 cursor-pointer focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-[var(--accent)]"
+                style={{
+                  borderColor: "var(--border-hairline)",
+                  backgroundColor: "var(--bg-canvas)",
+                  color: "var(--ink-primary)",
+                }}
+              >
+                {copiedTranscript ? (
+                  <Check className="w-3 h-3" aria-hidden="true" />
+                ) : (
+                  <Copy className="w-3 h-3" aria-hidden="true" />
+                )}
+                {copiedTranscript ? "Copied" : "Copy"}
+              </button>
+            )}
             {canApplyGlossary && onApplyGlossary && (
               <button
                 type="button"
@@ -351,7 +435,7 @@ export const SpeakerBar: React.FC<SpeakerBarProps> = ({
                   color: "var(--ink-primary)",
                 }}
               >
-                <RefreshCw className={`w-3 h-3 ${isTranscribing ? "animate-spin" : ""}`} />
+                <RefreshCw className={`w-3 h-3 ${isTranscribing ? "animate-spin" : ""}`} aria-hidden="true" />
                 {isTranscribing ? "Processing..." : "Re-transcribe"}
               </button>
             )}
@@ -382,6 +466,7 @@ export const SpeakerBar: React.FC<SpeakerBarProps> = ({
       {meeting.speakers.length > 0 && (
         <SpeakerPills
           speakers={meeting.speakers}
+          talkStats={talkStats}
           selectedSpeaker={selectedSpeaker}
           onToggleSpeaker={onSelectSpeaker}
           onStartEditSpeaker={onStartEditSpeaker}

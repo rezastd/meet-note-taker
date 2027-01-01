@@ -540,7 +540,9 @@ export function useTauriEvents(params: UseTauriEventsParams) {
               : p.formattedLine;
             return {
               ...prev,
-              bookmarks: [...prev.bookmarks, p.bookmark],
+              bookmarks: [...prev.bookmarks, p.bookmark].sort(
+                (a, b) => a.timestampMs - b.timestampMs
+              ),
               manualNotes: nextManual,
             };
           });

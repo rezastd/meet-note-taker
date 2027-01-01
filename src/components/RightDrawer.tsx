@@ -25,6 +25,8 @@ interface RightDrawerProps {
   ) => Promise<void>;
   onRetranscribe: () => Promise<void>;
   onApplyGlossary?: () => Promise<void>;
+  onUpdateBookmark?: (id: string, label: string) => Promise<void>;
+  onDeleteBookmark?: (id: string) => Promise<void>;
   onSeekAudio: (seconds: number) => void;
   onJumpToTimestamp: (seconds: number) => void;
   jumpRequest: { ms: number; seq: number } | null;
@@ -65,6 +67,8 @@ export const RightDrawer: React.FC<RightDrawerProps> = ({
   onUpdateSegment,
   onRetranscribe,
   onApplyGlossary,
+  onUpdateBookmark,
+  onDeleteBookmark,
   onSeekAudio,
   onJumpToTimestamp,
   jumpRequest,
@@ -187,6 +191,8 @@ export const RightDrawer: React.FC<RightDrawerProps> = ({
           onUpdateSegment={onUpdateSegment}
           onRetranscribe={onRetranscribe}
           onApplyGlossary={onApplyGlossary}
+          onUpdateBookmark={onUpdateBookmark}
+          onDeleteBookmark={onDeleteBookmark}
           onSeekAudio={onSeekAudio}
         />
       ) : tab === "ask" ? (

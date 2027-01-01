@@ -435,10 +435,31 @@ export function App() {
   }, [meetingActions, selectedFolderId]);
 
   const handleUpsertFolder = useCallback(
-    async (params: { id?: string | null; name: string; color?: string }) => {
+    async (params: {
+      id?: string | null;
+      name: string;
+      color?: string;
+      defaultTemplateId?: string | null;
+    }) => {
       try {
         await api.upsertFolder(params);
         await refreshMeetings();
+      } catch (e) {
+        pushToast("error", String(e));
+      }
+    },
+    [refreshMeetings, pushToast]
+  );
+
+  const handleRestoreRevision = useCallback(
+    async (meetingId: string, revisionId: string) => {
+      try {
+        const updated = await api.restoreNoteRevision(meetingId, revisionId);
+        if (activeMeetingIdRef.current === meetingId) {
+          setActiveMeeting(updated);
+        }
+        await refreshMeetings();
+        pushToast("info", "Restored previous notes snapshot.");
       } catch (e) {
         pushToast("error", String(e));
       }
@@ -661,6 +682,7 @@ export function App() {
         selectedTag={selectedTag}
         onSelectTag={setSelectedTag}
         folders={folders}
+        templates={templates}
         selectedFolderId={selectedFolderId}
         onSelectFolder={setSelectedFolderId}
         onUpsertFolder={handleUpsertFolder}
@@ -732,6 +754,10 @@ export function App() {
             onExportTranscript={exports.handleExportTranscript}
             onPrintMeeting={exports.handlePrintMeeting}
             onExportAudio={exports.handleExportAudio}
+            onAddPlaybackBookmark={(timestampMs) =>
+              void meetingActions.handleAddPlaybackBookmark(timestampMs)
+            }
+            onRestoreRevision={handleRestoreRevision}
             currentTimestampSecs={currentTimestampSecs}
             syncTargets={syncTargets}
             syncStates={activeSyncStates}
@@ -755,6 +781,8 @@ export function App() {
             onUpdateSegment={meetingActions.handleUpdateSegment}
             onRetranscribe={meetingActions.handleRetranscribe}
             onApplyGlossary={meetingActions.handleApplyGlossary}
+            onUpdateBookmark={meetingActions.handleUpdateBookmark}
+            onDeleteBookmark={meetingActions.handleDeleteBookmark}
             onSeekAudio={handleSeekAudio}
             onJumpToTimestamp={handleJumpToTimestamp}
             jumpRequest={jumpRequest}

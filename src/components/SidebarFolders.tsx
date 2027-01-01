@@ -1,35 +1,47 @@
 import React, { useId, useState } from "react";
 import { Check, Edit2, Folder as FolderIcon, Plus, Trash2, X } from "lucide-react";
-import type { Folder, MeetingSummary } from "../types";
+import type { Folder, MeetingSummary, Template } from "../types";
 
 const FOLDER_COLORS = ["#1F5E4B", "#3B6E8C", "#8C5E3B", "#6D4C7D", "#4E7A51", "#915362"];
 
 interface SidebarFoldersProps {
   folders: Folder[];
   meetings: MeetingSummary[];
+  templates?: Template[];
   selectedFolderId: string | null;
   onSelectFolder: (folderId: string | null) => void;
-  onUpsertFolder?: (params: { id?: string | null; name: string; color?: string }) => Promise<void>;
+  onUpsertFolder?: (params: {
+    id?: string | null;
+    name: string;
+    color?: string;
+    defaultTemplateId?: string | null;
+  }) => Promise<void>;
   onDeleteFolder?: (id: string) => Promise<void>;
 }
 
 function FolderInlineForm({
   initialName = "",
   initialColor = FOLDER_COLORS[0],
+  initialDefaultTemplateId = "",
+  templates = [],
   submitLabel,
   onSubmit,
   onCancel,
 }: {
   initialName?: string;
   initialColor?: string;
+  initialDefaultTemplateId?: string;
+  templates?: Template[];
   submitLabel: string;
-  onSubmit: (name: string, color: string) => Promise<void>;
+  onSubmit: (name: string, color: string, defaultTemplateId: string | null) => Promise<void>;
   onCancel: () => void;
 }) {
   const [name, setName] = useState(initialName);
   const [color, setColor] = useState(initialColor);
+  const [defaultTemplateId, setDefaultTemplateId] = useState(initialDefaultTemplateId);
   const [busy, setBusy] = useState(false);
   const inputId = useId();
+  const tplSelectId = useId();
 
   const handleSave = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -37,7 +49,7 @@ function FolderInlineForm({
     if (!trimmed || busy) return;
     setBusy(true);
     try {
-      await onSubmit(trimmed, color);
+      await onSubmit(trimmed, color, defaultTemplateId || null);
     } finally {
       setBusy(false);
     }
@@ -78,6 +90,35 @@ function FolderInlineForm({
           color: "var(--ink-primary)",
         }}
       />
+      {templates.length > 0 && (
+        <div className="space-y-0.5">
+          <label
+            htmlFor={tplSelectId}
+            className="block text-[11px]"
+            style={{ color: "var(--ink-muted)" }}
+          >
+            Default template
+          </label>
+          <select
+            id={tplSelectId}
+            value={defaultTemplateId}
+            onChange={(e) => setDefaultTemplateId(e.target.value)}
+            className="w-full px-1.5 py-1 rounded-md border text-[11.5px] outline-none"
+            style={{
+              backgroundColor: "var(--bg-surface)",
+              borderColor: "var(--border-hairline)",
+              color: "var(--ink-primary)",
+            }}
+          >
+            <option value="">App default</option>
+            {templates.map((t) => (
+              <option key={t.id} value={t.id}>
+                {t.name}
+              </option>
+            ))}
+          </select>
+        </div>
+      )}
       <div className="flex items-center justify-between gap-1">
         <div className="flex items-center gap-1" role="group" aria-label="Folder color">
           {FOLDER_COLORS.map((swatch) => {
@@ -130,6 +171,7 @@ function FolderInlineForm({
 export const SidebarFolders: React.FC<SidebarFoldersProps> = ({
   folders,
   meetings,
+  templates = [],
   selectedFolderId,
   onSelectFolder,
   onUpsertFolder,
@@ -170,9 +212,10 @@ export const SidebarFolders: React.FC<SidebarFoldersProps> = ({
 
       {isCreating && onUpsertFolder && (
         <FolderInlineForm
+          templates={templates}
           submitLabel="Create folder"
-          onSubmit={async (name, color) => {
-            await onUpsertFolder({ name, color });
+          onSubmit={async (name, color, defaultTemplateId) => {
+            await onUpsertFolder({ name, color, defaultTemplateId });
             setIsCreating(false);
           }}
           onCancel={() => setIsCreating(false)}
@@ -206,9 +249,11 @@ export const SidebarFolders: React.FC<SidebarFoldersProps> = ({
                 key={folder.id}
                 initialName={folder.name}
                 initialColor={folder.color}
+                initialDefaultTemplateId={folder.defaultTemplateId ?? ""}
+                templates={templates}
                 submitLabel="Save folder"
-                onSubmit={async (name, color) => {
-                  await onUpsertFolder({ id: folder.id, name, color });
+                onSubmit={async (name, color, defaultTemplateId) => {
+                  await onUpsertFolder({ id: folder.id, name, color, defaultTemplateId });
                   setEditingFolderId(null);
                 }}
                 onCancel={() => setEditingFolderId(null)}

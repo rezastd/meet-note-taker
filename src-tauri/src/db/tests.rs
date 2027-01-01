@@ -965,7 +965,7 @@ mod tests {
         let db = Database::open_in_memory().unwrap();
         let conn = db.writer.lock().unwrap();
         assert_eq!(Database::schema_version(&conn).unwrap(), SCHEMA_VERSION);
-        assert_eq!(SCHEMA_VERSION, 8);
+        assert_eq!(SCHEMA_VERSION, 9);
         drop(conn);
         let meeting = db
             .create_meeting(Some("Fresh Sync".into()), "live", false, None, None, None)
@@ -1855,7 +1855,7 @@ mod tests {
         assert!(dir.join("folio.db.pre-migration-v7").is_file());
 
         let folder = db
-            .upsert_folder(None, "Weekly".into(), Some("#3B6E8C".into()))
+            .upsert_folder(None, "Weekly".into(), Some("#3B6E8C".into()), None)
             .unwrap();
         let updated = db
             .set_meeting_folder(&meeting_id, Some(&folder.id))
@@ -1877,11 +1877,13 @@ mod tests {
     fn folder_crud_and_delete_sets_meeting_folder_null() {
         let db = Database::open_in_memory().unwrap();
         let f = db
-            .upsert_folder(None, "Engineering".into(), Some("#1F5E4B".into()))
+            .upsert_folder(None, "Engineering".into(), Some("#1F5E4B".into()), None)
             .unwrap();
         assert_eq!(f.meeting_count, 0);
         // Case-insensitive duplicate rejected
-        assert!(db.upsert_folder(None, "engineering".into(), None).is_err());
+        assert!(db
+            .upsert_folder(None, "engineering".into(), None, None)
+            .is_err());
 
         let m = db
             .create_meeting(Some("Design".into()), "live", false, None, None, None)
@@ -1897,10 +1899,12 @@ mod tests {
                 Some(f.id.clone()),
                 "Platform".into(),
                 Some("#8C5E3B".into()),
+                Some("tpl-general".into()),
             )
             .unwrap();
         assert_eq!(renamed.name, "Platform");
         assert_eq!(renamed.meeting_count, 1);
+        assert_eq!(renamed.default_template_id.as_deref(), Some("tpl-general"));
 
         assert!(db.delete_folder(&f.id).unwrap());
         assert!(db.list_folders().unwrap().is_empty());
@@ -1996,5 +2000,147 @@ mod tests {
         );
 
         assert!(db.delete_glossary_term(&t1.id).unwrap());
+    }
+
+    #[test]
+    fn migrates_v8_to_v9_with_revisions_and_folder_default_template() {
+        let dir = temp_db_dir("folio_test_db_v8_v9");
+        let path = dir.join("folio.db");
+        let meeting_id = {
+            let db = Database::open(&path).unwrap();
+            db.create_meeting(Some("V8 Sync".into()), "live", false, None, None, None)
+                .unwrap()
+                .id
+        };
+        {
+            let conn = Connection::open(&path).unwrap();
+            conn.execute_batch(
+                "DROP INDEX IF EXISTS idx_revisions_meeting; \
+                 DROP TABLE IF EXISTS meeting_note_revisions; \
+                 ALTER TABLE folders DROP COLUMN default_template_id;",
+            )
+            .unwrap();
+            conn.pragma_update(None, "user_version", 8).unwrap();
+        }
+        assert_eq!(raw_user_version(&path), 8);
+
+        let db = Database::open(&path).unwrap();
+        let conn = db.writer.lock().unwrap();
+        assert_eq!(Database::schema_version(&conn).unwrap(), 9);
+        drop(conn);
+        assert!(dir.join("folio.db.pre-migration-v8").is_file());
+
+        let folder = db
+            .upsert_folder(
+                None,
+                "Product".into(),
+                Some("#1F5E4B".into()),
+                Some("tpl-general".into()),
+            )
+            .unwrap();
+        assert_eq!(folder.default_template_id.as_deref(), Some("tpl-general"));
+        assert!(db.list_note_revisions(&meeting_id).unwrap().is_empty());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn note_revisions_dedup_cap_restore_and_folder_default_template() {
+        let db = Database::open_in_memory().unwrap();
+        let m = db
+            .create_meeting(Some("Revisions".into()), "live", false, None, None, None)
+            .unwrap();
+
+        // Empty skipped
+        assert!(db
+            .save_note_revision(&m.id, "   ", "tpl-general", "enhance")
+            .unwrap()
+            .is_none());
+
+        // Deduplicated when matching latest
+        let r1 = db
+            .save_note_revision(&m.id, "Draft v1", "tpl-general", "enhance")
+            .unwrap()
+            .unwrap();
+        assert!(db
+            .save_note_revision(&m.id, "Draft v1", "tpl-general", "enhance")
+            .unwrap()
+            .is_none());
+
+        // Cap at 20 newest revisions
+        for i in 2..=25 {
+            db.save_note_revision(&m.id, &format!("Draft v{i}"), "tpl-general", "enhance")
+                .unwrap();
+        }
+        let revs = db.list_note_revisions(&m.id).unwrap();
+        assert_eq!(revs.len(), 20);
+        assert_eq!(revs[0].content, "Draft v25");
+        assert!(revs.iter().all(|r| r.id != r1.id));
+
+        // Restore saves current notes as before_restore and updates FTS/content
+        db.update_meeting_fields(
+            &m.id,
+            None,
+            None,
+            Some("Current live summary".into()),
+            None,
+            None,
+            None,
+            None,
+            None,
+        )
+        .unwrap();
+        let restored = db.restore_note_revision(&m.id, &revs[5].id).unwrap();
+        assert_eq!(restored.enhanced_notes, revs[5].content);
+        let after = db.list_note_revisions(&m.id).unwrap();
+        assert_eq!(after.len(), 20);
+        assert_eq!(after[0].source, "before_restore");
+        assert_eq!(after[0].content, "Current live summary");
+
+        // Folder default template validated against templates table
+        assert!(db
+            .upsert_folder(None, "Bad".into(), None, Some("missing-tpl".into()))
+            .is_err());
+        let custom_tpl = db
+            .upsert_template(None, "Ops".into(), "Desc".into(), "Prompt".into())
+            .unwrap();
+        let folder = db
+            .upsert_folder(None, "Ops Folder".into(), None, Some(custom_tpl.id.clone()))
+            .unwrap();
+        assert_eq!(
+            folder.default_template_id.as_deref(),
+            Some(custom_tpl.id.as_str())
+        );
+        // Deleting template sets default_template_id to NULL via FK
+        db.delete_template(&custom_tpl.id).unwrap();
+        assert!(db
+            .get_folder(&folder.id)
+            .unwrap()
+            .unwrap()
+            .default_template_id
+            .is_none());
+    }
+
+    #[test]
+    fn builtin_template_update_rejected_and_bookmark_label_updates() {
+        let db = Database::open_in_memory().unwrap();
+        assert!(db
+            .upsert_template(
+                Some("tpl-general".into()),
+                "Hijack".into(),
+                "Nope".into(),
+                "Nope".into(),
+            )
+            .is_err());
+
+        let m = db
+            .create_meeting(Some("Bookmarks".into()), "live", false, None, None, None)
+            .unwrap();
+        let bm = db.add_bookmark(&m.id, 12_000, Some("Initial")).unwrap();
+        let long_label = "x".repeat(220);
+        let updated = db
+            .update_bookmark(&bm.id, &format!("  {long_label}  "))
+            .unwrap();
+        assert_eq!(updated.label.chars().count(), 160);
+        assert!(db.update_bookmark("missing-id", "Nope").is_err());
     }
 }
