@@ -17,9 +17,19 @@ export interface Folder {
   id: string;
   name: string;
   color: string;
+  defaultTemplateId: string | null;
   meetingCount: number;
   createdAt: string;
   updatedAt: string;
+}
+
+export interface NoteRevision {
+  id: string;
+  meetingId: string;
+  content: string;
+  templateId: string;
+  source: string;
+  createdAt: string;
 }
 
 export interface LibraryFilter {

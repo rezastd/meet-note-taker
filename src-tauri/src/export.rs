@@ -448,20 +448,32 @@ pub fn sync_to_obsidian_with_previous_title(
     if trimmed.is_empty() {
         return Ok(None);
     }
-    let dir = Path::new(trimmed);
+    let validated_dir =
+        crate::security::validate_directory_setting(trimmed, "obsidian_vault_path")?;
+    let dir = Path::new(&validated_dir);
     std::fs::create_dir_all(dir)?;
+    let canonical_vault = std::fs::canonicalize(dir)?;
+    let vault_str = canonical_vault.to_string_lossy().into_owned();
 
-    let target = obsidian_note_path(&meeting.created_at, &meeting.title, trimmed);
+    let target = obsidian_note_path(&meeting.created_at, &meeting.title, &vault_str);
+    if target.parent() != Some(canonical_vault.as_path()) {
+        return Err(AppError::InvalidState(
+            "Obsidian export target escaped vault directory.".into(),
+        ));
+    }
     if let Some(old_title) = previous_title {
-        let old_path = obsidian_note_path(&meeting.created_at, old_title, trimmed);
-        if old_path != target && old_path.is_file() {
+        let old_path = obsidian_note_path(&meeting.created_at, old_title, &vault_str);
+        if old_path != target
+            && old_path.parent() == Some(canonical_vault.as_path())
+            && matches!(std::fs::symlink_metadata(&old_path), Ok(meta) if meta.file_type().is_file())
+        {
             let _ = std::fs::remove_file(&old_path);
         }
     }
 
     let content = render_meeting_markdown(meeting);
-    std::fs::write(&target, content)?;
-    Ok(Some(target))
+    let written = write_validated_export_file(&target, &["md"], content.as_bytes())?;
+    Ok(Some(written))
 }
 
 pub fn sync_to_obsidian(meeting: &MeetingDetail, vault_dir: &str) -> AppResult<Option<PathBuf>> {
@@ -1278,6 +1290,54 @@ mod tests {
         assert!(new_path.is_file());
         let contents = std::fs::read_to_string(&new_path).unwrap();
         assert!(contents.contains("# Release Readiness Sync"));
+
+        let _ = std::fs::remove_dir_all(&tmp);
+    }
+
+    #[test]
+    fn obsidian_sync_rejects_symlink_target_and_traversal() {
+        let tmp = std::env::temp_dir().join(format!("folio-obsidian-sec-{}", Uuid::new_v4()));
+        std::fs::create_dir_all(&tmp).unwrap();
+
+        let detail = MeetingDetail {
+            id: "m-sec".into(),
+            title: "Vault Test".into(),
+            created_at: "2026-12-16T10:00:00Z".into(),
+            updated_at: "2026-12-16T10:30:00Z".into(),
+            duration_secs: 60,
+            status: "ready".into(),
+            audio_path: None,
+            local_only: true,
+            language: "auto".into(),
+            summary_language: "same".into(),
+            template_id: "tpl-general".into(),
+            manual_notes: "".into(),
+            enhanced_notes: "Safe notes".into(),
+            source_type: "live".into(),
+            tags: vec![],
+            folder_id: None,
+            speakers: vec![],
+            segments: vec![],
+            qa_messages: vec![],
+            action_items: vec![],
+            calendar_event_id: None,
+            bookmarks: vec![],
+        };
+
+        let traversal = tmp.join("sub").join("..").to_string_lossy().to_string();
+        assert!(sync_to_obsidian(&detail, &traversal).is_err());
+
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::symlink;
+            let victim = tmp.join("victim.txt");
+            std::fs::write(&victim, "keep").unwrap();
+            let note_target =
+                obsidian_note_path(&detail.created_at, &detail.title, &tmp.to_string_lossy());
+            symlink(&victim, &note_target).unwrap();
+            assert!(sync_to_obsidian(&detail, &tmp.to_string_lossy()).is_err());
+            assert_eq!(std::fs::read_to_string(&victim).unwrap(), "keep");
+        }
 
         let _ = std::fs::remove_dir_all(&tmp);
     }

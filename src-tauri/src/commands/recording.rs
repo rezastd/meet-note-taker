@@ -442,14 +442,14 @@ pub async fn import_audio_file(
     title: Option<String>,
     job_id: Option<String>,
 ) -> AppResult<MeetingDetail> {
-    let src = PathBuf::from(&file_path);
-    let meta = std::fs::metadata(&src)
-        .map_err(|_| AppError::NotFound(format!("File not found: {file_path}")))?;
-    if !meta.is_file() || meta.len() == 0 {
-        return Err(AppError::Audio(format!(
-            "Selected file is empty or unreadable: {file_path}"
-        )));
-    }
+    const ALLOWED_AUDIO_EXTS: &[&str] = &[
+        "wav", "mp3", "m4a", "flac", "ogg", "opus", "mp4", "webm", "mkv",
+    ];
+    let src = crate::security::validate_readable_import_path(
+        Path::new(&file_path),
+        ALLOWED_AUDIO_EXTS,
+        None,
+    )?;
 
     let file_name = src
         .file_name()
@@ -675,6 +675,15 @@ pub fn add_meeting_bookmark(
         }
     };
     create_bookmark_for_meeting(&app, &state.db, &target_meeting_id, target_ms, label)
+}
+
+#[tauri::command]
+pub fn update_meeting_bookmark(
+    state: State<'_, AppState>,
+    id: String,
+    label: String,
+) -> AppResult<MeetingBookmark> {
+    state.db.update_bookmark(&id, &label)
 }
 
 #[tauri::command]

@@ -220,10 +220,15 @@ impl Database {
                     crate::security::set_api_key(&k, &v)?;
                     continue;
                 }
+                let final_val = if k == "backup_folder" || k == "obsidian_vault_path" {
+                    crate::security::validate_directory_setting(&v, &k)?
+                } else {
+                    v
+                };
                 conn.execute(
                     "INSERT INTO settings (key, value) VALUES (?1, ?2)
                      ON CONFLICT(key) DO UPDATE SET value = excluded.value",
-                    params![k, v],
+                    params![k, final_val],
                 )?;
             }
             Ok(())

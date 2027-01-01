@@ -6,6 +6,7 @@ mod folders;
 mod glossary;
 mod meetings;
 mod migrations;
+mod revisions;
 mod settings;
 mod sync;
 mod voice_profiles;
@@ -28,6 +29,7 @@ pub use meetings::{
     MeetingSummary, QaMessage, Speaker, Template, TranscriptSegment,
 };
 pub use migrations::SCHEMA_VERSION;
+pub use revisions::NoteRevision;
 pub use settings::AppSettings;
 pub use sync::{sync_secret_slot, MeetingSyncState, SyncTarget, SyncTargetInput};
 pub use voice_profiles::{VoiceProfile, VoiceProfileRecord};

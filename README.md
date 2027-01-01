@@ -17,20 +17,20 @@ Folio is a local-first, cross-platform desktop meeting note taker for **Windows*
   - **Cloud STT & Hybrid Live Captions:** Google Gemini Audio (inline `<= 12 MB` and resumable Files API with cleanup) and OpenAI-compatible audio endpoints (OpenAI, Groq, custom) with silence-aware chunking and optional local Whisper live captions.
   - **Custom Term Glossary & Auto-Replace:** Define case-sensitive or case-insensitive Unicode-safe word-boundary replacements (`glossary_terms`) in **Settings → Transcription**, automatically woven into STT prompts (bounded) and applied during live/final transcription or retroactively via **Apply glossary** in the transcript panel.
 - **Hybrid Notes, Rolling Live Notes & Action Items Inbox:**
-  - `EditorialMarkdownEditor` with `Enhanced`, `My notes`, and `Split` views, inline formatting shortcuts, clickable `[MM:SS]` timestamps, 5 built-in templates, custom Markdown templates, and rolling **auto-updated live notes** during recording (30 s, 1 m, 2 m, or 3 m).
+  - `EditorialMarkdownEditor` with `Enhanced`, `My notes`, and `Split` views, **Note History** snapshots (`meeting_note_revisions`, capped at 20 with preview and `"before_restore"` safety snapshot), inline formatting shortcuts, clickable `[MM:SS]` timestamps, 5 built-in templates (prompt viewer & **Duplicate** to custom), editable custom Markdown templates, and rolling **auto-updated live notes** during recording (30 s, 1 m, 2 m, or 3 m).
   - Cross-meeting **Action Items Inbox** (`ActionItemsWorkspace`) with due dates, overdue/done filtering, click-through navigation, and consolidated daily local OS due-date reminders.
 - **Folders/Series, Tags, Hybrid Search & Scoped Library Ask AI:**
-  - Organize meetings into color-coded **Folders** (with inline create/rename/delete, counts, and Unfiled bucket) alongside tags, accessible from the sidebar, workspace metadata, and Command Palette (`Cmd/Ctrl+K`).
+  - Organize meetings into color-coded **Folders** (with inline create/rename/delete, optional **default template**, counts, and Unfiled bucket) alongside tags, accessible from the sidebar, workspace metadata, and Command Palette (`Cmd/Ctrl+K`).
   - Instant **SQLite FTS5** search fused with local **Candle `multilingual-e5-small`** semantic embeddings (or provider embeddings) with strict `(embedding_model, embedding_dim)` isolation.
   - Single-meeting **Ask AI** and cross-meeting **Ask Library AI** with collapsible scope filters (**Folder**, **Tag**, **From/To date**) and clickable meeting citations. Privacy boundaries (`local_only` / `strict_local_only`) and scope filters are enforced **before** top-k retrieval truncation.
-- **Speaker Timeline Audio Player:** Loopback-only HTTP/1.1 Range server (`127.0.0.1`) with a direct playback speed selector (`0.5×`–`2×`, persisted), `[` / `]` / `Space` / `←` / `→` shortcuts, `aria-valuetext`, `★` bookmark pins, and a zero-decode coalesced **speaker-colored speech timeline** behind the native scrubber.
+- **Speaker Timeline Audio Player, Key Moments & Talk-Time Breakdown:** Loopback-only HTTP/1.1 Range server (`127.0.0.1`) with a direct playback speed selector (`0.5×`–`2×`, persisted), `[` / `]` / `Space` / `←` / `→` shortcuts, `aria-valuetext`, inline `★` playback bookmarking, a **Key moments** drawer section (seek, inline rename, delete), a zero-decode coalesced **speaker-colored speech timeline** behind the native scrubber, per-speaker talk-time percentages with a proportional ratio bar, and one-click timestamped transcript **Copy**.
 - **Calendar Sync, Mini Call Pill & Global Shortcuts:**
   - ICS file/subscription sync plus **Google Calendar** and **Microsoft Graph** OAuth 2.0 + PKCE (S256) sync with attendee speaker hints and keychain-stored tokens.
   - Always-on-top frameless **Mini Call Pill** window for live recording status, pause/resume, bookmarks, quick jot notes, and stop, plus customizable global OS hotkeys and non-intrusive meeting detection.
 - **Exports, Integrations & Encrypted Backups:**
-  - Export **Markdown** (with YAML frontmatter), self-contained **Editorial HTML**, **Print / Save as PDF…**, and timestamped **`.srt`**, **`.vtt`**, or **`.txt`** transcripts.
+  - Export **Markdown** (with YAML frontmatter), self-contained **Editorial HTML**, **Print / Save as PDF…**, and timestamped **`.srt`**, **`.vtt`**, or **`.txt`** transcripts via Rust-managed native Save dialogs.
   - Optional **Obsidian vault** auto-sync and live auto-sync (including mid-meeting live notes) to **Notion** (native one-way `to_do` blocks + section deduplication), **Slack**, **Discord**, **Linear**, and custom webhooks.
-  - Password-protected **encrypted backup & restore** with scheduled local backup options in **Settings → Privacy**.
+  - Password-protected **encrypted backup & restore** with scheduled local backup options, Rust-picked backup folders, and symlink/traversal-hardened atomic file writes in **Settings → Privacy**.
 
 ---
 
@@ -102,9 +102,9 @@ CI (`.github/workflows/ci.yml`) runs frontend checks on Ubuntu and Rust checks/t
 - **Local Data Directory:**
   - **Windows:** `%APPDATA%\com.folio.meetnotetaker\`
   - **macOS:** `~/Library/Application Support/com.folio.meetnotetaker/`
-  - Stores `folio.db` (SQLite schema v8 + FTS5), `recordings/`, `models/`, and optional local backups.
+  - Stores `folio.db` (SQLite schema v9 + FTS5), `recordings/`, `models/`, and optional local backups.
 - **OS Keychain:** API keys, OAuth tokens/secrets, ICS URLs, and sync secrets are stored in the OS Keychain (`keyring`, service `folio-meeting-notes`), never in SQLite.
-- **Strict Local-Only Mode:** Enforced in Rust (`security::enforce_network_policy`), blocking all outbound HTTP/HTTPS requests outside `localhost`, `127.0.0.1`, and `::1`, including remote embeddings, cloud LLM/STT, and calendar/sync calls.
+- **Strict Local-Only Mode & Path Hardening:** Enforced in Rust (`security::enforce_network_policy`), blocking all outbound HTTP/HTTPS requests outside `localhost`, `127.0.0.1`, and `::1`, including remote embeddings, cloud LLM/STT, and calendar/sync calls. All file import, backup, export, and Obsidian sync paths validate canonical directories, extension allowlists, symlinks, and atomic temp files (`security::validate_readable_import_path`, `security::validate_directory_setting`).
 
 ---
 
@@ -112,12 +112,12 @@ CI (`.github/workflows/ci.yml`) runs frontend checks on Ubuntu and Rust checks/t
 
 ```text
 .
-├── docs/                     # Feature specifications (p0-p1, p2-p3, wave-4)
+├── docs/                     # Feature specifications (p0-p1, p2-p3, wave-4, wave-5)
 ├── src/                      # React 19 + TypeScript + Tailwind CSS v4 frontend
 │   ├── components/           # Sidebar/SidebarFolders, MeetingWorkspace, ActionItemsWorkspace,
-│   │   ├── drawer/           #   AskAiTab (scoped Library AI), TranscriptTab, SpeakerControls, ActionsTab
-│   │   ├── settings/         #   AudioTab, SttSection, GlossarySection, LlmSection, CalendarTab, SyncTab, PrivacyTab
-│   │   └── workspace/        #   EditorialMarkdownEditor, ExportMenu, MeetingPrintSheet, SyncPopover
+│   │   ├── drawer/           #   AskAiTab (scoped Library AI), TranscriptTab, KeyMomentsSection, SpeakerControls, ActionsTab
+│   │   ├── settings/         #   AudioTab, TemplatesTab, SttSection, GlossarySection, LlmSection, CalendarTab, SyncTab, PrivacyTab
+│   │   └── workspace/        #   EditorialMarkdownEditor, NoteHistoryPanel, ExportMenu, MeetingPrintSheet, SyncPopover
 │   ├── lib/                  # Tauri IPC wrappers, language catalog, markdown editor helpers, timestamps
 │   ├── styles/               # Calm Editorial tokens and app styles
 │   └── types/                # Shared TypeScript interfaces
@@ -126,7 +126,7 @@ CI (`.github/workflows/ci.yml`) runs frontend checks on Ubuntu and Rust checks/t
 │   └── src/
 │       ├── audio/            # Capture, DSP/VAD, Symphonia+Opus import, WAV repair, Range server, wakelock, detect
 │       ├── commands/         # Tauri IPC handlers (meetings, recording, llm, actions_calendar, system)
-│       ├── db/               # SQLite v8 schema, folders, glossary, meetings, chunks, sync, bookmarks, tests
+│       ├── db/               # SQLite v9 schema, revisions, folders, glossary, meetings, chunks, sync, bookmarks, tests
 │       ├── llm/              # OpenAI-compatible client, prompts, live notes, local Candle E5, scoped library QA
 │       ├── models/           # Hardware detection, model/runtime catalog, downloader
 │       ├── stt/              # Pipeline, whisper-server/cli, Gemini, OpenAI-compat, diarization, voiceprints
@@ -135,4 +135,4 @@ CI (`.github/workflows/ci.yml`) runs frontend checks on Ubuntu and Rust checks/t
 └── README.md
 ```
 
-For full architectural details, see [DESIGN.md](./DESIGN.md) and [docs/wave-4-specs.md](./docs/wave-4-specs.md).
+For full architectural details, see [DESIGN.md](./DESIGN.md), [docs/wave-4-specs.md](./docs/wave-4-specs.md), and [docs/wave-5-specs.md](./docs/wave-5-specs.md).

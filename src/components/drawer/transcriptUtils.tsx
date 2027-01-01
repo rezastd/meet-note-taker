@@ -109,3 +109,54 @@ export function getEmptyTranscriptMessage(status: string, hasFilter: boolean): s
   }
   return "No transcript yet. Record a meeting or import an audio/video file.";
 }
+
+export interface SpeakerTalkStat {
+  speakerKey: string;
+  displayName: string;
+  color: string;
+  durationMs: number;
+  percent: number;
+}
+
+export function formatTalkDuration(ms: number): string {
+  const totalSecs = Math.max(0, Math.round(ms / 1000));
+  const mins = Math.floor(totalSecs / 60);
+  const secs = totalSecs % 60;
+  if (mins >= 60) {
+    return `${Math.floor(mins / 60)}h ${mins % 60}m`;
+  }
+  if (mins > 0) {
+    return secs > 0 ? `${mins}m ${secs}s` : `${mins}m`;
+  }
+  return `${secs}s`;
+}
+
+export function computeSpeakerTalkStats(
+  segments: TranscriptSegment[],
+  speakers: Speaker[]
+): SpeakerTalkStat[] {
+  const totals = new Map<string, number>();
+  let totalMs = 0;
+  for (const seg of segments) {
+    const dur = Math.max(0, seg.endMs - seg.startMs);
+    if (dur <= 0) continue;
+    totals.set(seg.speakerKey, (totals.get(seg.speakerKey) ?? 0) + dur);
+    totalMs += dur;
+  }
+  if (totalMs <= 0) return [];
+
+  const speakerMap = new Map(speakers.map((s) => [s.speakerKey, s]));
+  const stats: SpeakerTalkStat[] = [];
+  for (const [key, durationMs] of totals.entries()) {
+    const sp = speakerMap.get(key);
+    stats.push({
+      speakerKey: key,
+      displayName: sp?.displayName ?? key,
+      color: sp?.color ?? "#5C6562",
+      durationMs,
+      percent: Math.round((durationMs / totalMs) * 100),
+    });
+  }
+  stats.sort((a, b) => b.durationMs - a.durationMs);
+  return stats;
+}

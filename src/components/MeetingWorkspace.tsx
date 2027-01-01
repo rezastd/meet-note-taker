@@ -4,6 +4,7 @@ import type {
   MeetingDetail,
   MeetingPatch,
   MeetingSyncState,
+  NoteRevision,
   SyncTarget,
   Template,
   TranscriptExportFormat,
@@ -43,6 +44,8 @@ interface MeetingWorkspaceProps {
   onExportTranscript?: (format: TranscriptExportFormat) => Promise<void>;
   onPrintMeeting: () => void;
   onExportAudio: () => Promise<void>;
+  onAddPlaybackBookmark?: (timestampMs: number) => void;
+  onRestoreRevision?: (meetingId: string, revisionId: string) => Promise<void>;
   currentTimestampSecs?: number | null;
   syncTargets: SyncTarget[];
   syncStates: MeetingSyncState[];
@@ -80,6 +83,8 @@ export const MeetingWorkspace: React.FC<MeetingWorkspaceProps> = ({
   onExportTranscript,
   onPrintMeeting,
   onExportAudio,
+  onAddPlaybackBookmark,
+  onRestoreRevision,
   currentTimestampSecs = null,
   syncTargets,
   syncStates,
@@ -92,7 +97,34 @@ export const MeetingWorkspace: React.FC<MeetingWorkspaceProps> = ({
 }) => {
   const [copied, setCopied] = useState(false);
   const [audioSrc, setAudioSrc] = useState<string | null>(null);
+  const [revisions, setRevisions] = useState<NoteRevision[]>([]);
+  const [isRestoringRevision, setIsRestoringRevision] = useState(false);
   const drafts = useWorkspaceDrafts({ meeting, onUpdateMeeting });
+
+  useEffect(() => {
+    let cancelled = false;
+    api
+      .listNoteRevisions(meeting.id)
+      .then((list) => {
+        if (!cancelled) setRevisions(list);
+      })
+      .catch(() => {
+        if (!cancelled) setRevisions([]);
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [meeting.id, meeting.enhancedNotes]);
+
+  const handleRestoreRevision = async (revisionId: string) => {
+    if (!onRestoreRevision) return;
+    setIsRestoringRevision(true);
+    try {
+      await onRestoreRevision(meeting.id, revisionId);
+    } finally {
+      setIsRestoringRevision(false);
+    }
+  };
 
   useEffect(() => {
     let cancelled = false;
@@ -187,6 +219,7 @@ export const MeetingWorkspace: React.FC<MeetingWorkspaceProps> = ({
               speakers={meeting.speakers}
               onPlaybackUpdate={onPlaybackUpdate}
               onExportAudio={onExportAudio}
+              onAddBookmark={onAddPlaybackBookmark}
             />
           )}
 
@@ -198,6 +231,10 @@ export const MeetingWorkspace: React.FC<MeetingWorkspaceProps> = ({
             isEnhancing={isEnhancing}
             editingEnhanced={drafts.editingEnhanced}
             currentTimestampSecs={currentTimestampSecs}
+            revisions={revisions}
+            templates={templates}
+            isRestoringRevision={isRestoringRevision}
+            onRestoreRevision={onRestoreRevision ? handleRestoreRevision : undefined}
             onChangeManual={drafts.handleManualNotesChange}
             onChangeEnhanced={drafts.handleEnhancedNotesChange}
             onToggleEditingEnhanced={drafts.toggleEnhancedEditing}

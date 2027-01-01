@@ -12,9 +12,9 @@ use argon2::{Algorithm, Argon2, Params, Version};
 use chacha20poly1305::aead::{Aead, KeyInit, Payload};
 use chacha20poly1305::XChaCha20Poly1305;
 use serde::{Deserialize, Serialize};
-use std::fs::File;
+use std::fs::{File, OpenOptions};
 use std::io::{self, Read, Seek, Write};
-use std::path::{Path, PathBuf};
+use std::path::{Component, Path, PathBuf};
 use uuid::Uuid;
 use zip::write::SimpleFileOptions;
 
@@ -76,6 +76,107 @@ fn unique_tmp_path(dest: &Path, suffix: &str) -> PathBuf {
     parent.join(format!(".{stem}.tmp-{}{suffix}", Uuid::new_v4().simple()))
 }
 
+fn ensure_safe_backup_target_entry(path: &Path) -> AppResult<()> {
+    match std::fs::symlink_metadata(path) {
+        Ok(meta) => {
+            let ft = meta.file_type();
+            if ft.is_symlink() {
+                return Err(invalid_state(
+                    "Refusing to write backup to a symbolic link.",
+                ));
+            }
+            if !ft.is_file() {
+                return Err(invalid_state("Backup destination must be a regular file."));
+            }
+            Ok(())
+        }
+        Err(err) if err.kind() == io::ErrorKind::NotFound => Ok(()),
+        Err(err) => Err(err.into()),
+    }
+}
+
+fn validate_backup_write_path(dest: &Path) -> AppResult<PathBuf> {
+    if dest.as_os_str().is_empty() {
+        return Err(invalid_state("Backup destination path cannot be empty."));
+    }
+    if dest.components().any(|c| matches!(c, Component::ParentDir)) {
+        return Err(invalid_state(
+            "Backup destination cannot contain parent traversal ('..').",
+        ));
+    }
+    let file_name = dest
+        .file_name()
+        .filter(|n| !n.is_empty())
+        .ok_or_else(|| invalid_state("Backup destination needs a file name."))?;
+    let ext = dest
+        .extension()
+        .and_then(|e| e.to_str())
+        .map(str::to_ascii_lowercase)
+        .filter(|e| !e.is_empty())
+        .ok_or_else(|| invalid_state("Backup destination must include a valid extension."))?;
+    if !matches!(ext.as_str(), "folio-backup" | "enc") {
+        return Err(invalid_state(format!(
+            "Unsupported backup extension '.{ext}' (expected: folio-backup, enc)."
+        )));
+    }
+    let parent = dest
+        .parent()
+        .filter(|p| !p.as_os_str().is_empty())
+        .ok_or_else(|| invalid_state("Backup destination must include a directory."))?;
+    let validated_parent =
+        crate::security::validate_directory_setting(&parent.to_string_lossy(), "backup_folder")?;
+    let canonical_parent = std::fs::canonicalize(&validated_parent)
+        .map_err(|_| invalid_state("Backup destination directory does not exist."))?;
+    if !canonical_parent.is_dir() {
+        return Err(invalid_state(
+            "Backup destination parent is not a directory.",
+        ));
+    }
+    let validated = canonical_parent.join(file_name);
+    if validated.parent() != Some(canonical_parent.as_path()) {
+        return Err(invalid_state(
+            "Backup destination escaped its selected directory.",
+        ));
+    }
+    ensure_safe_backup_target_entry(&validated)?;
+    Ok(validated)
+}
+
+/// Validates a readable backup archive path before inspecting or restoring.
+pub fn validate_backup_read_path(path: &Path) -> AppResult<PathBuf> {
+    if path.as_os_str().is_empty() {
+        return Err(invalid_state("Backup path cannot be empty."));
+    }
+    if path.components().any(|c| matches!(c, Component::ParentDir)) {
+        return Err(invalid_state(
+            "Backup path cannot contain parent traversal ('..').",
+        ));
+    }
+    let ext = path
+        .extension()
+        .and_then(|e| e.to_str())
+        .map(str::to_ascii_lowercase)
+        .filter(|e| !e.is_empty())
+        .ok_or_else(|| invalid_state("Backup file must include a valid extension."))?;
+    if !matches!(ext.as_str(), "folio-backup" | "enc" | "zip") {
+        return Err(invalid_state(format!(
+            "Unsupported backup extension '.{ext}' (expected: folio-backup, enc, zip)."
+        )));
+    }
+    let meta = std::fs::symlink_metadata(path)
+        .map_err(|_| AppError::NotFound("Backup file does not exist.".into()))?;
+    let ft = meta.file_type();
+    if ft.is_symlink() {
+        return Err(invalid_state(
+            "Refusing to read backup from a symbolic link.",
+        ));
+    }
+    if !ft.is_file() {
+        return Err(invalid_state("Backup path must be a regular file."));
+    }
+    std::fs::canonicalize(path).map_err(Into::into)
+}
+
 /// Creates a backup archive at `dest`. Refused while recording because the
 /// WAV being written (and its in-flight DB state) cannot be snapshotted
 /// coherently. Updates `backup_last_at` on success.
@@ -92,9 +193,7 @@ pub fn create_backup(
             "Cannot create a backup while recording. Stop the recording first.",
         ));
     }
-    if let Some(parent) = dest.parent() {
-        std::fs::create_dir_all(parent)?;
-    }
+    let validated_dest = validate_backup_write_path(dest)?;
 
     let staging = StagingDir::new(app_data_dir, ".backup")?;
     let stage = staging.path();
@@ -137,10 +236,13 @@ pub fn create_backup(
     let manifest_file = File::create(stage.join("manifest.json"))?;
     serde_json::to_writer_pretty(manifest_file, &manifest)?;
 
-    // Zip the staging directory to a temp file beside the destination.
-    let tmp_zip = unique_tmp_path(dest, ".zip");
+    // Zip the staging directory to an exclusively created temp file beside the destination.
+    let tmp_zip = unique_tmp_path(&validated_dest, ".zip");
     let zip_result = (|| -> AppResult<()> {
-        let file = File::create(&tmp_zip)?;
+        let file = OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .open(&tmp_zip)?;
         let mut writer = zip::ZipWriter::new(file);
         zip_directory(stage, &mut writer)?;
         writer
@@ -157,13 +259,16 @@ pub fn create_backup(
     let move_result = (|| -> AppResult<()> {
         match passphrase {
             Some(passphrase) => {
-                let tmp_enc = unique_tmp_path(dest, ".enc");
+                let tmp_enc = unique_tmp_path(&validated_dest, ".enc");
                 let enc_result = encrypt_file(&tmp_zip, &tmp_enc, passphrase);
                 let _ = std::fs::remove_file(&tmp_zip);
-                enc_result?;
-                replace_file(&tmp_enc, dest)
+                if let Err(err) = enc_result {
+                    let _ = std::fs::remove_file(&tmp_enc);
+                    return Err(err);
+                }
+                replace_file(&tmp_enc, &validated_dest)
             }
-            None => replace_file(&tmp_zip, dest),
+            None => replace_file(&tmp_zip, &validated_dest),
         }
     })();
     move_result?;
@@ -179,10 +284,15 @@ pub fn create_backup(
 }
 
 fn replace_file(src: &Path, dest: &Path) -> AppResult<()> {
-    if dest.exists() {
+    ensure_safe_backup_target_entry(dest)?;
+    #[cfg(windows)]
+    if matches!(std::fs::symlink_metadata(dest), Ok(meta) if meta.file_type().is_file()) {
         std::fs::remove_file(dest)?;
     }
-    std::fs::rename(src, dest)?;
+    if let Err(err) = std::fs::rename(src, dest) {
+        let _ = std::fs::remove_file(src);
+        return Err(err.into());
+    }
     Ok(())
 }
 
@@ -243,7 +353,7 @@ fn encrypt_file(src: &Path, dest: &Path, passphrase: &str) -> AppResult<()> {
     let cipher = XChaCha20Poly1305::new((&key).into());
 
     let mut input = File::open(src)?;
-    let mut out = File::create(dest)?;
+    let mut out = OpenOptions::new().write(true).create_new(true).open(dest)?;
     out.write_all(ENC_MAGIC)?;
     out.write_all(&salt)?;
 
@@ -394,11 +504,12 @@ fn read_manifest(zip_path: &Path) -> AppResult<BackupManifest> {
 
 /// Reads only the manifest, decrypting with `passphrase` when required.
 pub fn inspect_backup(path: &Path, passphrase: Option<&str>) -> AppResult<BackupManifest> {
+    let validated = validate_backup_read_path(path)?;
     let work = StagingDir::new(
-        path.parent().unwrap_or_else(|| Path::new(".")),
+        validated.parent().unwrap_or_else(|| Path::new(".")),
         ".backup-inspect",
     )?;
-    let zip_path = materialize_zip(path, passphrase, work.path())?;
+    let zip_path = materialize_zip(&validated, passphrase, work.path())?;
     let manifest = read_manifest(&zip_path)?;
     if manifest.schema_version > SCHEMA_VERSION {
         return Err(invalid_state(format!(
@@ -527,10 +638,11 @@ pub fn restore_backup(
             "Cannot restore a backup while a meeting is transcribing.",
         ));
     }
+    let validated_src = validate_backup_read_path(src)?;
 
     let staging = StagingDir::new(app_data_dir, ".restore")?;
     let stage = staging.path();
-    let zip_path = materialize_zip(src, passphrase, stage)?;
+    let zip_path = materialize_zip(&validated_src, passphrase, stage)?;
     let manifest = read_manifest(&zip_path)?;
     if manifest.schema_version > SCHEMA_VERSION {
         return Err(invalid_state(format!(
@@ -653,10 +765,13 @@ pub fn run_auto_backup_if_due(
     if !due || is_recording {
         return Ok(false);
     }
-    let folder = Path::new(&settings.backup_folder);
-    std::fs::create_dir_all(folder)?;
+    let validated_dir =
+        crate::security::validate_directory_setting(&settings.backup_folder, "backup_folder")?;
+    let folder = PathBuf::from(&validated_dir);
+    std::fs::create_dir_all(&folder)?;
+    let canonical_folder = std::fs::canonicalize(&folder)?;
     let stamp = chrono::Utc::now().format("%Y%m%d-%H%M%S");
-    let dest = folder.join(format!("folio-auto-backup-{stamp}.folio-backup"));
+    let dest = canonical_folder.join(format!("folio-auto-backup-{stamp}.folio-backup"));
     create_backup(db, app_data_dir, &dest, None, app_version, false)?;
     Ok(true)
 }
@@ -830,5 +945,39 @@ mod tests {
 
         let _ = std::fs::remove_dir_all(&src_dir);
         let _ = std::fs::remove_dir_all(&dst_dir);
+    }
+
+    #[test]
+    fn rejects_bad_extensions_traversal_and_symlinks() {
+        let dir = temp_app_dir("folio_test_backup_sec");
+        let (db, _id) = make_library(&dir, "Backup Security", "system");
+
+        let bad_ext = dir.join("evil.sh");
+        assert!(create_backup(&db, &dir, &bad_ext, None, "0.1.0", false).is_err());
+        assert!(!bad_ext.exists());
+
+        let traversal = dir.join("sub").join("..").join("escape.folio-backup");
+        assert!(create_backup(&db, &dir, &traversal, None, "0.1.0", false).is_err());
+        assert!(inspect_backup(&traversal, None).is_err());
+
+        let bad_read = dir.join("notes.txt");
+        std::fs::write(&bad_read, b"not a backup").unwrap();
+        assert!(inspect_backup(&bad_read, None).is_err());
+
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::symlink;
+            let victim = dir.join("victim.txt");
+            std::fs::write(&victim, "untouched").unwrap();
+            let write_link = dir.join("link.folio-backup");
+            symlink(&victim, &write_link).unwrap();
+            assert!(create_backup(&db, &dir, &write_link, None, "0.1.0", false).is_err());
+            assert_eq!(std::fs::read_to_string(&victim).unwrap(), "untouched");
+
+            assert!(inspect_backup(&write_link, None).is_err());
+            assert!(restore_backup(&db, &dir, &write_link, None, false).is_err());
+        }
+
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

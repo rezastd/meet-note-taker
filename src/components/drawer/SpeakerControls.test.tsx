@@ -146,4 +146,76 @@ describe("SpeakerBar voiceprint controls", () => {
 
     expect(screen.queryByLabelText("Remember voice offline")).toBeNull();
   });
+
+  it("shows speaker talk-time percentages, ratio bar aria-label, and copies formatted transcript", async () => {
+    const writeText = vi.fn().mockResolvedValue(undefined);
+    Object.defineProperty(navigator, "clipboard", {
+      value: { writeText },
+      configurable: true,
+    });
+
+    const meeting = makeMeeting([
+      youSpeaker,
+      { ...remoteSpeaker, displayName: "Elena", suggestedSpeakerName: undefined },
+    ]);
+    meeting.segments = [
+      {
+        id: "seg-1",
+        meetingId: "m1",
+        channel: "mic",
+        speakerKey: "you",
+        startMs: 0,
+        endMs: 10_000,
+        text: "Opening notes.",
+        isFinal: true,
+        pass: "final",
+      },
+      {
+        id: "seg-2",
+        meetingId: "m1",
+        channel: "system",
+        speakerKey: "remote_0",
+        startMs: 10_000,
+        endMs: 40_000,
+        text: "Sounds good to me.",
+        isFinal: true,
+        pass: "final",
+      },
+    ];
+
+    render(
+      <SpeakerBar
+        meeting={meeting}
+        filteredCount={2}
+        transcriptSearch=""
+        transcriptionProgress={null}
+        selectedSpeaker={null}
+        editingSpeaker={null}
+        speakerDraft=""
+        mergeTargets={[]}
+        effectiveMergeTarget=""
+        onChangeSearch={vi.fn()}
+        onRetranscribe={vi.fn()}
+        onSelectSpeaker={vi.fn()}
+        onStartEditSpeaker={vi.fn()}
+        onChangeSpeakerDraft={vi.fn()}
+        onChangeMergeTarget={vi.fn()}
+        onSaveSpeaker={vi.fn()}
+        onMergeSpeaker={vi.fn()}
+        onCancelEditSpeaker={vi.fn()}
+      />
+    );
+
+    expect(screen.getByText("· 25%")).toBeTruthy();
+    expect(screen.getByText("· 75%")).toBeTruthy();
+    const ratioBar = screen.getByRole("img", { name: /Speaker talk time:/ });
+    expect(ratioBar.getAttribute("aria-label")).toContain("You 25%");
+    expect(ratioBar.getAttribute("aria-label")).toContain("Elena 75%");
+
+    fireEvent.click(screen.getByRole("button", { name: "Copy transcript" }));
+    expect(writeText).toHaveBeenCalledWith(
+      "[00:00] You: Opening notes.\n[00:10] Elena: Sounds good to me."
+    );
+    expect(await screen.findByText("Copied")).toBeTruthy();
+  });
 });

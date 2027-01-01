@@ -1,5 +1,5 @@
 import React, { useEffect, useMemo, useState } from "react";
-import { Download, Pause, Play, RotateCcw, RotateCw } from "lucide-react";
+import { Download, Pause, Play, RotateCcw, RotateCw, Star } from "lucide-react";
 import type { MeetingBookmark, Speaker, TranscriptSegment } from "../types";
 
 interface AudioPlayerBarProps {
@@ -11,6 +11,7 @@ interface AudioPlayerBarProps {
   speakers?: Speaker[];
   onPlaybackUpdate: (currentTimeMs: number, isPlaying: boolean) => void;
   onExportAudio?: () => void;
+  onAddBookmark?: (timestampMs: number) => void;
 }
 
 const SPEED_OPTIONS = [0.5, 0.75, 1, 1.25, 1.5, 1.75, 2];
@@ -88,6 +89,7 @@ export const AudioPlayerBar: React.FC<AudioPlayerBarProps> = ({
   speakers = [],
   onPlaybackUpdate,
   onExportAudio,
+  onAddBookmark,
 }) => {
   const [isPlaying, setIsPlaying] = useState(false);
   const [currentSecs, setCurrentSecs] = useState(0);
@@ -368,6 +370,23 @@ export const AudioPlayerBar: React.FC<AudioPlayerBarProps> = ({
           </option>
         ))}
       </select>
+
+      {onAddBookmark && (
+        <button
+          type="button"
+          onClick={() => onAddBookmark(Math.round(currentSecs * 1000))}
+          title="Bookmark current moment"
+          aria-label="Bookmark current playback position"
+          className="p-1.5 rounded-md border shrink-0 cursor-pointer transition-colors focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-[var(--accent)]"
+          style={{
+            backgroundColor: "var(--bg-surface)",
+            borderColor: "var(--border-hairline)",
+            color: "var(--warning)",
+          }}
+        >
+          <Star className="w-3.5 h-3.5" aria-hidden="true" />
+        </button>
+      )}
 
       {onExportAudio && (
         <button

@@ -1,7 +1,9 @@
 import React from "react";
 import { Edit3 } from "lucide-react";
+import type { NoteRevision, Template } from "../../types";
 import { MarkdownWithTimestamps } from "../MarkdownWithTimestamps";
 import { EditorialMarkdownEditor } from "./EditorialMarkdownEditor";
+import { NoteHistoryPanel } from "./NoteHistoryPanel";
 import type { WorkspaceViewMode } from "./useWorkspaceDrafts";
 
 function ManualNotesView({
@@ -85,6 +87,10 @@ function EnhancedNotesView({
   isEnhancing,
   editingEnhanced,
   currentTimestampSecs,
+  revisions = [],
+  templates = [],
+  isRestoringRevision = false,
+  onRestoreRevision,
   onToggleEditing,
   onChangeEnhanced,
   onSwitchToManual,
@@ -96,6 +102,10 @@ function EnhancedNotesView({
   isEnhancing: boolean;
   editingEnhanced: boolean;
   currentTimestampSecs: number | null;
+  revisions?: NoteRevision[];
+  templates?: Template[];
+  isRestoringRevision?: boolean;
+  onRestoreRevision?: (revisionId: string) => Promise<void>;
   onToggleEditing: () => void;
   onChangeEnhanced: (val: string) => void;
   onSwitchToManual: () => void;
@@ -104,7 +114,20 @@ function EnhancedNotesView({
 }) {
   if (!renderedEnhanced.trim() && !isEnhancing) {
     return (
-      <EnhancedEmptyState onSwitchToManual={onSwitchToManual} onGenerate={onGenerate} />
+      <div className="space-y-3">
+        {revisions.length > 0 && onRestoreRevision && (
+          <div className="flex justify-end">
+            <NoteHistoryPanel
+              revisions={revisions}
+              templates={templates}
+              isRestoring={isRestoringRevision}
+              onRestore={onRestoreRevision}
+              onJumpToTimestamp={onJumpToTimestamp}
+            />
+          </div>
+        )}
+        <EnhancedEmptyState onSwitchToManual={onSwitchToManual} onGenerate={onGenerate} />
+      </div>
     );
   }
 
@@ -113,7 +136,16 @@ function EnhancedNotesView({
   return (
     <div>
       {!isEnhancing && (
-        <div className="flex justify-end mb-2">
+        <div className="flex flex-wrap items-start justify-end gap-2 mb-2">
+          {revisions.length > 0 && onRestoreRevision && (
+            <NoteHistoryPanel
+              revisions={revisions}
+              templates={templates}
+              isRestoring={isRestoringRevision}
+              onRestore={onRestoreRevision}
+              onJumpToTimestamp={onJumpToTimestamp}
+            />
+          )}
           <button
             type="button"
             onClick={onToggleEditing}
@@ -123,7 +155,7 @@ function EnhancedNotesView({
               color: "var(--ink-secondary)",
             }}
           >
-            <Edit3 className="w-3.5 h-3.5" />
+            <Edit3 className="w-3.5 h-3.5" aria-hidden="true" />
             {editingEnhanced ? "Done editing" : "Edit Markdown"}
           </button>
         </div>
@@ -221,6 +253,10 @@ export const WorkspaceNoteViews: React.FC<{
   isEnhancing: boolean;
   editingEnhanced: boolean;
   currentTimestampSecs?: number | null;
+  revisions?: NoteRevision[];
+  templates?: Template[];
+  isRestoringRevision?: boolean;
+  onRestoreRevision?: (revisionId: string) => Promise<void>;
   onChangeManual: (val: string) => void;
   onChangeEnhanced: (val: string) => void;
   onToggleEditingEnhanced: () => void;
@@ -235,6 +271,10 @@ export const WorkspaceNoteViews: React.FC<{
   isEnhancing,
   editingEnhanced,
   currentTimestampSecs = null,
+  revisions = [],
+  templates = [],
+  isRestoringRevision = false,
+  onRestoreRevision,
   onChangeManual,
   onChangeEnhanced,
   onToggleEditingEnhanced,
@@ -261,6 +301,10 @@ export const WorkspaceNoteViews: React.FC<{
         isEnhancing={isEnhancing}
         editingEnhanced={editingEnhanced}
         currentTimestampSecs={currentTimestampSecs}
+        revisions={revisions}
+        templates={templates}
+        isRestoringRevision={isRestoringRevision}
+        onRestoreRevision={onRestoreRevision}
         onToggleEditing={onToggleEditingEnhanced}
         onChangeEnhanced={onChangeEnhanced}
         onSwitchToManual={onSwitchToManual}

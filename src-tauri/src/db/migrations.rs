@@ -7,7 +7,7 @@ use std::path::PathBuf;
 
 /// Current SQLite schema version, stored in `PRAGMA user_version`.
 /// Bump when adding a migration in `apply_migrations`.
-pub const SCHEMA_VERSION: i64 = 8;
+pub const SCHEMA_VERSION: i64 = 9;
 
 /// v1 baseline schema (shared by fresh installs and legacy `user_version = 0`
 /// upgrades before `apply_migrations` runs 1 -> 2 -> ... -> SCHEMA_VERSION).
@@ -247,6 +247,21 @@ pub(super) const GLOSSARY_TERMS_TABLE_SQL: &str = "
             CREATE INDEX IF NOT EXISTS idx_glossary_wrong ON glossary_terms(wrong_pattern COLLATE NOCASE);
 ";
 
+/// Enhanced note revision snapshots introduced in schema v9.
+pub(super) const MEETING_NOTE_REVISIONS_TABLE_SQL: &str = "
+            CREATE TABLE IF NOT EXISTS meeting_note_revisions (
+                id TEXT PRIMARY KEY,
+                meeting_id TEXT NOT NULL,
+                content TEXT NOT NULL,
+                template_id TEXT NOT NULL DEFAULT 'tpl-general',
+                source TEXT NOT NULL DEFAULT 'enhance',
+                created_at TEXT NOT NULL,
+                FOREIGN KEY (meeting_id) REFERENCES meetings(id) ON DELETE CASCADE
+            );
+            CREATE INDEX IF NOT EXISTS idx_revisions_meeting
+                ON meeting_note_revisions(meeting_id, created_at DESC);
+";
+
 impl Database {
     pub(super) fn schema_version(conn: &Connection) -> AppResult<i64> {
         Ok(conn.pragma_query_value(None, "user_version", |row| row.get(0))?)
@@ -427,6 +442,17 @@ PRAGMA foreign_keys = ON;",
                     )?;
                     conn.pragma_update(None, "user_version", 8)?;
                     version = 8;
+                }
+                8 => {
+                    conn.execute_batch(MEETING_NOTE_REVISIONS_TABLE_SQL)?;
+                    Self::ensure_column(
+                        conn,
+                        "folders",
+                        "default_template_id",
+                        "ALTER TABLE folders ADD COLUMN default_template_id TEXT REFERENCES templates(id) ON DELETE SET NULL;",
+                    )?;
+                    conn.pragma_update(None, "user_version", 9)?;
+                    version = 9;
                 }
                 _ => {
                     return Err(AppError::InvalidState(format!(

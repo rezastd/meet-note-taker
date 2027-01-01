@@ -267,6 +267,80 @@ export function useMeetingActions({
     }
   };
 
+  const handleAddPlaybackBookmark = useCallback(
+    async (timestampMs: number) => {
+      const targetId = activeMeetingIdRef.current;
+      if (!targetId) return;
+      try {
+        const bm = await api.addMeetingBookmark({ meetingId: targetId, timestampMs });
+        if (!isTauriEnv()) {
+          if (activeMeetingIdRef.current === targetId) {
+            setActiveMeeting((prev) => {
+              if (!prev || prev.id !== targetId) return prev;
+              if (prev.bookmarks.some((b) => b.id === bm.id)) return prev;
+              return {
+                ...prev,
+                bookmarks: [...prev.bookmarks, bm].sort((a, b) => a.timestampMs - b.timestampMs),
+              };
+            });
+          }
+          const totalSecs = Math.max(0, Math.floor(bm.timestampMs / 1000));
+          const mins = String(Math.floor(totalSecs / 60)).padStart(2, "0");
+          const secs = String(totalSecs % 60).padStart(2, "0");
+          pushToast("success", `Bookmarked moment at ${mins}:${secs}`);
+        }
+      } catch (e) {
+        pushToast("error", String(e));
+      }
+    },
+    [activeMeetingIdRef, setActiveMeeting, pushToast]
+  );
+
+  const handleUpdateBookmark = useCallback(
+    async (id: string, label: string) => {
+      const targetId = activeMeetingIdRef.current;
+      if (!targetId) return;
+      try {
+        const updated = await api.updateMeetingBookmark(id, label);
+        if (activeMeetingIdRef.current === targetId) {
+          setActiveMeeting((prev) => {
+            if (!prev || prev.id !== targetId) return prev;
+            return {
+              ...prev,
+              bookmarks: prev.bookmarks.map((b) => (b.id === updated.id ? updated : b)),
+            };
+          });
+        }
+      } catch (e) {
+        pushToast("error", String(e));
+      }
+    },
+    [activeMeetingIdRef, setActiveMeeting, pushToast]
+  );
+
+  const handleDeleteBookmark = useCallback(
+    async (id: string) => {
+      const targetId = activeMeetingIdRef.current;
+      if (!targetId) return;
+      try {
+        await api.deleteMeetingBookmark(id);
+        if (activeMeetingIdRef.current === targetId) {
+          setActiveMeeting((prev) => {
+            if (!prev || prev.id !== targetId) return prev;
+            return {
+              ...prev,
+              bookmarks: prev.bookmarks.filter((b) => b.id !== id),
+            };
+          });
+        }
+        pushToast("info", "Removed bookmark.");
+      } catch (e) {
+        pushToast("error", String(e));
+      }
+    },
+    [activeMeetingIdRef, setActiveMeeting, pushToast]
+  );
+
   const completeOnboarding = async () => {
     setSettings(await api.updateSettings({ onboarding_completed: "true" }));
   };
@@ -284,6 +358,9 @@ export function useMeetingActions({
     handleRetranscribe,
     handleApplyGlossary,
     handleToggleLiveNotes,
+    handleAddPlaybackBookmark,
+    handleUpdateBookmark,
+    handleDeleteBookmark,
     completeOnboarding,
   };
 }

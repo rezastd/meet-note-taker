@@ -1,4 +1,4 @@
-import React, { useEffect, useState } from "react";
+import React, { useEffect, useRef, useState } from "react";
 import { open } from "@tauri-apps/plugin-dialog";
 import { X } from "lucide-react";
 import type { AppSettings, AudioDeviceInfo, ModelStatus, Template } from "../types";
@@ -44,6 +44,8 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
 }) => {
   const [tab, setTab] = useState<SettingsTabId>("providers");
   const [form, setForm] = useState<AppSettings>(settings);
+  const settingsRef = useRef(settings);
+  settingsRef.current = settings;
   const [sttApiKey, setSttApiKey] = useState("");
   const [llmApiKey, setLlmApiKey] = useState("");
   const [discoveredModels, setDiscoveredModels] = useState<string[]>([]);
@@ -56,7 +58,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
   useEffect(() => {
     if (!isOpen) return;
     setTab(initialTab);
-    setForm(settings);
+    setForm(settingsRef.current);
     setSttApiKey("");
     setLlmApiKey("");
     setDiscoveredModels([]);
@@ -64,7 +66,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
     setSaveError(null);
     api.getAudioDevices().then(setDevices).catch(() => {});
     api.listModels().then(setLocalModels).catch(() => {});
-  }, [isOpen, initialTab, settings]);
+  }, [isOpen, initialTab]);
 
   if (!isOpen) return null;
 
@@ -107,9 +109,10 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
 
   const handlePickBackupFolder = async () => {
     if (!isTauriEnv()) return;
-    const selected = await open({ directory: true, multiple: false });
-    if (typeof selected === "string") {
+    const selected = await api.pickBackupFolder();
+    if (selected) {
       setForm((f) => ({ ...f, backupFolder: selected }));
+      onSettingsUpdated(await api.getSettings());
     }
   };
 
@@ -133,13 +136,15 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
     return typeof selected === "string" ? selected : null;
   };
 
-  const handleCreateTemplate = async (tpl: {
+  const handleSaveTemplate = async (tpl: {
+    id?: string;
     name: string;
     description: string;
     systemPrompt: string;
-  }) => {
-    await api.upsertTemplate(tpl);
+  }): Promise<Template> => {
+    const saved = await api.upsertTemplate(tpl);
     onTemplatesUpdated(await api.listTemplates());
+    return saved;
   };
 
   const handleDeleteTemplate = async (id: string) => {
@@ -260,7 +265,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
           {tab === "templates" && (
             <TemplatesTab
               templates={templates}
-              onCreateTemplate={handleCreateTemplate}
+              onSaveTemplate={handleSaveTemplate}
               onDeleteTemplate={handleDeleteTemplate}
             />
           )}

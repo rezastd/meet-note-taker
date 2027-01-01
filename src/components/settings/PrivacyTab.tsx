@@ -82,17 +82,10 @@ export const PrivacyTab: React.FC<PrivacyTabProps> = ({
       setBackupError("Use a passphrase of at least 8 characters, or turn off encryption.");
       return;
     }
-    const now = new Date();
-    const pad = (n: number) => String(n).padStart(2, "0");
-    const stamp =
-      `${now.getFullYear()}${pad(now.getMonth() + 1)}${pad(now.getDate())}` +
-      `-${pad(now.getHours())}${pad(now.getMinutes())}${pad(now.getSeconds())}`;
-    const suffix = encryptBackup ? ".folio-backup.enc" : ".folio-backup";
-    const dest = `${folder.replace(/[\\/]+$/, "")}/folio-backup-${stamp}${suffix}`;
     setBackupBusy("create");
     try {
+      await api.updateSettings({ backup_folder: folder });
       const manifest = await api.createBackup({
-        destPath: dest,
         passphrase: encryptBackup ? createPassphrase : null,
       });
       setBackupMessage(

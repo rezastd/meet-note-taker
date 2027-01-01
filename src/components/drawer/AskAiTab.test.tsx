@@ -120,6 +120,7 @@ describe("AskAiTab", () => {
           name: "Engineering",
           color: "#1F5E4B",
           meetingCount: 2,
+          defaultTemplateId: null,
           createdAt: "2026-12-01T00:00:00Z",
           updatedAt: "2026-12-01T00:00:00Z",
         },

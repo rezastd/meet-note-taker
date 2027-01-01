@@ -60,6 +60,15 @@ pub async fn enhance_meeting_notes(
     state.active_streams.lock().unwrap().remove(&stream_id);
     let generated = result?;
 
+    if !meeting.enhanced_notes.trim().is_empty() {
+        let _ = state.db.save_note_revision(
+            &meeting_id,
+            &meeting.enhanced_notes,
+            &meeting.template_id,
+            "enhance",
+        );
+    }
+
     let updated = state.db.update_meeting_fields(
         &meeting_id,
         None,

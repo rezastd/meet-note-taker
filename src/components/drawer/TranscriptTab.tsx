@@ -9,6 +9,7 @@ import {
   shouldClearSearchForJump,
 } from "./transcriptUtils";
 import { SpeakerBar } from "./SpeakerControls";
+import { KeyMomentsSection } from "./KeyMomentsSection";
 import { TranscriptSegmentRow } from "./TranscriptSegmentRow";
 import { useSegmentEditing, useSpeakerEditing } from "./useTranscriptEditing";
 
@@ -33,6 +34,8 @@ interface TranscriptTabProps {
   ) => Promise<void>;
   onRetranscribe: () => Promise<void>;
   onApplyGlossary?: () => Promise<void>;
+  onUpdateBookmark?: (id: string, label: string) => Promise<void>;
+  onDeleteBookmark?: (id: string) => Promise<void>;
   onSeekAudio: (seconds: number) => void;
 }
 
@@ -50,6 +53,8 @@ export const TranscriptTab: React.FC<TranscriptTabProps> = ({
   onUpdateSegment,
   onRetranscribe,
   onApplyGlossary,
+  onUpdateBookmark,
+  onDeleteBookmark,
   onSeekAudio,
 }) => {
   const [selectedSpeaker, setSelectedSpeaker] = useState<string | null>(null);
@@ -179,6 +184,13 @@ export const TranscriptTab: React.FC<TranscriptTabProps> = ({
             void onDismissSpeakerSuggestion(speakerKey);
           }
         }}
+      />
+
+      <KeyMomentsSection
+        bookmarks={meeting.bookmarks}
+        onSeekAudio={onSeekAudio}
+        onUpdateBookmark={onUpdateBookmark}
+        onDeleteBookmark={onDeleteBookmark}
       />
 
       <div className="flex-1 overflow-y-auto px-3.5 py-3 space-y-3.5 pb-20">
