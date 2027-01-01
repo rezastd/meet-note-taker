@@ -676,22 +676,24 @@ export const api = {
   clearMeetingQa: (meetingId: string): Promise<void> =>
     invoke("clear_meeting_qa", { meetingId }),
 
-  exportMeetingMarkdown: (meetingId: string, targetPath?: string): Promise<string> =>
-    invoke("export_meeting_markdown", {
-      meetingId,
-      targetPath: targetPath ?? null,
-    }),
+  exportMeetingMarkdown: (meetingId: string, saveToFile = false): Promise<string | null> =>
+    isTauriEnv()
+      ? invoke("export_meeting_markdown", {
+          meetingId,
+          saveToFile,
+        })
+      : Promise.resolve(`# ${mockMeeting.title}\n`),
 
   exportMeetingTranscript: (
     meetingId: string,
     format: TranscriptExportFormat,
-    targetPath?: string
-  ): Promise<string> =>
+    saveToFile = false
+  ): Promise<string | null> =>
     isTauriEnv()
       ? invoke("export_meeting_transcript", {
           meetingId,
           format,
-          targetPath: targetPath ?? null,
+          saveToFile,
         })
       : Promise.resolve(
           mockMeeting.segments.map((s) => `${s.speakerKey}: ${s.text}`).join("\n")
@@ -699,21 +701,20 @@ export const api = {
 
   exportMeetingHtml: (
     meetingId: string,
-    targetPath?: string,
-    includeTranscript = true
-  ): Promise<string> =>
+    options?: { includeTranscript?: boolean; saveToFile?: boolean }
+  ): Promise<string | null> =>
     isTauriEnv()
       ? invoke("export_meeting_html", {
           meetingId,
-          targetPath: targetPath ?? null,
-          includeTranscript,
+          includeTranscript: options?.includeTranscript ?? true,
+          saveToFile: options?.saveToFile ?? false,
         })
       : Promise.resolve(
           `<!doctype html><html><head><meta charset="utf-8"><title>${mockMeeting.title}</title></head><body><h1>${mockMeeting.title}</h1></body></html>`
         ),
 
-  exportMeetingAudio: (meetingId: string, targetPath: string): Promise<void> =>
-    invoke("export_meeting_audio", { meetingId, targetPath }),
+  exportMeetingAudio: (meetingId: string): Promise<boolean> =>
+    isTauriEnv() ? invoke("export_meeting_audio", { meetingId }) : Promise.resolve(false),
 
   showMainWindow: (): Promise<void> =>
     isTauriEnv() ? invoke("show_main_window") : Promise.resolve(),

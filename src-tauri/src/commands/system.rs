@@ -2,8 +2,9 @@ use crate::backup;
 use crate::db::{MeetingSyncState, SyncTarget, SyncTargetInput};
 use crate::error::{AppError, AppResult};
 use crate::export::{
-    render_meeting_html, render_meeting_markdown, render_transcript_srt, render_transcript_txt,
-    render_transcript_vtt,
+    copy_validated_export_file, render_meeting_html, render_meeting_markdown,
+    render_transcript_srt, render_transcript_txt, render_transcript_vtt, sanitize_filename,
+    write_validated_export_file,
 };
 use crate::models::catalog::{detect_hardware, HardwareInfo, ModelStatus};
 use crate::models::manager::{delete_artifact, download_artifact, list_model_statuses};
@@ -15,6 +16,41 @@ use crate::AppState;
 use std::path::PathBuf;
 use std::sync::atomic::Ordering;
 use tauri::{AppHandle, State};
+use tauri_plugin_dialog::{DialogExt, FilePath};
+
+fn open_export_save_dialog(
+    app: &AppHandle,
+    window: &tauri::Window,
+    default_file_name: &str,
+    filter_name: &str,
+    allowed_exts: &[&str],
+) -> tokio::sync::oneshot::Receiver<Option<FilePath>> {
+    let (tx, rx) = tokio::sync::oneshot::channel();
+    app.dialog()
+        .file()
+        .set_parent(window)
+        .set_file_name(default_file_name)
+        .add_filter(filter_name, allowed_exts)
+        .save_file(move |picked| {
+            let _ = tx.send(picked);
+        });
+    rx
+}
+
+async fn await_export_save_dialog(
+    rx: tokio::sync::oneshot::Receiver<Option<FilePath>>,
+) -> AppResult<Option<PathBuf>> {
+    let picked = rx
+        .await
+        .map_err(|_| AppError::InvalidState("Save dialog closed unexpectedly.".into()))?;
+    match picked {
+        Some(file_path) => file_path
+            .into_path()
+            .map(Some)
+            .map_err(|e| AppError::InvalidState(format!("Unsupported export path: {e}"))),
+        None => Ok(None),
+    }
+}
 
 #[tauri::command]
 pub fn take_recovered_meetings(state: State<'_, AppState>) -> Vec<String> {
@@ -23,64 +59,96 @@ pub fn take_recovered_meetings(state: State<'_, AppState>) -> Vec<String> {
 }
 
 #[tauri::command]
-pub fn export_meeting_markdown(
+pub async fn export_meeting_markdown(
+    window: tauri::Window,
+    app: AppHandle,
     state: State<'_, AppState>,
     meeting_id: String,
-    target_path: Option<String>,
-) -> AppResult<String> {
+    save_to_file: Option<bool>,
+) -> AppResult<Option<String>> {
     let meeting = state.db.get_meeting(&meeting_id)?;
     let md = render_meeting_markdown(&meeting);
-    if let Some(path) = target_path {
-        std::fs::write(&path, &md)?;
+    if !save_to_file.unwrap_or(false) {
+        return Ok(Some(md));
     }
-    Ok(md)
+    const ALLOWED_EXTS: &[&str] = &["md", "markdown"];
+    let default_name = format!("{}.md", sanitize_filename(&meeting.title));
+    let rx = open_export_save_dialog(&app, &window, &default_name, "Markdown", ALLOWED_EXTS);
+    let Some(dest) = await_export_save_dialog(rx).await? else {
+        return Ok(None);
+    };
+    write_validated_export_file(&dest, ALLOWED_EXTS, md.as_bytes())?;
+    Ok(Some(md))
 }
 
 #[tauri::command]
-pub fn export_meeting_html(
+pub async fn export_meeting_html(
+    window: tauri::Window,
+    app: AppHandle,
     state: State<'_, AppState>,
     meeting_id: String,
-    target_path: Option<String>,
     include_transcript: Option<bool>,
-) -> AppResult<String> {
+    save_to_file: Option<bool>,
+) -> AppResult<Option<String>> {
     let meeting = state.db.get_meeting(&meeting_id)?;
     let html = render_meeting_html(&meeting, include_transcript.unwrap_or(true));
-    if let Some(path) = target_path {
-        std::fs::write(&path, &html)?;
+    if !save_to_file.unwrap_or(false) {
+        return Ok(Some(html));
     }
-    Ok(html)
+    const ALLOWED_EXTS: &[&str] = &["html", "htm"];
+    let default_name = format!("{}.html", sanitize_filename(&meeting.title));
+    let rx = open_export_save_dialog(&app, &window, &default_name, "Editorial HTML", ALLOWED_EXTS);
+    let Some(dest) = await_export_save_dialog(rx).await? else {
+        return Ok(None);
+    };
+    write_validated_export_file(&dest, ALLOWED_EXTS, html.as_bytes())?;
+    Ok(Some(html))
 }
 
 #[tauri::command]
-pub fn export_meeting_transcript(
+pub async fn export_meeting_transcript(
+    window: tauri::Window,
+    app: AppHandle,
     state: State<'_, AppState>,
     meeting_id: String,
     format: String,
-    target_path: Option<String>,
-) -> AppResult<String> {
+    save_to_file: Option<bool>,
+) -> AppResult<Option<String>> {
     let meeting = state.db.get_meeting(&meeting_id)?;
-    let rendered = match format.trim().to_ascii_lowercase().as_str() {
-        "srt" => render_transcript_srt(&meeting),
-        "vtt" => render_transcript_vtt(&meeting),
-        "txt" => render_transcript_txt(&meeting),
+    let (rendered, ext, filter_name) = match format.trim().to_ascii_lowercase().as_str() {
+        "srt" => (render_transcript_srt(&meeting), "srt", "SubRip Subtitles"),
+        "vtt" => (render_transcript_vtt(&meeting), "vtt", "WebVTT Subtitles"),
+        "txt" => (
+            render_transcript_txt(&meeting),
+            "txt",
+            "Plain Text Transcript",
+        ),
         other => {
             return Err(AppError::InvalidState(format!(
                 "Unsupported transcript export format: {other}"
             )))
         }
     };
-    if let Some(path) = target_path {
-        std::fs::write(&path, &rendered)?;
+    if !save_to_file.unwrap_or(false) {
+        return Ok(Some(rendered));
     }
-    Ok(rendered)
+    let allowed_exts = [ext];
+    let default_name = format!("{}.{ext}", sanitize_filename(&meeting.title));
+    let rx = open_export_save_dialog(&app, &window, &default_name, filter_name, &allowed_exts);
+    let Some(dest) = await_export_save_dialog(rx).await? else {
+        return Ok(None);
+    };
+    write_validated_export_file(&dest, &allowed_exts, rendered.as_bytes())?;
+    Ok(Some(rendered))
 }
 
 #[tauri::command]
-pub fn export_meeting_audio(
+pub async fn export_meeting_audio(
+    window: tauri::Window,
+    app: AppHandle,
     state: State<'_, AppState>,
     meeting_id: String,
-    target_path: String,
-) -> AppResult<()> {
+) -> AppResult<bool> {
     let meeting = state.db.get_meeting(&meeting_id)?;
     if meeting.status == "recording" {
         return Err(AppError::InvalidState(
@@ -104,21 +172,14 @@ pub fn export_meeting_audio(
         ));
     }
 
-    let dest = PathBuf::from(&target_path);
-    if dest.exists() {
-        if let (Ok(c_src), Ok(c_dest)) = (src.canonicalize(), dest.canonicalize()) {
-            if c_src == c_dest {
-                return Ok(());
-            }
-        }
-    }
-    if let Some(parent) = dest.parent() {
-        if !parent.as_os_str().is_empty() {
-            std::fs::create_dir_all(parent)?;
-        }
-    }
-    std::fs::copy(&src, &dest)?;
-    Ok(())
+    const ALLOWED_EXTS: &[&str] = &["wav"];
+    let default_name = format!("{}.wav", sanitize_filename(&meeting.title));
+    let rx = open_export_save_dialog(&app, &window, &default_name, "WAV Audio", ALLOWED_EXTS);
+    let Some(dest) = await_export_save_dialog(rx).await? else {
+        return Ok(false);
+    };
+    copy_validated_export_file(&src, &dest, ALLOWED_EXTS)?;
+    Ok(true)
 }
 
 #[tauri::command]

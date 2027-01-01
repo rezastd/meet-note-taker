@@ -68,7 +68,7 @@ Wave 4 closes out cross-platform CI Clippy issues and Vite bundle warnings, intr
 
 ### 2. Transcript Exports (`src-tauri/src/export.rs`, `commands/system.rs`, `ExportMenu.tsx`, `CommandPalette.tsx`)
 - Added `format_srt_timestamp_ms`, `format_vtt_timestamp_ms`, `render_transcript_srt` (`HH:MM:SS,mmm`), `render_transcript_vtt` (`WEBVTT`, `HH:MM:SS.mmm`, sanitizes `-->` to `->`), and `render_transcript_txt`.
-- Exposed `export_meeting_transcript` IPC command and wired `.srt`, `.vtt`, and `.txt` actions in `ExportMenu.tsx` (disabled when `!hasTranscript`) and `CommandPalette.tsx`.
+- Exposed `export_meeting_transcript` IPC command (alongside `export_meeting_markdown`, `export_meeting_html`, and `export_meeting_audio`) with Rust-owned native Save dialogs (`tauri_plugin_dialog::DialogExt`) instead of webview-supplied `target_path` parameters; writes/copies flow through `validate_export_target_path`, `write_validated_export_file`, and `copy_validated_export_file` (extension allowlist, parent canonicalization, traversal/symlink rejection, `create_new(true)` sibling temp file + atomic rename). Wired `.srt`, `.vtt`, and `.txt` actions in `ExportMenu.tsx` (disabled when `!hasTranscript`) and `CommandPalette.tsx`.
 
 ### 3. Custom Term Glossary & Auto-Replace
 - **Schema v8 (`migrations.rs`, `db/glossary.rs`):** `glossary_terms` table (`id`, `wrong_pattern`, `replacement`, `case_sensitive`, `created_at`).
