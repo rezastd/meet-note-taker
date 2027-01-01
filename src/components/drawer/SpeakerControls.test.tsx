@@ -38,6 +38,7 @@ function makeMeeting(speakers: Speaker[] = [youSpeaker, remoteSpeaker]): Meeting
     enhancedNotes: "",
     sourceType: "live",
     tags: [],
+    folderId: null,
     speakers,
     segments: [],
     qaMessages: [],

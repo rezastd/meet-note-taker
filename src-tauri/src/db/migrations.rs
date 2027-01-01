@@ -7,7 +7,7 @@ use std::path::PathBuf;
 
 /// Current SQLite schema version, stored in `PRAGMA user_version`.
 /// Bump when adding a migration in `apply_migrations`.
-pub const SCHEMA_VERSION: i64 = 7;
+pub const SCHEMA_VERSION: i64 = 8;
 
 /// v1 baseline schema (shared by fresh installs and legacy `user_version = 0`
 /// upgrades before `apply_migrations` runs 1 -> 2 -> ... -> SCHEMA_VERSION).
@@ -223,6 +223,30 @@ pub(super) const VOICE_PROFILES_TABLE_SQL: &str = "
                 ON voice_profiles(display_name COLLATE NOCASE);
 ";
 
+/// Folders/series organization introduced in schema v8.
+pub(super) const FOLDERS_TABLE_SQL: &str = "
+            CREATE TABLE IF NOT EXISTS folders (
+                id TEXT PRIMARY KEY,
+                name TEXT NOT NULL,
+                color TEXT NOT NULL DEFAULT '#1F5E4B',
+                created_at TEXT NOT NULL,
+                updated_at TEXT NOT NULL
+            );
+            CREATE INDEX IF NOT EXISTS idx_folders_name ON folders(name COLLATE NOCASE);
+";
+
+/// Custom transcript glossary and auto-replace rules introduced in schema v8.
+pub(super) const GLOSSARY_TERMS_TABLE_SQL: &str = "
+            CREATE TABLE IF NOT EXISTS glossary_terms (
+                id TEXT PRIMARY KEY,
+                wrong_pattern TEXT NOT NULL,
+                replacement TEXT NOT NULL,
+                case_sensitive INTEGER NOT NULL DEFAULT 0,
+                created_at TEXT NOT NULL
+            );
+            CREATE INDEX IF NOT EXISTS idx_glossary_wrong ON glossary_terms(wrong_pattern COLLATE NOCASE);
+";
+
 impl Database {
     pub(super) fn schema_version(conn: &Connection) -> AppResult<i64> {
         Ok(conn.pragma_query_value(None, "user_version", |row| row.get(0))?)
@@ -388,6 +412,21 @@ PRAGMA foreign_keys = ON;",
                     )?;
                     conn.pragma_update(None, "user_version", 7)?;
                     version = 7;
+                }
+                7 => {
+                    conn.execute_batch(FOLDERS_TABLE_SQL)?;
+                    conn.execute_batch(GLOSSARY_TERMS_TABLE_SQL)?;
+                    Self::ensure_column(
+                        conn,
+                        "meetings",
+                        "folder_id",
+                        "ALTER TABLE meetings ADD COLUMN folder_id TEXT REFERENCES folders(id) ON DELETE SET NULL;",
+                    )?;
+                    conn.execute_batch(
+                        "CREATE INDEX IF NOT EXISTS idx_meetings_folder ON meetings(folder_id);",
+                    )?;
+                    conn.pragma_update(None, "user_version", 8)?;
+                    version = 8;
                 }
                 _ => {
                     return Err(AppError::InvalidState(format!(

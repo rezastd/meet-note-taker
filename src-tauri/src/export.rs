@@ -132,6 +132,119 @@ pub fn render_action_items_checklist(items: &[ActionItem]) -> String {
     md
 }
 
+fn format_hms_millis(ms: i64, decimal_sep: char) -> String {
+    let clamped = ms.max(0);
+    let hours = clamped / 3_600_000;
+    let mins = (clamped % 3_600_000) / 60_000;
+    let secs = (clamped % 60_000) / 1000;
+    let millis = clamped % 1000;
+    format!("{hours:02}:{mins:02}:{secs:02}{decimal_sep}{millis:03}")
+}
+
+pub fn format_srt_timestamp_ms(ms: i64) -> String {
+    format_hms_millis(ms, ',')
+}
+
+pub fn format_vtt_timestamp_ms(ms: i64) -> String {
+    format_hms_millis(ms, '.')
+}
+
+fn speaker_name_map(meeting: &MeetingDetail) -> HashMap<&str, &str> {
+    meeting
+        .speakers
+        .iter()
+        .map(|s| (s.speaker_key.as_str(), s.display_name.as_str()))
+        .collect()
+}
+
+fn collapse_single_line(text: &str) -> String {
+    text.replace("\r\n", " ")
+        .replace(['\r', '\n'], " ")
+        .trim()
+        .to_string()
+}
+
+pub fn render_transcript_srt(meeting: &MeetingDetail) -> String {
+    let speakers = speaker_name_map(meeting);
+    let mut out = String::new();
+    let mut cue_idx = 1usize;
+
+    for seg in &meeting.segments {
+        let line = collapse_single_line(&seg.text);
+        if line.is_empty() {
+            continue;
+        }
+        let speaker = speakers
+            .get(seg.speaker_key.as_str())
+            .copied()
+            .unwrap_or(seg.speaker_key.as_str());
+        let start = seg.start_ms.max(0);
+        let end = seg.end_ms.max(start + 500);
+        out.push_str(&format!(
+            "{cue_idx}\n{} --> {}\n{speaker}: {line}\n\n",
+            format_srt_timestamp_ms(start),
+            format_srt_timestamp_ms(end)
+        ));
+        cue_idx += 1;
+    }
+
+    out
+}
+
+pub fn render_transcript_vtt(meeting: &MeetingDetail) -> String {
+    let speakers = speaker_name_map(meeting);
+    let mut out = String::from("WEBVTT\n\n");
+
+    for seg in &meeting.segments {
+        let line = collapse_single_line(&seg.text).replace("-->", "->");
+        if line.is_empty() {
+            continue;
+        }
+        let speaker = speakers
+            .get(seg.speaker_key.as_str())
+            .copied()
+            .unwrap_or(seg.speaker_key.as_str())
+            .replace("-->", "->");
+        let start = seg.start_ms.max(0);
+        let end = seg.end_ms.max(start + 500);
+        out.push_str(&format!(
+            "{} --> {}\n{speaker}: {line}\n\n",
+            format_vtt_timestamp_ms(start),
+            format_vtt_timestamp_ms(end)
+        ));
+    }
+
+    out
+}
+
+pub fn render_transcript_txt(meeting: &MeetingDetail) -> String {
+    let speakers = speaker_name_map(meeting);
+    let mut out = String::new();
+    out.push_str(&format!("{}\n", meeting.title));
+    out.push_str(&format!("Date: {}\n", meeting.created_at));
+    out.push_str(&format!(
+        "Duration: {}\n\n",
+        format_duration(meeting.duration_secs)
+    ));
+
+    for seg in &meeting.segments {
+        let line = collapse_single_line(&seg.text);
+        if line.is_empty() {
+            continue;
+        }
+        let speaker = speakers
+            .get(seg.speaker_key.as_str())
+            .copied()
+            .unwrap_or(seg.speaker_key.as_str());
+        out.push_str(&format!(
+            "[{}] {speaker}: {line}\n",
+            format_timestamp_ms(seg.start_ms)
+        ));
+    }
+
+    out
+}
+
 pub fn sanitize_filename(name: &str) -> String {
     let cleaned: String = name
         .chars()
@@ -920,6 +1033,7 @@ mod tests {
             enhanced_notes: "## Overview\nWe reviewed latency.".into(),
             source_type: "live".into(),
             tags: vec!["eng".into()],
+            folder_id: None,
             speakers: vec![Speaker {
                 id: "s1".into(),
                 meeting_id: "m1".into(),
@@ -974,6 +1088,7 @@ mod tests {
             enhanced_notes: "## Overview\nQuick sync.".into(),
             source_type: "live".into(),
             tags: vec![],
+            folder_id: None,
             speakers: vec![],
             segments: vec![],
             qa_messages: vec![],
@@ -1070,6 +1185,7 @@ mod tests {
                 .into(),
             source_type: "live".into(),
             tags: vec!["eng".into()],
+            folder_id: None,
             speakers: vec![Speaker {
                 id: "s1".into(),
                 meeting_id: "m1".into(),
@@ -1147,5 +1263,94 @@ mod tests {
         let html_no_tx = render_meeting_html(&detail, false);
         assert!(!html_no_tx.contains("<h2>Transcript</h2>"));
         assert!(!html_no_tx.contains("onerror=alert(2)"));
+    }
+
+    #[test]
+    fn renders_srt_vtt_and_txt_transcript_exports() {
+        let detail = MeetingDetail {
+            id: "m1".into(),
+            title: "Subtitles Check".into(),
+            created_at: "2026-12-16T10:00:00Z".into(),
+            updated_at: "2026-12-16T10:30:00Z".into(),
+            duration_secs: 3725,
+            status: "ready".into(),
+            audio_path: None,
+            local_only: false,
+            language: "auto".into(),
+            summary_language: "same".into(),
+            template_id: "tpl-general".into(),
+            manual_notes: "".into(),
+            enhanced_notes: "".into(),
+            source_type: "live".into(),
+            tags: vec![],
+            folder_id: None,
+            speakers: vec![Speaker {
+                id: "s1".into(),
+                meeting_id: "m1".into(),
+                speaker_key: "remote_0".into(),
+                display_name: "Elena".into(),
+                color: "#3B6E8C".into(),
+                suggested_speaker_name: None,
+                suggested_confidence: None,
+            }],
+            segments: vec![
+                TranscriptSegment {
+                    id: "seg1".into(),
+                    meeting_id: "m1".into(),
+                    channel: "system".into(),
+                    speaker_key: "remote_0".into(),
+                    start_ms: 3_725_045,
+                    end_ms: 3_725_100, // shorter than 500ms -> clamped to +500ms
+                    text: "Line one\nline two --> arrow".into(),
+                    is_final: true,
+                    pass: "final".into(),
+                },
+                TranscriptSegment {
+                    id: "seg2".into(),
+                    meeting_id: "m1".into(),
+                    channel: "mic".into(),
+                    speaker_key: "you".into(),
+                    start_ms: 3_726_000,
+                    end_ms: 3_729_250,
+                    text: "   ".into(), // empty skipped
+                    is_final: true,
+                    pass: "final".into(),
+                },
+                TranscriptSegment {
+                    id: "seg3".into(),
+                    meeting_id: "m1".into(),
+                    channel: "mic".into(),
+                    speaker_key: "you".into(),
+                    start_ms: 3_730_000,
+                    end_ms: 3_733_500,
+                    text: "Got it.".into(),
+                    is_final: true,
+                    pass: "final".into(),
+                },
+            ],
+            qa_messages: vec![],
+            action_items: vec![],
+            calendar_event_id: None,
+            bookmarks: vec![],
+        };
+
+        let srt = render_transcript_srt(&detail);
+        assert_eq!(
+            srt,
+            "1\n01:02:05,045 --> 01:02:05,545\nElena: Line one line two --> arrow\n\n\
+             2\n01:02:10,000 --> 01:02:13,500\nyou: Got it.\n\n"
+        );
+
+        let vtt = render_transcript_vtt(&detail);
+        assert!(vtt.starts_with("WEBVTT\n\n"));
+        assert!(
+            vtt.contains("01:02:05.045 --> 01:02:05.545\nElena: Line one line two -> arrow\n\n")
+        );
+        assert!(vtt.contains("01:02:10.000 --> 01:02:13.500\nyou: Got it.\n\n"));
+
+        let txt = render_transcript_txt(&detail);
+        assert!(txt.starts_with("Subtitles Check\nDate: 2026-12-16T10:00:00Z\nDuration: 1h 2m\n\n"));
+        assert!(txt.contains("[01:02:05] Elena: Line one line two --> arrow\n"));
+        assert!(txt.contains("[01:02:10] you: Got it.\n"));
     }
 }

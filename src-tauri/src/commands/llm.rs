@@ -149,6 +149,7 @@ pub async fn ask_library_ai(
     state: State<'_, AppState>,
     question: String,
     stream_id: String,
+    filter: Option<library_qa::LibraryFilter>,
 ) -> AppResult<LibraryQaMessage> {
     let settings = state.db.get_settings()?;
     let strict_local = settings.strict_local_only;
@@ -164,7 +165,7 @@ pub async fn ask_library_ai(
     let hits = tokio::task::spawn_blocking(move || {
         let api_key = crate::security::get_api_key("llm_api_key").ok().flatten();
         // Always keep local_only chunks excluded from ask_library_ai whenever the chat LLM is remote.
-        library_qa::retrieve(
+        library_qa::retrieve_filtered(
             &db,
             &app_data_dir,
             &retrieve_question,
@@ -175,6 +176,7 @@ pub async fn ask_library_ai(
             &configured_embedding,
             strict_local,
             false,
+            filter.as_ref(),
             8,
         )
     })
@@ -229,6 +231,7 @@ pub fn clear_library_qa(state: State<'_, AppState>) -> AppResult<()> {
 pub fn search_meetings_semantic(
     state: State<'_, AppState>,
     query: String,
+    filter: Option<library_qa::LibraryFilter>,
 ) -> AppResult<Vec<library_qa::SemanticHit>> {
     let settings = state.db.get_settings()?;
     let api_key = crate::security::get_api_key("llm_api_key").ok().flatten();
@@ -248,7 +251,7 @@ pub fn search_meetings_semantic(
             library_qa::EmbeddingStrategy::LocalCandle { .. }
                 | library_qa::EmbeddingStrategy::Bm25Only
         ) || library_qa::provider_is_loopback(&settings.llm_provider, &settings.llm_base_url);
-    let hits = library_qa::retrieve(
+    let hits = library_qa::retrieve_filtered(
         &state.db,
         &state.app_data_dir,
         &query,
@@ -259,6 +262,7 @@ pub fn search_meetings_semantic(
         &settings.embedding_model,
         settings.strict_local_only,
         include_local_only,
+        filter.as_ref(),
         20,
     );
     Ok(hits

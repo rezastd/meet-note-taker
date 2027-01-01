@@ -16,6 +16,7 @@ function makeMeeting(overrides: Partial<MeetingSummary>): MeetingSummary {
     preview: "Default preview",
     speakerCount: 2,
     tags: [],
+    folderId: null,
     ...overrides,
   };
 }
@@ -115,5 +116,56 @@ describe("Sidebar", () => {
     fireEvent.click(screen.getByRole("button", { name: /Action Items/i }));
     expect(onOpenActionItems).toHaveBeenCalledTimes(1);
     expect(screen.getByText("3")).toBeTruthy();
+  });
+
+  it("renders folders with counts, filters meetings by folder, and creates a folder inline", () => {
+    const filed = makeMeeting({ id: "m-eng", title: "Arch Sync", folderId: "f-eng" });
+    const unfiled = makeMeeting({ id: "m-misc", title: "Quick Chat", folderId: null });
+    const onSelectFolder = vi.fn();
+    const onUpsertFolder = vi.fn().mockResolvedValue(undefined);
+    const folders = [
+      {
+        id: "f-eng",
+        name: "Engineering",
+        color: "#1F5E4B",
+        meetingCount: 1,
+        createdAt: "2026-12-01T00:00:00Z",
+        updatedAt: "2026-12-01T00:00:00Z",
+      },
+    ];
+
+    const { rerender } = render(
+      <Sidebar
+        {...baseProps([filed, unfiled])}
+        folders={folders}
+        selectedFolderId={null}
+        onSelectFolder={onSelectFolder}
+        onUpsertFolder={onUpsertFolder}
+      />
+    );
+
+    expect(screen.getByText("Engineering")).toBeTruthy();
+    expect(screen.getByText("Arch Sync")).toBeTruthy();
+    expect(screen.getByText("Quick Chat")).toBeTruthy();
+
+    fireEvent.click(screen.getByRole("button", { name: "Engineering" }));
+    expect(onSelectFolder).toHaveBeenCalledWith("f-eng");
+
+    rerender(
+      <Sidebar
+        {...baseProps([filed, unfiled])}
+        folders={folders}
+        selectedFolderId="f-eng"
+        onSelectFolder={onSelectFolder}
+        onUpsertFolder={onUpsertFolder}
+      />
+    );
+    expect(screen.getByText("Arch Sync")).toBeTruthy();
+    expect(screen.queryByText("Quick Chat")).toBeNull();
+
+    fireEvent.click(screen.getByRole("button", { name: "New folder" }));
+    fireEvent.change(screen.getByLabelText("Folder name"), { target: { value: "Weekly 1:1" } });
+    fireEvent.click(screen.getByRole("button", { name: "Create folder" }));
+    expect(onUpsertFolder).toHaveBeenCalledWith({ name: "Weekly 1:1", color: "#1F5E4B" });
   });
 });

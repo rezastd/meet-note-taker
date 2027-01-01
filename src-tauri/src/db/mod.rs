@@ -2,6 +2,8 @@ mod action_items;
 mod bookmarks;
 mod calendar;
 mod chunks;
+mod folders;
+mod glossary;
 mod meetings;
 mod migrations;
 mod settings;
@@ -17,6 +19,10 @@ pub use action_items::{
 pub use bookmarks::MeetingBookmark;
 pub use calendar::{CalendarEvent, CalendarEventInput};
 pub use chunks::{ChunkDraft, ChunkHit, LibraryCitation, LibraryQaMessage};
+pub use folders::Folder;
+pub use glossary::{
+    apply_glossary_replacements, merge_glossary_into_prompt, GlossaryTerm, GlossaryTermInput,
+};
 pub use meetings::{
     format_default_meeting_title, normalize_tags, speaker_color_for_key, MeetingDetail,
     MeetingSummary, QaMessage, Speaker, Template, TranscriptSegment,

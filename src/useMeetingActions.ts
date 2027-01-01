@@ -67,9 +67,11 @@ export function useMeetingActions({
   selectMeeting,
   pushToast,
 }: UseMeetingActionsParams) {
-  const handleNewMeeting = async () => {
+  const handleNewMeeting = async (folderId?: string | null) => {
     try {
-      const m = await api.createMeeting();
+      const m = await api.createMeeting(
+        folderId && folderId !== "__unfiled__" ? { folderId } : undefined
+      );
       await refreshMeetings();
       setPlaybackTimeMs(null);
       setIsAudioPlaying(false);
@@ -245,6 +247,26 @@ export function useMeetingActions({
     }
   };
 
+  const handleApplyGlossary = async () => {
+    if (!activeMeeting) return;
+    const targetId = activeMeeting.id;
+    try {
+      const res = await api.applyGlossaryToMeeting(targetId);
+      if (activeMeetingIdRef.current === targetId) {
+        setActiveMeeting(res.meeting);
+      }
+      await refreshMeetings();
+      pushToast(
+        "info",
+        res.updatedCount === 0
+          ? "No glossary replacements matched this transcript."
+          : `Updated ${res.updatedCount} ${res.updatedCount === 1 ? "segment" : "segments"} using glossary.`
+      );
+    } catch (e) {
+      pushToast("error", String(e));
+    }
+  };
+
   const completeOnboarding = async () => {
     setSettings(await api.updateSettings({ onboarding_completed: "true" }));
   };
@@ -260,6 +282,7 @@ export function useMeetingActions({
     handleMergeSpeakers,
     handleUpdateSegment,
     handleRetranscribe,
+    handleApplyGlossary,
     handleToggleLiveNotes,
     completeOnboarding,
   };

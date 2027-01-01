@@ -60,4 +60,53 @@ describe("ExportMenu", () => {
     fireEvent.click(screen.getByRole("menuitem", { name: /Print \/ Save as PDF/ }));
     expect(onPrint).toHaveBeenCalledTimes(1);
   });
+
+  it("exposes SRT, VTT, and TXT transcript exports and disables them without transcript segments", () => {
+    const onTranscript = vi.fn();
+    const { rerender } = render(
+      <ExportMenu
+        onExportMarkdown={vi.fn()}
+        onExportHtml={vi.fn()}
+        onPrintMeeting={vi.fn()}
+        onExportTranscript={onTranscript}
+        hasTranscript={true}
+      />
+    );
+
+    const trigger = screen.getByRole("button", { name: "Export options" });
+    fireEvent.click(trigger);
+    fireEvent.click(screen.getByRole("menuitem", { name: /Export Subtitles \(\.srt\)/ }));
+    expect(onTranscript).toHaveBeenCalledWith("srt");
+
+    fireEvent.click(trigger);
+    fireEvent.click(screen.getByRole("menuitem", { name: /Export WebVTT \(\.vtt\)/ }));
+    expect(onTranscript).toHaveBeenCalledWith("vtt");
+
+    fireEvent.click(trigger);
+    fireEvent.click(screen.getByRole("menuitem", { name: /Export Transcript \(\.txt\)/ }));
+    expect(onTranscript).toHaveBeenCalledWith("txt");
+
+    rerender(
+      <ExportMenu
+        onExportMarkdown={vi.fn()}
+        onExportHtml={vi.fn()}
+        onPrintMeeting={vi.fn()}
+        onExportTranscript={onTranscript}
+        hasTranscript={false}
+      />
+    );
+    fireEvent.click(trigger);
+    expect(
+      (screen.getByRole("menuitem", { name: /Export Subtitles \(\.srt\)/ }) as HTMLButtonElement)
+        .disabled
+    ).toBe(true);
+    expect(
+      (screen.getByRole("menuitem", { name: /Export WebVTT \(\.vtt\)/ }) as HTMLButtonElement)
+        .disabled
+    ).toBe(true);
+    expect(
+      (screen.getByRole("menuitem", { name: /Export Transcript \(\.txt\)/ }) as HTMLButtonElement)
+        .disabled
+    ).toBe(true);
+  });
 });

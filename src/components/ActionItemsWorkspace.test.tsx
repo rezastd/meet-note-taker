@@ -38,6 +38,7 @@ const sampleMeetings: MeetingSummary[] = [
     preview: "",
     speakerCount: 2,
     tags: [],
+    folderId: null,
   },
 ];
 

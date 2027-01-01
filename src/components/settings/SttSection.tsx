@@ -5,6 +5,7 @@ import {
   INPUT_STYLE,
   STT_PRESETS,
 } from "./constants";
+import { GlossarySection } from "./GlossarySection";
 
 interface SttSectionProps {
   form: AppSettings;
@@ -214,6 +215,8 @@ export const SttSection: React.FC<SttSectionProps> = ({
           Guides Whisper spelling for mixed Bahasa Indonesia + English jargon, names, and acronyms.
         </span>
       </label>
+
+      <GlossarySection />
 
       {!isLocal && (
         <label className="flex items-center gap-2 pt-1 text-[13px] cursor-pointer">

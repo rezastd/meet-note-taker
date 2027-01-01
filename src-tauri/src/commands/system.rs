@@ -1,7 +1,10 @@
 use crate::backup;
 use crate::db::{MeetingSyncState, SyncTarget, SyncTargetInput};
 use crate::error::{AppError, AppResult};
-use crate::export::{render_meeting_html, render_meeting_markdown};
+use crate::export::{
+    render_meeting_html, render_meeting_markdown, render_transcript_srt, render_transcript_txt,
+    render_transcript_vtt,
+};
 use crate::models::catalog::{detect_hardware, HardwareInfo, ModelStatus};
 use crate::models::manager::{delete_artifact, download_artifact, list_model_statuses};
 use crate::sync::{
@@ -46,6 +49,30 @@ pub fn export_meeting_html(
         std::fs::write(&path, &html)?;
     }
     Ok(html)
+}
+
+#[tauri::command]
+pub fn export_meeting_transcript(
+    state: State<'_, AppState>,
+    meeting_id: String,
+    format: String,
+    target_path: Option<String>,
+) -> AppResult<String> {
+    let meeting = state.db.get_meeting(&meeting_id)?;
+    let rendered = match format.trim().to_ascii_lowercase().as_str() {
+        "srt" => render_transcript_srt(&meeting),
+        "vtt" => render_transcript_vtt(&meeting),
+        "txt" => render_transcript_txt(&meeting),
+        other => {
+            return Err(AppError::InvalidState(format!(
+                "Unsupported transcript export format: {other}"
+            )))
+        }
+    };
+    if let Some(path) = target_path {
+        std::fs::write(&path, &rendered)?;
+    }
+    Ok(rendered)
 }
 
 #[tauri::command]

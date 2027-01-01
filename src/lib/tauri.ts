@@ -6,10 +6,15 @@ import type {
   ActionItemPatch,
   ActionItemWithMeeting,
   AppSettings,
+  ApplyGlossaryResult,
   AudioDeviceInfo,
   BackupManifest,
   CalendarEvent,
+  Folder,
+  GlossaryTerm,
+  GlossaryTermInput,
   HardwareInfo,
+  LibraryFilter,
   LibraryQaMessage,
   MeetingBookmark,
   MeetingBrief,
@@ -30,6 +35,7 @@ import type {
   SyncTargetInput,
   SyncTestResult,
   Template,
+  TranscriptExportFormat,
   TranscriptSegment,
   VoiceProfile,
 } from "../types";
@@ -126,6 +132,9 @@ let mockVoiceProfiles: VoiceProfile[] = [
   },
 ];
 
+let mockFolders: Folder[] = [];
+let mockGlossaryTerms: GlossaryTerm[] = [];
+
 const mockMeeting: MeetingDetail = {
   id: "preview-1",
   title: "Q4 Architecture & Local AI Sync",
@@ -144,6 +153,7 @@ const mockMeeting: MeetingDetail = {
     "## Overview\nThe team aligned on shipping Folio with bundled local transcription (`whisper.cpp`) and ONNX multi-speaker diarization (`sherpa-onnx`) on day one [00:12], keeping OpenAI-compatible APIs optional.\n\n## Key Decisions\n- **Audio Capture:** Record 16 kHz stereo WAV with Left = Mic (`You`) and Right = System Loopback (`Remote`) [00:19].\n- **Privacy:** Enforce Strict Local-Only Mode in Rust so external endpoints are hard-blocked [00:26].\n\n## Action Items\n- **Alex:** Verify WASAPI loopback silence padding.\n- **Elena:** Finalize template prompts for 1:1s and Design Reviews.",
   sourceType: "live",
   tags: ["engineering"],
+  folderId: null,
   speakers: [
     { id: "sp1", meetingId: "preview-1", speakerKey: "you", displayName: "You", color: "#1F5E4B" },
     { id: "sp2", meetingId: "preview-1", speakerKey: "remote_0", displayName: "Elena", color: "#3B6E8C" },
@@ -304,6 +314,7 @@ export const api = {
             preview: "The team aligned on shipping Folio with bundled local transcription...",
             speakerCount: 3,
             tags: mockMeeting.tags,
+            folderId: mockMeeting.folderId,
           },
         ]),
 
@@ -316,10 +327,16 @@ export const api = {
     language?: string;
     summaryLanguage?: string;
     templateId?: string;
+    folderId?: string;
   }): Promise<MeetingDetail> =>
     isTauriEnv()
       ? invoke("create_meeting", params ?? {})
-      : Promise.resolve({ ...mockMeeting, id: `preview-${Date.now()}`, title: params?.title || "New Meeting" }),
+      : Promise.resolve({
+          ...mockMeeting,
+          id: `preview-${Date.now()}`,
+          title: params?.title || "New Meeting",
+          folderId: params?.folderId ?? null,
+        }),
 
   updateMeeting: (params: {
     id: string;
@@ -331,8 +348,103 @@ export const api = {
     summaryLanguage?: string;
     templateId?: string;
     tags?: string[];
+    folderId?: string | null;
   }): Promise<MeetingDetail> =>
-    isTauriEnv() ? invoke("update_meeting", params) : Promise.resolve(mockMeeting),
+    isTauriEnv()
+      ? invoke("update_meeting", {
+          ...params,
+          folderId:
+            params.folderId === undefined ? undefined : params.folderId === null ? "" : params.folderId,
+        })
+      : Promise.resolve({
+          ...mockMeeting,
+          ...params,
+          folderId: params.folderId === undefined ? mockMeeting.folderId : params.folderId,
+        }),
+
+  listFolders: (): Promise<Folder[]> =>
+    isTauriEnv() ? invoke("list_folders") : Promise.resolve([...mockFolders]),
+
+  upsertFolder: (params: {
+    id?: string | null;
+    name: string;
+    color?: string | null;
+  }): Promise<Folder> =>
+    isTauriEnv()
+      ? invoke("upsert_folder", {
+          id: params.id ?? null,
+          name: params.name,
+          color: params.color ?? null,
+        })
+      : Promise.resolve().then(() => {
+          const now = new Date().toISOString();
+          if (params.id) {
+            const idx = mockFolders.findIndex((f) => f.id === params.id);
+            if (idx >= 0) {
+              mockFolders[idx] = {
+                ...mockFolders[idx],
+                name: params.name.trim(),
+                color: params.color || mockFolders[idx].color,
+                updatedAt: now,
+              };
+              return mockFolders[idx];
+            }
+          }
+          const created: Folder = {
+            id: `folder-${Date.now()}`,
+            name: params.name.trim(),
+            color: params.color || "#1F5E4B",
+            meetingCount: 0,
+            createdAt: now,
+            updatedAt: now,
+          };
+          mockFolders = [...mockFolders, created];
+          return created;
+        }),
+
+  deleteFolder: (id: string): Promise<boolean> =>
+    isTauriEnv()
+      ? invoke("delete_folder", { id })
+      : Promise.resolve().then(() => {
+          const before = mockFolders.length;
+          mockFolders = mockFolders.filter((f) => f.id !== id);
+          return mockFolders.length < before;
+        }),
+
+  listGlossaryTerms: (): Promise<GlossaryTerm[]> =>
+    isTauriEnv() ? invoke("list_glossary_terms") : Promise.resolve([...mockGlossaryTerms]),
+
+  upsertGlossaryTerm: (input: GlossaryTermInput): Promise<GlossaryTerm> =>
+    isTauriEnv()
+      ? invoke("upsert_glossary_term", { input })
+      : Promise.resolve().then(() => {
+          const created: GlossaryTerm = {
+            id: input.id || `gloss-${Date.now()}`,
+            wrongPattern: input.wrongPattern.trim(),
+            replacement: input.replacement.trim(),
+            caseSensitive: Boolean(input.caseSensitive),
+            createdAt: new Date().toISOString(),
+          };
+          mockGlossaryTerms = [
+            ...mockGlossaryTerms.filter((t) => t.id !== created.id),
+            created,
+          ];
+          return created;
+        }),
+
+  deleteGlossaryTerm: (id: string): Promise<boolean> =>
+    isTauriEnv()
+      ? invoke("delete_glossary_term", { id })
+      : Promise.resolve().then(() => {
+          const before = mockGlossaryTerms.length;
+          mockGlossaryTerms = mockGlossaryTerms.filter((t) => t.id !== id);
+          return mockGlossaryTerms.length < before;
+        }),
+
+  applyGlossaryToMeeting: (meetingId: string): Promise<ApplyGlossaryResult> =>
+    isTauriEnv()
+      ? invoke("apply_glossary_to_meeting", { meetingId })
+      : Promise.resolve({ meeting: mockMeeting, updatedCount: 0 }),
 
   deleteMeeting: (id: string): Promise<void> =>
     isTauriEnv() ? invoke("delete_meeting", { id }) : Promise.resolve(),
@@ -534,15 +646,26 @@ export const api = {
   ): Promise<QaMessage> =>
     invoke("ask_meeting_ai", { meetingId, question, streamId }),
 
-  askLibraryAi: (question: string, streamId: string): Promise<LibraryQaMessage> =>
-    invoke("ask_library_ai", { question, streamId }),
+  askLibraryAi: (
+    question: string,
+    streamId: string,
+    filter?: LibraryFilter
+  ): Promise<LibraryQaMessage> =>
+    invoke("ask_library_ai", {
+      question,
+      streamId,
+      filter: filter ?? null,
+    }),
 
   listLibraryQa: (): Promise<LibraryQaMessage[]> => invoke("list_library_qa"),
 
   clearLibraryQa: (): Promise<void> => invoke("clear_library_qa"),
 
-  searchMeetingsSemantic: (query: string): Promise<SemanticHit[]> =>
-    invoke("search_meetings_semantic", { query }),
+  searchMeetingsSemantic: (
+    query: string,
+    filter?: LibraryFilter
+  ): Promise<SemanticHit[]> =>
+    invoke("search_meetings_semantic", { query, filter: filter ?? null }),
 
   cancelLlmStream: (streamId: string): Promise<boolean> =>
     isTauriEnv() ? invoke("cancel_llm_stream", { streamId }) : Promise.resolve(false),
@@ -558,6 +681,21 @@ export const api = {
       meetingId,
       targetPath: targetPath ?? null,
     }),
+
+  exportMeetingTranscript: (
+    meetingId: string,
+    format: TranscriptExportFormat,
+    targetPath?: string
+  ): Promise<string> =>
+    isTauriEnv()
+      ? invoke("export_meeting_transcript", {
+          meetingId,
+          format,
+          targetPath: targetPath ?? null,
+        })
+      : Promise.resolve(
+          mockMeeting.segments.map((s) => `${s.speakerKey}: ${s.text}`).join("\n")
+        ),
 
   exportMeetingHtml: (
     meetingId: string,
@@ -819,6 +957,7 @@ export const api = {
             preview: "",
             speakerCount: 2,
             tags: [],
+            folderId: null,
           },
           openActionItems: mockActionItems.filter((i) => i.status === "open"),
         }),

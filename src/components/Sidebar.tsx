@@ -13,14 +13,20 @@ import {
   Trash2,
   X,
 } from "lucide-react";
-import type { MeetingSummary, SemanticHit } from "../types";
+import type { Folder, MeetingSummary, SemanticHit } from "../types";
 import type { AudioImportQueueItem } from "../useAudioImportQueue";
+import { SidebarFolders } from "./SidebarFolders";
 
 interface SidebarProps {
   meetings: MeetingSummary[];
   allTags: string[];
   selectedTag: string | null;
   onSelectTag: (tag: string | null) => void;
+  folders?: Folder[];
+  selectedFolderId?: string | null;
+  onSelectFolder?: (folderId: string | null) => void;
+  onUpsertFolder?: (params: { id?: string | null; name: string; color?: string }) => Promise<void>;
+  onDeleteFolder?: (id: string) => Promise<void>;
   activeMeetingId: string | null;
   recordingMeetingId: string | null;
   searchQuery: string;
@@ -559,9 +565,11 @@ function SidebarMeetingList({
   semanticHits,
   hasFilter,
   selectedTag,
+  selectedFolderId,
   activeMeetingId,
   recordingMeetingId,
   onSelectTag,
+  onSelectFolder,
   onSelectMeeting,
   onRequestDeleteMeeting,
   onOpenCitation,
@@ -572,9 +580,11 @@ function SidebarMeetingList({
   semanticHits?: Record<string, SemanticHit>;
   hasFilter: boolean;
   selectedTag: string | null;
+  selectedFolderId?: string | null;
   activeMeetingId: string | null;
   recordingMeetingId: string | null;
   onSelectTag: (tag: string | null) => void;
+  onSelectFolder?: (folderId: string | null) => void;
   onSelectMeeting: (id: string) => void;
   onRequestDeleteMeeting: (meeting: MeetingSummary) => void;
   onOpenCitation?: (meetingId: string, startMs: number | null) => void;
@@ -586,17 +596,20 @@ function SidebarMeetingList({
         <div className="px-3 py-8 text-center text-[13px] space-y-2" style={{ color: "var(--ink-muted)" }}>
           <div>
             {hasFilter
-              ? "No meetings match your search or tag filter."
+              ? "No meetings match your search, folder, or tag filter."
               : "No meetings yet. Start recording or import a file."}
           </div>
-          {selectedTag && (
+          {(selectedTag || selectedFolderId) && (
             <button
               type="button"
-              onClick={() => onSelectTag(null)}
+              onClick={() => {
+                if (selectedTag) onSelectTag(null);
+                if (selectedFolderId && onSelectFolder) onSelectFolder(null);
+              }}
               className="text-[12px] underline cursor-pointer"
               style={{ color: "var(--accent)" }}
             >
-              Clear tag filter
+              Clear filters
             </button>
           )}
         </div>
@@ -705,6 +718,11 @@ export const Sidebar: React.FC<SidebarProps> = ({
   allTags,
   selectedTag,
   onSelectTag,
+  folders = [],
+  selectedFolderId = null,
+  onSelectFolder,
+  onUpsertFolder,
+  onDeleteFolder,
   activeMeetingId,
   recordingMeetingId,
   searchQuery,
@@ -733,11 +751,19 @@ export const Sidebar: React.FC<SidebarProps> = ({
 }) => {
   if (!isOpen) return null;
 
-  const visibleMeetings = selectedTag
-    ? meetings.filter((m) => m.tags.includes(selectedTag))
-    : meetings;
+  const visibleMeetings = meetings.filter((m) => {
+    if (selectedFolderId === "__unfiled__") {
+      if (m.folderId) return false;
+    } else if (selectedFolderId && m.folderId !== selectedFolderId) {
+      return false;
+    }
+    if (selectedTag && !m.tags.includes(selectedTag)) {
+      return false;
+    }
+    return true;
+  });
   const groups = isSemanticActive ? [] : groupMeetings(visibleMeetings);
-  const hasFilter = Boolean(searchQuery.trim() || selectedTag);
+  const hasFilter = Boolean(searchQuery.trim() || selectedTag || selectedFolderId);
   const actionsActive = workspaceMode === "actions";
 
   return (
@@ -764,6 +790,16 @@ export const Sidebar: React.FC<SidebarProps> = ({
         onSemanticToggle={onSemanticToggle}
         onOpenCommandPalette={onOpenCommandPalette}
       />
+      {onSelectFolder && (
+        <SidebarFolders
+          folders={folders}
+          meetings={meetings}
+          selectedFolderId={selectedFolderId}
+          onSelectFolder={onSelectFolder}
+          onUpsertFolder={onUpsertFolder}
+          onDeleteFolder={onDeleteFolder}
+        />
+      )}
       {onOpenActionItems ? (
         <div className="px-2 pb-2">
           <button
@@ -829,9 +865,11 @@ export const Sidebar: React.FC<SidebarProps> = ({
         semanticHits={semanticHits}
         hasFilter={hasFilter}
         selectedTag={selectedTag}
+        selectedFolderId={selectedFolderId}
         activeMeetingId={actionsActive ? null : activeMeetingId}
         recordingMeetingId={recordingMeetingId}
         onSelectTag={onSelectTag}
+        onSelectFolder={onSelectFolder}
         onSelectMeeting={onSelectMeeting}
         onRequestDeleteMeeting={onRequestDeleteMeeting}
         onOpenCitation={onOpenCitation}

@@ -1,11 +1,20 @@
 import { useCallback, useEffect, useState } from "react";
 import { save } from "@tauri-apps/plugin-dialog";
-import type { MeetingDetail, ToastItem } from "./types";
+import type { MeetingDetail, ToastItem, TranscriptExportFormat } from "./types";
 import { api, isTauriEnv } from "./lib";
 
 function sanitizeFileStem(title: string): string {
   return title.replace(/[<>:"/\\|?*]/g, "-").trim() || "meeting-notes";
 }
+
+const TRANSCRIPT_FORMAT_META: Record<
+  TranscriptExportFormat,
+  { name: string; mime: string; label: string }
+> = {
+  srt: { name: "SubRip Subtitles", mime: "application/x-subrip;charset=utf-8", label: "SRT" },
+  vtt: { name: "WebVTT Subtitles", mime: "text/vtt;charset=utf-8", label: "VTT" },
+  txt: { name: "Plain Text Transcript", mime: "text/plain;charset=utf-8", label: "TXT" },
+};
 
 export function useMeetingExports(
   activeMeeting: MeetingDetail | null,
@@ -86,6 +95,40 @@ export function useMeetingExports(
     }
   };
 
+  const handleExportTranscript = async (format: TranscriptExportFormat) => {
+    if (!activeMeeting) return;
+    if (activeMeeting.segments.length === 0) {
+      pushToast("info", "No transcript segments to export yet.");
+      return;
+    }
+    const meta = TRANSCRIPT_FORMAT_META[format];
+    const safeTitle = sanitizeFileStem(activeMeeting.title);
+    try {
+      if (!isTauriEnv()) {
+        const text = await api.exportMeetingTranscript(activeMeeting.id, format);
+        const blob = new Blob([text], { type: meta.mime });
+        const url = URL.createObjectURL(blob);
+        const a = document.createElement("a");
+        a.href = url;
+        a.download = `${safeTitle}.${format}`;
+        a.click();
+        URL.revokeObjectURL(url);
+        pushToast("success", `Downloaded transcript (.${format}).`);
+        return;
+      }
+      const target = await save({
+        defaultPath: `${safeTitle}.${format}`,
+        filters: [{ name: meta.name, extensions: [format] }],
+      });
+      if (target) {
+        await api.exportMeetingTranscript(activeMeeting.id, format, target);
+        pushToast("success", `Exported ${meta.label} transcript.`);
+      }
+    } catch (e) {
+      pushToast("error", String(e));
+    }
+  };
+
   const handlePrintMeeting = useCallback(() => {
     if (!activeMeeting) return;
     setIsPrinting(true);
@@ -120,6 +163,7 @@ export function useMeetingExports(
     handleCopyMarkdown,
     handleExportMarkdown,
     handleExportHtml,
+    handleExportTranscript,
     handlePrintMeeting,
     isPrinting,
     handleExportAudio,

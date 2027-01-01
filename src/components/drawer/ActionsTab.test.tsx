@@ -37,6 +37,7 @@ function makeMeeting(items: ActionItem[]): MeetingDetail {
     enhancedNotes: "",
     sourceType: "live",
     tags: [],
+    folderId: null,
     speakers: [],
     segments: [],
     qaMessages: [],

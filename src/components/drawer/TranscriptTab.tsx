@@ -32,6 +32,7 @@ interface TranscriptTabProps {
     patch: { text?: string; speakerKey?: string }
   ) => Promise<void>;
   onRetranscribe: () => Promise<void>;
+  onApplyGlossary?: () => Promise<void>;
   onSeekAudio: (seconds: number) => void;
 }
 
@@ -48,6 +49,7 @@ export const TranscriptTab: React.FC<TranscriptTabProps> = ({
   onMergeSpeakers,
   onUpdateSegment,
   onRetranscribe,
+  onApplyGlossary,
   onSeekAudio,
 }) => {
   const [selectedSpeaker, setSelectedSpeaker] = useState<string | null>(null);
@@ -158,6 +160,7 @@ export const TranscriptTab: React.FC<TranscriptTabProps> = ({
         effectiveMergeTarget={speakerEdit.effectiveMergeTarget}
         onChangeSearch={setTranscriptSearch}
         onRetranscribe={() => void onRetranscribe()}
+        onApplyGlossary={onApplyGlossary ? () => void onApplyGlossary() : undefined}
         onSelectSpeaker={setSelectedSpeaker}
         onStartEditSpeaker={speakerEdit.startEditSpeaker}
         onChangeSpeakerDraft={speakerEdit.setSpeakerDraft}

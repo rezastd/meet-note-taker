@@ -15,6 +15,7 @@ import type {
   MeetingSyncState,
   SyncTarget,
   Template,
+  TranscriptExportFormat,
 } from "../../types";
 import type { WorkspaceViewMode } from "./useWorkspaceDrafts";
 import { ExportMenu } from "./ExportMenu";
@@ -215,6 +216,7 @@ function WorkspaceActionControls({
   onCopy,
   onExportMarkdown,
   onExportHtml,
+  onExportTranscript,
   onPrintMeeting,
   onSyncNow,
   onOpenSyncSettings,
@@ -234,6 +236,7 @@ function WorkspaceActionControls({
   onCopy: () => void;
   onExportMarkdown: () => void;
   onExportHtml: () => void;
+  onExportTranscript?: (format: TranscriptExportFormat) => void;
   onPrintMeeting: () => void;
   onSyncNow: (targetId?: string) => Promise<void>;
   onOpenSyncSettings: () => void;
@@ -303,6 +306,8 @@ function WorkspaceActionControls({
       <ExportMenu
         onExportMarkdown={onExportMarkdown}
         onExportHtml={onExportHtml}
+        onExportTranscript={onExportTranscript}
+        hasTranscript={meeting.segments.length > 0}
         onPrintMeeting={onPrintMeeting}
       />
 
@@ -359,6 +364,7 @@ interface WorkspaceToolbarProps {
   onCopy: () => Promise<void>;
   onExportMarkdown: () => Promise<void>;
   onExportHtml: () => Promise<void>;
+  onExportTranscript?: (format: TranscriptExportFormat) => Promise<void>;
   onPrintMeeting: () => void;
   onSyncNow: (targetId?: string) => Promise<void>;
   onOpenSyncSettings: () => void;
@@ -389,6 +395,7 @@ export const WorkspaceToolbar: React.FC<WorkspaceToolbarProps> = ({
   onCopy,
   onExportMarkdown,
   onExportHtml,
+  onExportTranscript,
   onPrintMeeting,
   onSyncNow,
   onOpenSyncSettings,
@@ -430,6 +437,9 @@ export const WorkspaceToolbar: React.FC<WorkspaceToolbarProps> = ({
         onCopy={() => void onCopy()}
         onExportMarkdown={() => void onExportMarkdown()}
         onExportHtml={() => void onExportHtml()}
+        onExportTranscript={
+          onExportTranscript ? (format) => void onExportTranscript(format) : undefined
+        }
         onPrintMeeting={onPrintMeeting}
         onSyncNow={onSyncNow}
         onOpenSyncSettings={onOpenSyncSettings}
