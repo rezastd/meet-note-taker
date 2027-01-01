@@ -24,6 +24,7 @@ pub struct MeetingSummary {
     pub preview: String,
     pub speaker_count: i64,
     pub tags: Vec<String>,
+    pub folder_id: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -80,6 +81,7 @@ pub struct MeetingDetail {
     pub enhanced_notes: String,
     pub source_type: String,
     pub tags: Vec<String>,
+    pub folder_id: Option<String>,
     pub speakers: Vec<Speaker>,
     pub segments: Vec<TranscriptSegment>,
     pub qa_messages: Vec<QaMessage>,
@@ -188,7 +190,7 @@ pub(super) fn seed_builtin_templates(conn: &Connection) -> AppResult<()> {
     Ok(())
 }
 
-fn rebuild_fts_conn(conn: &Connection, meeting_id: &str) -> AppResult<()> {
+pub(super) fn rebuild_fts_conn(conn: &Connection, meeting_id: &str) -> AppResult<()> {
     conn.execute(
         "DELETE FROM meetings_fts WHERE meeting_id = ?1",
         params![meeting_id],
@@ -254,6 +256,7 @@ fn map_meeting_summary(r: &rusqlite::Row<'_>) -> rusqlite::Result<MeetingSummary
         preview,
         speaker_count: r.get(10)?,
         tags,
+        folder_id: r.get(12)?,
     })
 }
 
@@ -307,7 +310,7 @@ impl Database {
                 SELECT m.id, m.title, m.created_at, m.updated_at, m.duration_secs, m.status, m.local_only,
                        m.source_type, m.enhanced_notes, m.manual_notes,
                        (SELECT COUNT(*) FROM speakers s WHERE s.meeting_id = m.id) as speaker_count,
-                       m.tags
+                       m.tags, m.folder_id
                 FROM meetings m
                 ORDER BY m.created_at DESC
             "#;
@@ -346,7 +349,7 @@ impl Database {
                         SELECT m.id, m.title, m.created_at, m.updated_at, m.duration_secs, m.status, m.local_only,
                                m.source_type, m.enhanced_notes, m.manual_notes,
                                (SELECT COUNT(*) FROM speakers s WHERE s.meeting_id = m.id) as speaker_count,
-                               m.tags
+                               m.tags, m.folder_id
                         FROM meetings m
                         JOIN meetings_fts f ON f.meeting_id = m.id
                         WHERE meetings_fts MATCH ?1
@@ -370,7 +373,7 @@ impl Database {
                 .query_row(
                     "SELECT id, title, created_at, updated_at, duration_secs, status, audio_path, local_only,
                             language, summary_language, template_id, manual_notes, enhanced_notes, source_type, tags,
-                            calendar_event_id
+                            calendar_event_id, folder_id
                      FROM meetings WHERE id = ?1",
                     params![id],
                     |r| {
@@ -392,6 +395,7 @@ impl Database {
                             enhanced_notes: r.get(12)?,
                             source_type: r.get(13)?,
                             tags,
+                            folder_id: r.get(16)?,
                             speakers: Vec::new(),
                             segments: Vec::new(),
                             qa_messages: Vec::new(),
@@ -558,6 +562,36 @@ impl Database {
                 }
             }
             rebuild_fts_conn(conn, id)?;
+            Ok(())
+        })?;
+        self.get_meeting(id)
+    }
+
+    pub fn set_meeting_folder(
+        &self,
+        id: &str,
+        folder_id: Option<&str>,
+    ) -> AppResult<MeetingDetail> {
+        let now = Utc::now().to_rfc3339();
+        let clean_folder = folder_id.map(str::trim).filter(|s| !s.is_empty());
+        self.with_write(|conn| {
+            if let Some(fid) = clean_folder {
+                let exists: Option<String> = conn
+                    .query_row("SELECT id FROM folders WHERE id = ?1", params![fid], |r| {
+                        r.get(0)
+                    })
+                    .optional()?;
+                if exists.is_none() {
+                    return Err(AppError::NotFound(format!("Folder {fid} not found")));
+                }
+            }
+            let updated = conn.execute(
+                "UPDATE meetings SET folder_id = ?1, updated_at = ?2 WHERE id = ?3",
+                params![clean_folder, now, id],
+            )?;
+            if updated == 0 {
+                return Err(AppError::NotFound(format!("Meeting {id} not found")));
+            }
             Ok(())
         })?;
         self.get_meeting(id)

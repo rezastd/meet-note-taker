@@ -200,6 +200,52 @@ textarea {
   }
 }
 
+/* Native range slider layered over the speaker-colored speech timeline. */
+.folio-timeline-range {
+  -webkit-appearance: none;
+  appearance: none;
+  background: transparent;
+}
+
+.folio-timeline-range::-webkit-slider-runnable-track {
+  height: 0.5rem;
+  border-radius: 9999px;
+  background: transparent;
+}
+
+.folio-timeline-range::-webkit-slider-thumb {
+  -webkit-appearance: none;
+  appearance: none;
+  width: 0.85rem;
+  height: 0.85rem;
+  border-radius: 9999px;
+  background: var(--accent);
+  border: 2px solid var(--bg-surface);
+  margin-top: calc((0.5rem - 0.85rem) / 2);
+  box-shadow: 0 1px 2px rgba(0, 0, 0, 0.2);
+}
+
+.folio-timeline-range::-moz-range-track {
+  height: 0.5rem;
+  border-radius: 9999px;
+  background: transparent;
+  border: 0;
+}
+
+.folio-timeline-range::-moz-range-thumb {
+  width: 0.85rem;
+  height: 0.85rem;
+  border-radius: 9999px;
+  background: var(--accent);
+  border: 2px solid var(--bg-surface);
+  box-shadow: 0 1px 2px rgba(0, 0, 0, 0.2);
+}
+
+.folio-timeline-range:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 4px;
+}
+
 html.folio-call-pill-window,
 html.folio-call-pill-window body,
 html.folio-call-pill-window #root {

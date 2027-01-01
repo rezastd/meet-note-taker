@@ -7,8 +7,8 @@
 
 ## 2. Core Architecture & Tech Stack
 - **Desktop Shell:** Tauri v2 (`src-tauri/src/lib.rs`), system tray (`main-tray` with show, toggle-recording, and quit actions), an always-on-top frameless transparent secondary Mini Call Pill window (`label: "call-pill"`, `src-tauri/src/call_pill.rs`, `src-tauri/capabilities/call-pill.json`), native asset protocol, and an embedded loopback-only HTTP/1.1 Range server (`audio/server.rs`) for reliable `<audio>` playback and seeking in WKWebView and WebView2.
-- **Frontend:** React 19 + TypeScript + Vite + Tailwind CSS v4 + Lucide icons (`lucide-react`) + `react-markdown` + `remark-gfm`.
-- **Database:** SQLite (`rusqlite` bundled, WAL mode with bounded read-only connection pool `MAX_READERS = 4`, foreign keys enabled) modularized in `src-tauri/src/db/` (schema v7) with tables `meetings`, `speakers` (with `suggested_speaker_name`, `suggested_confidence`, `voice_embedding`), `voice_profiles`, `transcript_segments`, `templates`, `qa_messages`, `action_items`, `calendar_events`, `chunks` (with `embedding_model`, `embedding_dim`, plus `chunks_fts`), `sync_targets`, `meeting_sync_states`, `meeting_bookmarks`, `settings`, and **FTS5** full-text search (`meetings_fts`) indexing meeting titles, rough notes, enhanced notes, tags, and transcript text.
+- **Frontend:** React 19 + TypeScript + Vite (code-split via `manualChunks` and `React.lazy` for modals/secondary views) + Tailwind CSS v4 + Lucide icons (`lucide-react`) + `react-markdown` + `remark-gfm`.
+- **Database:** SQLite (`rusqlite` bundled, WAL mode with bounded read-only connection pool `MAX_READERS = 4`, foreign keys enabled) modularized in `src-tauri/src/db/` (schema v8) with tables `meetings` (with nullable `folder_id` FK `ON DELETE SET NULL`), `folders`, `glossary_terms`, `speakers` (with `suggested_speaker_name`, `suggested_confidence`, `voice_embedding`), `voice_profiles`, `transcript_segments`, `templates`, `qa_messages`, `action_items`, `calendar_events`, `chunks` (with `embedding_model`, `embedding_dim`, plus `chunks_fts`), `sync_targets`, `meeting_sync_states`, `meeting_bookmarks`, `settings`, and **FTS5** full-text search (`meetings_fts`) indexing meeting titles, rough notes, enhanced notes, tags, and transcript text.
 - **Audio Capture:**
   - **Windows:** **WASAPI** dual-stream capture (Render Loopback + Microphone Capture).
   - **macOS:** **CoreAudio (`cpal`)** microphone capture paired with a compiled Objective-C **ScreenCaptureKit** helper (`src-tauri/macos/sck_audio.m` -> `folio-sck-audio`, compiled via `clang` in `src-tauri/build.rs`) or optional virtual loopback devices (BlackHole, Loopback, Soundflower).
@@ -35,6 +35,7 @@
 4. **Localhost Audio Playback Server (`src-tauri/src/audio/server.rs`):**
    - Binds an ephemeral loopback-only TCP listener (`127.0.0.1:0`) secured with a per-session UUID path token (`/audio/<token>/<meeting_id>.wav`).
    - Implements `GET`, `HEAD`, `OPTIONS`, `Accept-Ranges: bytes`, and RFC 7233 single-range `206 Partial Content` / `416 Range Not Satisfiable` responses so WKWebView (macOS) and WebView2 (Windows) can play and seek WAV recordings reliably.
+   - Paired with `AudioPlayerBar.tsx`: direct `<select>` playback speed control (`0.5×`–`2×`, persisted in `localStorage`), keyboard shortcuts (`[`, `]`, `Space`, `←`, `→`), `aria-valuetext`, `★` bookmark buttons, and a zero-decode coalesced speaker-colored speech timeline behind the native `<input type="range">` scrubber.
 5. **Meeting Detection (`src-tauri/src/audio/meeting_detect.rs`):**
    - Opt-in background monitor polling every 5 s with a 10-minute (600 s) per-app cooldown while not already recording:
      - **Windows:** Inspects `HKCU\SOFTWARE\Microsoft\Windows\CurrentVersion\CapabilityAccessManager\ConsentStore\microphone\NonPackaged` for active (`LastUsedTimeStart > 0` and `LastUsedTimeStop == 0`) call apps (Zoom, Microsoft Teams, Discord, Slack, Webex, Google Meet, Chrome, Edge, Firefox).
@@ -62,8 +63,9 @@
    - **Whisper Models:** `whisper-small` (~466 MB), `whisper-medium` (~1460 MB), `whisper-large-v3-turbo-q5_0` (~574 MB), `whisper-large-v3-turbo-q8_0` (~874 MB), `whisper-large-v3-q5_0` (~1081 MB), and `whisper-large-v3` (~3095 MB FP16).
    - **Diarization Models:** `diarization-seg` (Pyannote Segmentation 3.0 ONNX) and `diarization-emb` (3D-Speaker Embedding ONNX, reused for local speaker voiceprints).
    - **Offline Embedding Models:** `embed-multilingual-e5-small` (~236 MB F16 safetensors from `hale03/multilingual-e5-small-f16` with fallback to `intfloat/multilingual-e5-small`) executed on CPU via pure-Rust Candle (`llm/local_embed.rs`, `tokenizers` with pure-Rust `fancy-regex`).
-4. **Languages (`src/lib/languages.ts`):**
+4. **Languages & Custom Glossary (`src/lib/languages.ts`, `src-tauri/src/db/glossary.rs`):**
    - Per-meeting and default audio language (`auto`, `en`, `id`, `vi`, `es`, `fr`, `de`, `ja`, `ko`, `zh`) and summary output language (`same` or any of the 9 supported languages), plus optional `stt_prompt` vocabulary hints for mixed-language/domain terms.
+   - Custom term glossary (`glossary_terms`): Unicode-safe char-index longest-first word-boundary replacer (optional case sensitivity) woven into live/post-meeting STT prompts (bounded ≤ 240 chars via `merge_glossary_into_prompt`), applied during transcription in `stt/pipeline.rs`, managed in `Settings → Transcription` (`GlossarySection.tsx`), and re-applicable retroactively via **Apply glossary** (`apply_glossary_to_meeting`).
 
 ---
 
@@ -74,8 +76,8 @@
   - Supports local servers (**Ollama**, **LM Studio**, **`llama-server`**) and cloud endpoints (**OpenAI**, **Google Gemini** via `/v1beta/openai`, **OpenRouter**, **Groq**, **DeepSeek**, custom proxies) with live model discovery (`/models`) and SSE streaming (`llm-stream-chunk`).
 - **Templates, Search & Q&A:**
   - 5 built-in templates (`General Meeting`, `Daily Standup`, `1:1 Check-in`, `Client / Discovery Call`, `Technical Design Review`) plus user-created custom Markdown templates.
-  - Instant cross-meeting FTS5 search (`meetings_fts`) and hybrid semantic search (`library_qa.rs`): fuses BM25 + cosine vectors with strict `(embedding_model, embedding_dim)` isolation, controlled by `embedding_backend` (`"auto"` preferring local Candle `embed-multilingual-e5-small`, `"local"`, `"provider"`, `"off"`) plus one-click `"Re-index meetings"` emitting `reindex-progress`.
-  - Scoped single-meeting **"Ask AI"** Q&A chat stored in `qa_messages` and cross-meeting **"Ask Library AI"** (always excluding `local_only` chunks whenever the chat LLM is non-loopback).
+  - Instant cross-meeting FTS5 search (`meetings_fts`), color-coded **Folders/Series** (`folders` table + `meetings.folder_id`, Unfiled bucket, inline sidebar CRUD, workspace picker, Command Palette quick actions), and hybrid semantic search (`library_qa.rs`): fuses BM25 + cosine vectors with strict `(embedding_model, embedding_dim)` isolation, controlled by `embedding_backend` (`"auto"` preferring local Candle `embed-multilingual-e5-small`, `"local"`, `"provider"`, `"off"`) plus one-click `"Re-index meetings"` emitting `reindex-progress`.
+  - Scoped single-meeting **"Ask AI"** Q&A chat stored in `qa_messages` and cross-meeting **"Ask Library AI"** with collapsible `LibraryFilter` controls (`folder_id` including `"__unfiled__"`, `tag`, `from_date`, `to_date`). Privacy boundaries (`local_only` / `strict_local_only`) and scope filters are both enforced **before** top-k truncation.
 
 ---
 
@@ -85,7 +87,7 @@
   - **macOS:** `~/Library/Application Support/com.folio.meetnotetaker/`
   - Stores `folio.db` (SQLite), `recordings/` (`<meeting_id>.wav`), `models/` (`whisper/`, `diarization/`, `embeddings/`, `bin/whisper/`, `bin/sherpa/`), and `bin/folio-sck-audio` (macOS helper fallback extraction path).
 - **Audio Retention:** Configurable policy applied on startup and/or after transcription (`keep_forever`, `30_days`, `7_days`, `after_transcription`).
-- **Export & Obsidian Sync (`src-tauri/src/export.rs`):** Clean Markdown export with YAML frontmatter (`title`, `date`, `duration`, `local_only`, `speakers`, `tags`), Enhanced Notes, Rough Notes (`## My Rough Notes`), and Timestamped Transcript (`## Transcript`), plus self-contained offline Editorial HTML export (`render_meeting_html`, strict HTML escaping and safe `http`/`https` link validation, embedded Calm Editorial light paper & `@media print` CSS, zero external CDN requests) and a native **Print / Save as PDF…** portal sheet (`MeetingPrintSheet.tsx` via `window.print()`). Exposed from `ExportMenu.tsx` and the Command Palette. Optional automatic sync on note updates/enhancements to a configured local Obsidian vault folder (`YYYY-MM-DD <sanitized-title>.md`).
+- **Export & Obsidian Sync (`src-tauri/src/export.rs`):** Clean Markdown export with YAML frontmatter (`title`, `date`, `duration`, `local_only`, `speakers`, `tags`), Enhanced Notes, Rough Notes (`## My Rough Notes`), and Timestamped Transcript (`## Transcript`); self-contained offline Editorial HTML export (`render_meeting_html`, strict HTML escaping and safe `http`/`https` link validation, embedded Calm Editorial light paper & `@media print` CSS, zero external CDN requests); native **Print / Save as PDF…** portal sheet (`MeetingPrintSheet.tsx` via `window.print()`); and timestamped transcript exports (`.srt`, `.vtt` with `-->` sanitized to `->`, and `.txt`) via `export_meeting_transcript`. All four file-export IPC commands (`export_meeting_markdown`, `export_meeting_html`, `export_meeting_transcript`, `export_meeting_audio`) open native Save dialogs directly in Rust (`tauri_plugin_dialog::DialogExt`) rather than accepting raw webview `target_path` strings, and write/copy strictly through `validate_export_target_path` + `create_new(true)` sibling temp files with symlink rejection, extension allowlists, and atomic rename. Exposed from `ExportMenu.tsx` and the Command Palette. Optional automatic sync on note updates/enhancements to a configured local Obsidian vault folder (`YYYY-MM-DD <sanitized-title>.md`).
 
 ---
 
@@ -103,25 +105,25 @@ Configured in `src/styles/tokens.css` with `system`, `light`, and `dark` theme m
   - `calendar.rs` & `calendar_oauth.rs`: ICS file/subscription sync, attendee speaker hints, plus Google Calendar API v3 & Microsoft Graph `/me/calendarView` OAuth 2.0 Authorization Code + PKCE (S256) sync with loopback `127.0.0.1:0` listener, OS keychain tokens, auto-refresh, and source reconciliation.
   - `call_pill.rs`: Secondary always-on-top Mini Call Pill window lifecycle, positioning, visibility policy, and quick-jot resizing (paired with `src-tauri/capabilities/call-pill.json`).
   - `commands/`: modular IPC handlers (`mod.rs`, `meetings.rs`, `recording.rs`, `llm.rs`, `actions_calendar.rs`, `system.rs`).
-  - `db/`: SQLite schema v7, WAL read-pool (`mod.rs`), `migrations.rs`, `settings.rs`, `meetings.rs`, `voice_profiles.rs`, `action_items.rs`, `calendar.rs`, `chunks.rs`, `sync.rs`, `bookmarks.rs`, and `tests.rs`.
+  - `db/`: SQLite schema v8, WAL read-pool (`mod.rs`), `migrations.rs`, `settings.rs`, `meetings.rs`, `folders.rs`, `glossary.rs`, `voice_profiles.rs`, `action_items.rs`, `calendar.rs`, `chunks.rs`, `sync.rs`, `bookmarks.rs`, and `tests.rs`.
   - `security.rs`: Keychain credential access (`keyring`) and `enforce_network_policy` guard.
-  - `export.rs`: Markdown + YAML frontmatter renderer (excluding `dropped` action items), self-contained Editorial HTML renderer (`render_meeting_html`), and Obsidian vault sync.
+  - `export.rs`: Markdown + YAML frontmatter renderer (excluding `dropped` action items), self-contained Editorial HTML renderer (`render_meeting_html`), `.srt`/`.vtt`/`.txt` transcript exporters (`render_transcript_srt`, `render_transcript_vtt`, `render_transcript_txt`), and Obsidian vault sync.
   - `reminders.rs`: Consolidated daily local OS due-date reminder evaluator and background worker.
   - `shortcuts.rs`: Cross-platform global OS hotkey registration and handler (`tauri-plugin-global-shortcut` v2).
   - `error.rs`: Unified `AppError` / `AppResult` types.
-  - `audio/`: `capture.rs` (WASAPI / CoreAudio + ScreenCaptureKit), `resample.rs` (sinc resampler, HPF, VAD, speech spans), `import.rs` (`symphonia 0.6` + `symphonia-opus 0.1`), `server.rs` (HTTP Range playback server), `wakelock.rs`, and `meeting_detect.rs`.
-  - `stt/`: `pipeline.rs`, `whisper_server.rs`, `local_whisper.rs`, `gemini.rs`, `openai_compat.rs`, `diarization.rs`, `voiceprints.rs` (offline speaker memory via `libloading` over `sherpa-onnx`), and `align.rs`.
-  - `llm/`: `client.rs`, `prompts.rs`, `live_notes.rs`, `local_embed.rs` (pure-Rust Candle Multilingual E5 Small), and `library_qa.rs` (hybrid BM25 + embeddings, strict model/dim isolation, debounced `ChunkRebuildManager`, `reindex_all_meetings`).
+  - `audio/`: `capture.rs` (WASAPI / CoreAudio + ScreenCaptureKit, `CaptureReaderConfig`, `as_chunks`), `resample.rs` (sinc resampler, HPF, VAD, speech spans), `import.rs` (`symphonia 0.6` + `symphonia-opus 0.1`), `server.rs` (HTTP Range playback server), `wakelock.rs`, and `meeting_detect.rs`.
+  - `stt/`: `pipeline.rs` (live & post-meeting glossary prompt enrichment and auto-replace), `whisper_server.rs`, `local_whisper.rs`, `gemini.rs`, `openai_compat.rs`, `diarization.rs`, `voiceprints.rs` (offline speaker memory via `libloading` over `sherpa-onnx`), and `align.rs`.
+  - `llm/`: `client.rs`, `prompts.rs`, `live_notes.rs`, `local_embed.rs` (pure-Rust Candle Multilingual E5 Small), and `library_qa.rs` (hybrid BM25 + embeddings, strict model/dim isolation, `LibraryFilter` pre-truncation scoping + privacy filtering, debounced `ChunkRebuildManager`, `reindex_all_meetings`).
   - `sync/`: `mod.rs`, `notion.rs`, `notion_blocks.rs` (native `to_do` blocks + section deduplication), and `webhook.rs`.
   - `models/`: `catalog.rs` and `manager.rs`.
 - **`src-tauri/macos/sck_audio.m`:** Standalone Objective-C ScreenCaptureKit audio capture helper compiled via `clang` by `src-tauri/build.rs` on macOS.
-- **`src/`:** `App.tsx`, `types/index.ts`, `lib/tauri.ts`, `lib/languages.ts`, `lib/markdownEditor.ts`, `useAudioImportQueue.ts`, `useMeetingExports.ts`, `useTauriEvents.ts`, `styles/tokens.css`, `styles/app.css`, and `components/` (`Sidebar.tsx`, `MeetingWorkspace.tsx`, `ActionItemsWorkspace.tsx`, `CallPillApp.tsx`, `CommandPalette.tsx`, `RightDrawer.tsx`, `RecordingBar.tsx`, `AudioPlayerBar.tsx`, `SettingsModal.tsx`, `ModelManagerModal.tsx`, `OnboardingWizard.tsx`, `MeetingDetectedBanner.tsx`, `drawer/SpeakerControls.tsx`, `settings/PrivacyTab.tsx`, `settings/LlmSection.tsx`, `settings/CalendarTab.tsx`, and `workspace/` including `EditorialMarkdownEditor.tsx`, `ExportMenu.tsx`, `MeetingPrintSheet.tsx`).
+- **`src/`:** `App.tsx` (lazy-loads modals & secondary views via `React.lazy` + `Suspense`), `types/index.ts`, `lib/tauri.ts`, `lib/languages.ts`, `lib/markdownEditor.ts`, `useAppBootstrap.ts`, `useMeetingActions.ts`, `useLlmActions.ts`, `useAudioImportQueue.ts`, `useMeetingExports.ts`, `useTauriEvents.ts`, `styles/tokens.css`, `styles/app.css` (includes `.folio-timeline-range` slider styles), and `components/` (`Sidebar.tsx`, `SidebarFolders.tsx`, `MeetingWorkspace.tsx`, `ActionItemsWorkspace.tsx`, `CallPillApp.tsx`, `CommandPalette.tsx`, `RightDrawer.tsx`, `RecordingBar.tsx`, `AudioPlayerBar.tsx`, `SettingsModal.tsx`, `ModelManagerModal.tsx`, `OnboardingWizard.tsx`, `MeetingDetectedBanner.tsx`, `drawer/AskAiTab.tsx`, `drawer/SpeakerControls.tsx`, `settings/PrivacyTab.tsx`, `settings/SttSection.tsx`, `settings/GlossarySection.tsx`, `settings/LlmSection.tsx`, `settings/CalendarTab.tsx`, and `workspace/` including `EditorialMarkdownEditor.tsx`, `ExportMenu.tsx`, `MeetingPrintSheet.tsx`, `WorkspaceMetadata.tsx`).
 
 ---
 
 ## 9. Audio Import — Decision Record (Implemented, Wave 1 `W1-1`)
 
-> **Status: Implemented (Wave 1 `W1-1`).** See `docs/p2-p3-specs.md` for full Wave 1–3 specifications.
+> **Status: Implemented (Wave 1 `W1-1`).** See `docs/p2-p3-specs.md` for Wave 1–3 specifications and `docs/wave-4-specs.md` for Wave 4 specifications.
 
 ### 9.1 Shipped implementation
 - **Decoder (`src-tauri/src/audio/import.rs`):** Pure-Rust `symphonia 0.6` + `symphonia-opus 0.1` (`OpusDecoder` registered at `Tier::Fallback`) decoding WAV, MP3, FLAC, OGG, Opus, M4A, MP4, WebM, and MKV tracks to 16 kHz mono 16-bit WAV with zero external `ffmpeg` install required.

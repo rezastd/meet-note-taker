@@ -1,16 +1,21 @@
 import React, { useEffect, useId, useRef, useState } from "react";
-import { ChevronDown, Download, FileCode, FileText, Printer } from "lucide-react";
+import { ChevronDown, Download, FileCode, FileText, Printer, Subtitles } from "lucide-react";
+import type { TranscriptExportFormat } from "../../types";
 
 interface ExportMenuProps {
   onExportMarkdown: () => void;
   onExportHtml: () => void;
   onPrintMeeting: () => void;
+  onExportTranscript?: (format: TranscriptExportFormat) => void;
+  hasTranscript?: boolean;
 }
 
 export const ExportMenu: React.FC<ExportMenuProps> = ({
   onExportMarkdown,
   onExportHtml,
   onPrintMeeting,
+  onExportTranscript,
+  hasTranscript = true,
 }) => {
   const [open, setOpen] = useState(false);
   const triggerRef = useRef<HTMLButtonElement | null>(null);
@@ -23,7 +28,7 @@ export const ExportMenu: React.FC<ExportMenuProps> = ({
     if (!open) return;
     if (openedByKeyRef.current) {
       openedByKeyRef.current = false;
-      const first = menuRef.current?.querySelector<HTMLButtonElement>("button");
+      const first = menuRef.current?.querySelector<HTMLButtonElement>("button:not(:disabled)");
       first?.focus();
     }
 
@@ -49,7 +54,9 @@ export const ExportMenu: React.FC<ExportMenuProps> = ({
   }, [open]);
 
   const handleMenuKeyDown = (e: React.KeyboardEvent<HTMLDivElement>) => {
-    const items = Array.from(menuRef.current?.querySelectorAll<HTMLButtonElement>("button") ?? []);
+    const items = Array.from(
+      menuRef.current?.querySelectorAll<HTMLButtonElement>("button:not(:disabled)") ?? []
+    );
     if (items.length === 0) return;
     const current = items.indexOf(document.activeElement as HTMLButtonElement);
     if (e.key === "ArrowDown") {
@@ -80,7 +87,7 @@ export const ExportMenu: React.FC<ExportMenuProps> = ({
         ref={triggerRef}
         type="button"
         aria-label="Export options"
-        title="Export Markdown, Editorial HTML, or Print / Save as PDF"
+        title="Export Markdown, HTML, Subtitles, Transcript, or Print / Save as PDF"
         aria-haspopup="menu"
         aria-expanded={open}
         aria-controls={open ? menuId : undefined}
@@ -114,7 +121,7 @@ export const ExportMenu: React.FC<ExportMenuProps> = ({
           role="menu"
           aria-label="Export options"
           onKeyDown={handleMenuKeyDown}
-          className="absolute right-0 mt-2 w-56 rounded-xl border p-1.5 z-40 space-y-0.5"
+          className="absolute right-0 mt-2 w-60 rounded-xl border p-1.5 z-40 space-y-0.5"
           style={{
             backgroundColor: "var(--bg-elevated)",
             borderColor: "var(--border-strong)",
@@ -141,6 +148,44 @@ export const ExportMenu: React.FC<ExportMenuProps> = ({
             <FileCode className="w-4 h-4 shrink-0" style={{ color: "var(--accent)" }} aria-hidden="true" />
             Export Editorial HTML (.html)
           </button>
+          {onExportTranscript && (
+            <>
+              <hr className="my-1 border-0 border-t" style={{ borderColor: "var(--border-hairline)" }} aria-hidden="true" />
+              <button
+                type="button"
+                role="menuitem"
+                disabled={!hasTranscript}
+                onClick={() => runAction(() => onExportTranscript("srt"))}
+                className="w-full flex items-center gap-2.5 px-2.5 py-2 rounded-lg text-[13px] text-left cursor-pointer hover:bg-[var(--bg-hover)] focus:bg-[var(--bg-hover)] outline-none disabled:opacity-40 disabled:cursor-not-allowed"
+                style={{ color: "var(--ink-primary)" }}
+              >
+                <Subtitles className="w-4 h-4 shrink-0" style={{ color: "var(--ink-muted)" }} aria-hidden="true" />
+                Export Subtitles (.srt)
+              </button>
+              <button
+                type="button"
+                role="menuitem"
+                disabled={!hasTranscript}
+                onClick={() => runAction(() => onExportTranscript("vtt"))}
+                className="w-full flex items-center gap-2.5 px-2.5 py-2 rounded-lg text-[13px] text-left cursor-pointer hover:bg-[var(--bg-hover)] focus:bg-[var(--bg-hover)] outline-none disabled:opacity-40 disabled:cursor-not-allowed"
+                style={{ color: "var(--ink-primary)" }}
+              >
+                <Subtitles className="w-4 h-4 shrink-0" style={{ color: "var(--ink-muted)" }} aria-hidden="true" />
+                Export WebVTT (.vtt)
+              </button>
+              <button
+                type="button"
+                role="menuitem"
+                disabled={!hasTranscript}
+                onClick={() => runAction(() => onExportTranscript("txt"))}
+                className="w-full flex items-center gap-2.5 px-2.5 py-2 rounded-lg text-[13px] text-left cursor-pointer hover:bg-[var(--bg-hover)] focus:bg-[var(--bg-hover)] outline-none disabled:opacity-40 disabled:cursor-not-allowed"
+                style={{ color: "var(--ink-primary)" }}
+              >
+                <FileText className="w-4 h-4 shrink-0" style={{ color: "var(--ink-muted)" }} aria-hidden="true" />
+                Export Transcript (.txt)
+              </button>
+            </>
+          )}
           <hr className="my-1 border-0 border-t" style={{ borderColor: "var(--border-hairline)" }} aria-hidden="true" />
           <button
             type="button"

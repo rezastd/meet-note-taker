@@ -1,12 +1,14 @@
 import React, { useState } from "react";
 import { ListChecks, MessageSquare, PanelRightClose, Users } from "lucide-react";
-import type { LibraryQaMessage, MeetingDetail, Speaker } from "../types";
+import type { Folder, LibraryFilter, LibraryQaMessage, MeetingDetail, Speaker } from "../types";
 import { TranscriptTab } from "./drawer/TranscriptTab";
 import { AskAiTab } from "./drawer/AskAiTab";
 import { ActionsTab } from "./drawer/ActionsTab";
 
 interface RightDrawerProps {
   meeting: MeetingDetail;
+  folders?: Folder[];
+  allTags?: string[];
   isOpen: boolean;
   onClose: () => void;
   onRenameSpeaker: (
@@ -22,6 +24,7 @@ interface RightDrawerProps {
     patch: { text?: string; speakerKey?: string }
   ) => Promise<void>;
   onRetranscribe: () => Promise<void>;
+  onApplyGlossary?: () => Promise<void>;
   onSeekAudio: (seconds: number) => void;
   onJumpToTimestamp: (seconds: number) => void;
   jumpRequest: { ms: number; seq: number } | null;
@@ -36,8 +39,8 @@ interface RightDrawerProps {
   libraryMessages?: LibraryQaMessage[];
   libraryStreamingText?: string;
   isAskingLibrary?: boolean;
-  libraryError?: { question: string; message: string } | null;
-  onAskLibraryAi?: (question: string) => Promise<void>;
+  libraryError?: { question: string; message: string; filter?: LibraryFilter } | null;
+  onAskLibraryAi?: (question: string, filter?: LibraryFilter) => Promise<void>;
   onCancelLibraryAskAi?: () => void;
   onClearLibraryQa?: () => Promise<void>;
   onRetryLibraryAskAi?: () => void;
@@ -51,6 +54,8 @@ interface RightDrawerProps {
 
 export const RightDrawer: React.FC<RightDrawerProps> = ({
   meeting,
+  folders = [],
+  allTags = [],
   isOpen,
   onClose,
   onRenameSpeaker,
@@ -59,6 +64,7 @@ export const RightDrawer: React.FC<RightDrawerProps> = ({
   onMergeSpeakers,
   onUpdateSegment,
   onRetranscribe,
+  onApplyGlossary,
   onSeekAudio,
   onJumpToTimestamp,
   jumpRequest,
@@ -180,6 +186,7 @@ export const RightDrawer: React.FC<RightDrawerProps> = ({
           onMergeSpeakers={onMergeSpeakers}
           onUpdateSegment={onUpdateSegment}
           onRetranscribe={onRetranscribe}
+          onApplyGlossary={onApplyGlossary}
           onSeekAudio={onSeekAudio}
         />
       ) : tab === "ask" ? (
@@ -194,6 +201,8 @@ export const RightDrawer: React.FC<RightDrawerProps> = ({
           onRetryAskAi={onRetryAskAi}
           onDismissQaError={onDismissQaError}
           onJumpToTimestamp={onJumpToTimestamp}
+          folders={folders}
+          allTags={allTags}
           libraryMessages={libraryMessages}
           libraryStreamingText={libraryStreamingText}
           isAskingLibrary={isAskingLibrary}

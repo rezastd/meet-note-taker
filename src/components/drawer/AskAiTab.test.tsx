@@ -110,4 +110,49 @@ describe("AskAiTab", () => {
     fireEvent.click(screen.getByRole("button", { name: "Retry question" }));
     expect(props.onRetryAskAi).toHaveBeenCalledTimes(1);
   });
+
+  it("sends scoped folder, tag, and date filters in All meetings mode and clears them", () => {
+    const onAskLibraryAi = vi.fn().mockResolvedValue(undefined);
+    const props = makeProps({
+      folders: [
+        {
+          id: "f-eng",
+          name: "Engineering",
+          color: "#1F5E4B",
+          meetingCount: 2,
+          createdAt: "2026-12-01T00:00:00Z",
+          updatedAt: "2026-12-01T00:00:00Z",
+        },
+      ],
+      allTags: ["backend", "pricing"],
+      onAskLibraryAi,
+    });
+    render(<AskAiTab {...props} />);
+
+    fireEvent.click(screen.getByRole("button", { name: "All meetings" }));
+    expect(screen.getByRole("search", { name: "Scope library AI" })).toBeTruthy();
+
+    fireEvent.click(screen.getByRole("button", { name: /Filters/ }));
+    fireEvent.change(screen.getByLabelText("Folder"), { target: { value: "f-eng" } });
+    fireEvent.change(screen.getByLabelText("Tag"), { target: { value: "backend" } });
+    fireEvent.change(screen.getByLabelText("From"), { target: { value: "2026-12-01" } });
+    fireEvent.change(screen.getByLabelText("To"), { target: { value: "2026-12-31" } });
+
+    expect(screen.getByRole("button", { name: "Filters (4)" })).toBeTruthy();
+
+    fireEvent.change(screen.getByPlaceholderText("Ask across all meetings..."), {
+      target: { value: "What changed?" },
+    });
+    fireEvent.submit(screen.getByPlaceholderText("Ask across all meetings...").closest("form")!);
+
+    expect(onAskLibraryAi).toHaveBeenCalledWith("What changed?", {
+      folderId: "f-eng",
+      tag: "backend",
+      fromDate: "2026-12-01",
+      toDate: "2026-12-31",
+    });
+
+    fireEvent.click(screen.getByRole("button", { name: "Clear" }));
+    expect(screen.getByRole("button", { name: "Filters" })).toBeTruthy();
+  });
 });

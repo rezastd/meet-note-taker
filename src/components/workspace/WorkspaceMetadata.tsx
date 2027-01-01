@@ -1,6 +1,6 @@
 import React, { useEffect, useState } from "react";
-import { Check, Globe, Plus, Tag, X } from "lucide-react";
-import type { MeetingDetail, MeetingPatch } from "../../types";
+import { Check, Folder as FolderIcon, Globe, Plus, Tag, X } from "lucide-react";
+import type { Folder, MeetingDetail, MeetingPatch } from "../../types";
 import { AUDIO_LANGUAGES, SUMMARY_LANGUAGES } from "../../lib";
 
 function formatDurationHuman(secs: number): string {
@@ -195,8 +195,9 @@ function WorkspaceTagEditor({
 export const WorkspaceMetadata: React.FC<{
   meeting: MeetingDetail;
   allTags: string[];
+  folders?: Folder[];
   onUpdateMeeting: (meetingId: string, patch: MeetingPatch) => Promise<void>;
-}> = ({ meeting, allTags, onUpdateMeeting }) => {
+}> = ({ meeting, allTags, folders = [], onUpdateMeeting }) => {
   const createdLabel = new Date(meeting.createdAt).toLocaleDateString(undefined, {
     weekday: "short",
     month: "short",
@@ -215,6 +216,28 @@ export const WorkspaceMetadata: React.FC<{
       <div className="flex flex-wrap items-center gap-x-4 gap-y-1.5 text-[13px]">
         <span>{createdLabel}</span>
         <span>Duration {formatDurationHuman(meeting.durationSecs)}</span>
+
+        <label className="inline-flex items-center gap-1.5 max-w-full">
+          <FolderIcon className="w-3.5 h-3.5 shrink-0" aria-hidden="true" />
+          <span className="sr-only">Meeting folder</span>
+          <select
+            aria-label="Meeting folder"
+            value={meeting.folderId ?? ""}
+            onChange={(e) =>
+              void onUpdateMeeting(meeting.id, { folderId: e.target.value || null })
+            }
+            className="bg-transparent border-none outline-none cursor-pointer text-[13px] max-w-[160px] truncate"
+            style={{ color: "var(--ink-secondary)" }}
+            title="Folder / series"
+          >
+            <option value="">No folder</option>
+            {folders.map((folder) => (
+              <option key={folder.id} value={folder.id}>
+                {folder.name}
+              </option>
+            ))}
+          </select>
+        </label>
 
         <label className="inline-flex items-center gap-1.5 max-w-full">
           <Globe className="w-3.5 h-3.5 shrink-0" />

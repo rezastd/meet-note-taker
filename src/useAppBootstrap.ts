@@ -1,6 +1,7 @@
 import { useEffect } from "react";
 import type {
   AppSettings,
+  Folder,
   MeetingDetail,
   MeetingSummary,
   SyncTarget,
@@ -32,6 +33,7 @@ interface UseAppBootstrapParams {
   setSyncTargets: React.Dispatch<React.SetStateAction<SyncTarget[]>>;
   setMeetings: React.Dispatch<React.SetStateAction<MeetingSummary[]>>;
   setAllTags: React.Dispatch<React.SetStateAction<string[]>>;
+  setFolders: React.Dispatch<React.SetStateAction<Folder[]>>;
   setActiveMeeting: React.Dispatch<React.SetStateAction<MeetingDetail | null>>;
   setIsRecording: React.Dispatch<React.SetStateAction<boolean>>;
   setIsPaused: React.Dispatch<React.SetStateAction<boolean>>;
@@ -47,6 +49,7 @@ export function useAppBootstrap({
   setSyncTargets,
   setMeetings,
   setAllTags,
+  setFolders,
   setActiveMeeting,
   setIsRecording,
   setIsPaused,
@@ -65,12 +68,13 @@ export function useAppBootstrap({
   useEffect(() => {
     (async () => {
       try {
-        const [s, tpls, targets, list, tags, recStatus, recovered] = await Promise.all([
+        const [s, tpls, targets, list, tags, folders, recStatus, recovered] = await Promise.all([
           api.getSettings(),
           api.listTemplates(),
           api.listSyncTargets(),
           api.listMeetings(),
           api.listAllTags(),
+          api.listFolders(),
           api.getRecordingStatus(),
           api.takeRecoveredMeetings(),
         ]);
@@ -79,6 +83,7 @@ export function useAppBootstrap({
         setSyncTargets(targets);
         setMeetings(list);
         setAllTags(tags);
+        setFolders(folders);
         setIsRecording(recStatus.isRecording);
         setIsPaused(recStatus.isPaused);
         setRecordingMeetingId(recStatus.meetingId);

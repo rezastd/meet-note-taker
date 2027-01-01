@@ -1,12 +1,23 @@
-use crate::db::{AppSettings, MeetingDetail, MeetingSummary, Speaker, Template, TranscriptSegment};
+use crate::db::{
+    AppSettings, Folder, GlossaryTerm, GlossaryTermInput, MeetingDetail, MeetingSummary, Speaker,
+    Template, TranscriptSegment,
+};
 use crate::error::{AppError, AppResult};
 use crate::export::{sync_to_obsidian, sync_to_obsidian_with_previous_title};
 use crate::AppState;
+use serde::Serialize;
 use std::collections::HashMap;
 use std::path::PathBuf;
 use tauri::{AppHandle, State};
 
 const CHUNK_REBUILD_DEBOUNCE_MS: u64 = 2500;
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ApplyGlossaryResult {
+    pub meeting: MeetingDetail,
+    pub updated_count: usize,
+}
 
 #[tauri::command]
 pub fn get_settings(state: State<'_, AppState>) -> AppResult<AppSettings> {
@@ -65,15 +76,24 @@ pub fn create_meeting(
     language: Option<String>,
     summary_language: Option<String>,
     template_id: Option<String>,
+    folder_id: Option<String>,
 ) -> AppResult<MeetingDetail> {
-    state.db.create_meeting(
+    let detail = state.db.create_meeting(
         title,
         "live",
         local_only.unwrap_or(false),
         language,
         summary_language,
         template_id,
-    )
+    )?;
+    if let Some(fid) = folder_id
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+    {
+        return state.db.set_meeting_folder(&detail.id, Some(fid));
+    }
+    Ok(detail)
 }
 
 #[tauri::command]
@@ -90,6 +110,7 @@ pub fn update_meeting(
     summary_language: Option<String>,
     template_id: Option<String>,
     tags: Option<Vec<String>>,
+    folder_id: Option<String>,
 ) -> AppResult<MeetingDetail> {
     let live_cfg_changed = local_only.is_some()
         || language.is_some()
@@ -102,7 +123,7 @@ pub fn update_meeting(
         || enhanced_notes.is_some()
         || local_only.is_some();
     let prev_title = state.db.get_meeting(&id).ok().map(|m| m.title);
-    let detail = state.db.update_meeting_fields(
+    let mut detail = state.db.update_meeting_fields(
         &id,
         title,
         manual_notes,
@@ -113,6 +134,12 @@ pub fn update_meeting(
         template_id,
         tags,
     )?;
+    if let Some(raw_fid) = folder_id {
+        let trimmed = raw_fid.trim();
+        detail = state
+            .db
+            .set_meeting_folder(&id, (!trimmed.is_empty()).then_some(trimmed))?;
+    }
 
     if live_cfg_changed {
         state
@@ -349,4 +376,75 @@ pub fn upsert_template(
 #[tauri::command]
 pub fn delete_template(state: State<'_, AppState>, id: String) -> AppResult<()> {
     state.db.delete_template(&id)
+}
+
+#[tauri::command]
+pub fn list_folders(state: State<'_, AppState>) -> AppResult<Vec<Folder>> {
+    state.db.list_folders()
+}
+
+#[tauri::command]
+pub fn upsert_folder(
+    state: State<'_, AppState>,
+    id: Option<String>,
+    name: String,
+    color: Option<String>,
+) -> AppResult<Folder> {
+    state.db.upsert_folder(id, name, color)
+}
+
+#[tauri::command]
+pub fn delete_folder(state: State<'_, AppState>, id: String) -> AppResult<bool> {
+    state.db.delete_folder(&id)
+}
+
+#[tauri::command]
+pub fn list_glossary_terms(state: State<'_, AppState>) -> AppResult<Vec<GlossaryTerm>> {
+    state.db.list_glossary_terms()
+}
+
+#[tauri::command]
+pub fn upsert_glossary_term(
+    state: State<'_, AppState>,
+    input: GlossaryTermInput,
+) -> AppResult<GlossaryTerm> {
+    state.db.upsert_glossary_term(input)
+}
+
+#[tauri::command]
+pub fn delete_glossary_term(state: State<'_, AppState>, id: String) -> AppResult<bool> {
+    state.db.delete_glossary_term(&id)
+}
+
+#[tauri::command]
+pub fn apply_glossary_to_meeting(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    meeting_id: String,
+) -> AppResult<ApplyGlossaryResult> {
+    let (meeting, updated_count) = state.db.apply_glossary_to_meeting(&meeting_id)?;
+    if updated_count > 0 {
+        if let Ok(settings) = state.db.get_settings() {
+            if !settings.obsidian_vault_path.trim().is_empty() {
+                let _ = sync_to_obsidian(&meeting, &settings.obsidian_vault_path);
+            }
+        }
+        if meeting.status != "recording" {
+            state.chunk_manager.schedule_rebuild(
+                state.db.clone(),
+                state.app_data_dir.clone(),
+                meeting_id.clone(),
+                CHUNK_REBUILD_DEBOUNCE_MS,
+            );
+        }
+        if meeting.status != "recording" && !meeting.enhanced_notes.trim().is_empty() {
+            state
+                .sync_manager
+                .schedule_auto_sync(app, state.db.clone(), meeting_id, 3000);
+        }
+    }
+    Ok(ApplyGlossaryResult {
+        meeting,
+        updated_count,
+    })
 }

@@ -1,5 +1,6 @@
 import { useEffect, useRef, useState } from "react";
 import type {
+  LibraryFilter,
   LibraryQaMessage,
   MeetingDetail,
   MeetingSummary,
@@ -81,9 +82,11 @@ export function useLlmActions({
   const [libraryStreamId, setLibraryStreamId] = useState<string | null>(null);
   const [libraryStreamingText, setLibraryStreamingText] = useState("");
   const [isAskingLibrary, setIsAskingLibrary] = useState(false);
-  const [libraryError, setLibraryError] = useState<{ question: string; message: string } | null>(
-    null
-  );
+  const [libraryError, setLibraryError] = useState<{
+    question: string;
+    message: string;
+    filter?: LibraryFilter;
+  } | null>(null);
 
   useEffect(() => {
     let cancelled = false;
@@ -177,7 +180,7 @@ export function useLlmActions({
     if (sid) api.cancelLlmStream(sid).catch(() => {});
   };
 
-  const handleAskLibraryAi = async (question: string) => {
+  const handleAskLibraryAi = async (question: string, filter?: LibraryFilter) => {
     const streamId = `libqa-${Date.now()}`;
     const tempUserId = `tmp-lib-${Date.now()}`;
     activeStreamIdRef.current.libqa = streamId;
@@ -197,7 +200,7 @@ export function useLlmActions({
     ]);
 
     try {
-      const assistant = await api.askLibraryAi(question, streamId);
+      const assistant = await api.askLibraryAi(question, streamId, filter);
       setLibraryMessages((prev) => [
         ...prev.filter((m) => m.id !== tempUserId),
         {
@@ -212,7 +215,7 @@ export function useLlmActions({
     } catch (e) {
       setLibraryMessages((prev) => prev.filter((m) => m.id !== tempUserId));
       if (isCancelledError(e)) pushToast("info", "Ask AI response stopped.");
-      else setLibraryError({ question, message: String(e) });
+      else setLibraryError({ question, message: String(e), filter });
     } finally {
       if (activeStreamIdRef.current.libqa === streamId) {
         activeStreamIdRef.current.libqa = undefined;

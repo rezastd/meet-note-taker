@@ -269,6 +269,7 @@ interface SpeakerBarProps {
   effectiveMergeTarget: string;
   onChangeSearch: (val: string) => void;
   onRetranscribe: () => void;
+  onApplyGlossary?: () => void;
   onSelectSpeaker: (key: string | null) => void;
   onStartEditSpeaker: (sp: Speaker) => void;
   onChangeSpeakerDraft: (val: string) => void;
@@ -295,6 +296,7 @@ export const SpeakerBar: React.FC<SpeakerBarProps> = ({
   effectiveMergeTarget,
   onChangeSearch,
   onRetranscribe,
+  onApplyGlossary,
   onSelectSpeaker,
   onStartEditSpeaker,
   onChangeSpeakerDraft,
@@ -307,6 +309,9 @@ export const SpeakerBar: React.FC<SpeakerBarProps> = ({
   onDismissSuggestion,
 }) => {
   const canRetranscribe = Boolean(meeting.audioPath && meeting.status !== "recording");
+  const canApplyGlossary = Boolean(
+    onApplyGlossary && meeting.segments.length > 0 && meeting.status !== "recording"
+  );
   const isTranscribing = meeting.status === "transcribing";
 
   return (
@@ -316,21 +321,41 @@ export const SpeakerBar: React.FC<SpeakerBarProps> = ({
           {meeting.segments.length} segments
           {meeting.speakers.length > 0 ? `, ${meeting.speakers.length} speakers` : ""}
         </span>
-        {canRetranscribe && (
-          <button
-            type="button"
-            onClick={onRetranscribe}
-            disabled={isTranscribing}
-            className="inline-flex items-center gap-1 text-[12px] px-2 py-1 rounded-md border whitespace-nowrap shrink-0 cursor-pointer disabled:opacity-50"
-            style={{
-              borderColor: "var(--border-hairline)",
-              backgroundColor: "var(--bg-canvas)",
-              color: "var(--ink-primary)",
-            }}
-          >
-            <RefreshCw className={`w-3 h-3 ${isTranscribing ? "animate-spin" : ""}`} />
-            {isTranscribing ? "Processing..." : "Re-transcribe"}
-          </button>
+        {(canRetranscribe || canApplyGlossary) && (
+          <div className="flex items-center gap-1.5 shrink-0">
+            {canApplyGlossary && onApplyGlossary && (
+              <button
+                type="button"
+                onClick={onApplyGlossary}
+                disabled={isTranscribing}
+                title="Apply glossary auto-replace rules to existing segments"
+                className="inline-flex items-center gap-1 text-[12px] px-2 py-1 rounded-md border whitespace-nowrap shrink-0 cursor-pointer disabled:opacity-50"
+                style={{
+                  borderColor: "var(--border-hairline)",
+                  backgroundColor: "var(--bg-canvas)",
+                  color: "var(--ink-primary)",
+                }}
+              >
+                Apply glossary
+              </button>
+            )}
+            {canRetranscribe && (
+              <button
+                type="button"
+                onClick={onRetranscribe}
+                disabled={isTranscribing}
+                className="inline-flex items-center gap-1 text-[12px] px-2 py-1 rounded-md border whitespace-nowrap shrink-0 cursor-pointer disabled:opacity-50"
+                style={{
+                  borderColor: "var(--border-hairline)",
+                  backgroundColor: "var(--bg-canvas)",
+                  color: "var(--ink-primary)",
+                }}
+              >
+                <RefreshCw className={`w-3 h-3 ${isTranscribing ? "animate-spin" : ""}`} />
+                {isTranscribing ? "Processing..." : "Re-transcribe"}
+              </button>
+            )}
+          </div>
         )}
       </div>
 

@@ -1,11 +1,19 @@
 import { useCallback, useEffect, useState } from "react";
-import { save } from "@tauri-apps/plugin-dialog";
-import type { MeetingDetail, ToastItem } from "./types";
+import type { MeetingDetail, ToastItem, TranscriptExportFormat } from "./types";
 import { api, isTauriEnv } from "./lib";
 
 function sanitizeFileStem(title: string): string {
   return title.replace(/[<>:"/\\|?*]/g, "-").trim() || "meeting-notes";
 }
+
+const TRANSCRIPT_FORMAT_META: Record<
+  TranscriptExportFormat,
+  { name: string; mime: string; label: string }
+> = {
+  srt: { name: "SubRip Subtitles", mime: "application/x-subrip;charset=utf-8", label: "SRT" },
+  vtt: { name: "WebVTT Subtitles", mime: "text/vtt;charset=utf-8", label: "VTT" },
+  txt: { name: "Plain Text Transcript", mime: "text/plain;charset=utf-8", label: "TXT" },
+};
 
 export function useMeetingExports(
   activeMeeting: MeetingDetail | null,
@@ -36,9 +44,15 @@ export function useMeetingExports(
 
   const handleCopyMarkdown = async () => {
     if (!activeMeeting) return;
-    const md = await api.exportMeetingMarkdown(activeMeeting.id);
-    await navigator.clipboard.writeText(md);
-    pushToast("success", "Copied Markdown to clipboard.");
+    try {
+      const md = await api.exportMeetingMarkdown(activeMeeting.id, false);
+      if (md != null) {
+        await navigator.clipboard.writeText(md);
+        pushToast("success", "Copied Markdown to clipboard.");
+      }
+    } catch (e) {
+      pushToast("error", String(e));
+    }
   };
 
   const handleExportMarkdown = async () => {
@@ -47,13 +61,13 @@ export function useMeetingExports(
       await handleCopyMarkdown();
       return;
     }
-    const target = await save({
-      defaultPath: `${sanitizeFileStem(activeMeeting.title)}.md`,
-      filters: [{ name: "Markdown", extensions: ["md"] }],
-    });
-    if (target) {
-      await api.exportMeetingMarkdown(activeMeeting.id, target);
-      pushToast("success", "Exported meeting Markdown.");
+    try {
+      const saved = await api.exportMeetingMarkdown(activeMeeting.id, true);
+      if (saved != null) {
+        pushToast("success", "Exported meeting Markdown.");
+      }
+    } catch (e) {
+      pushToast("error", String(e));
     }
   };
 
@@ -62,7 +76,11 @@ export function useMeetingExports(
     const safeTitle = sanitizeFileStem(activeMeeting.title);
     try {
       if (!isTauriEnv()) {
-        const html = await api.exportMeetingHtml(activeMeeting.id, undefined, true);
+        const html = await api.exportMeetingHtml(activeMeeting.id, {
+          includeTranscript: true,
+          saveToFile: false,
+        });
+        if (html == null) return;
         const blob = new Blob([html], { type: "text/html;charset=utf-8" });
         const url = URL.createObjectURL(blob);
         const a = document.createElement("a");
@@ -73,13 +91,43 @@ export function useMeetingExports(
         pushToast("success", "Downloaded Editorial HTML.");
         return;
       }
-      const target = await save({
-        defaultPath: `${safeTitle}.html`,
-        filters: [{ name: "Editorial HTML", extensions: ["html", "htm"] }],
+      const saved = await api.exportMeetingHtml(activeMeeting.id, {
+        includeTranscript: true,
+        saveToFile: true,
       });
-      if (target) {
-        await api.exportMeetingHtml(activeMeeting.id, target, true);
+      if (saved != null) {
         pushToast("success", "Exported Editorial HTML.");
+      }
+    } catch (e) {
+      pushToast("error", String(e));
+    }
+  };
+
+  const handleExportTranscript = async (format: TranscriptExportFormat) => {
+    if (!activeMeeting) return;
+    if (activeMeeting.segments.length === 0) {
+      pushToast("info", "No transcript segments to export yet.");
+      return;
+    }
+    const meta = TRANSCRIPT_FORMAT_META[format];
+    const safeTitle = sanitizeFileStem(activeMeeting.title);
+    try {
+      if (!isTauriEnv()) {
+        const text = await api.exportMeetingTranscript(activeMeeting.id, format, false);
+        if (text == null) return;
+        const blob = new Blob([text], { type: meta.mime });
+        const url = URL.createObjectURL(blob);
+        const a = document.createElement("a");
+        a.href = url;
+        a.download = `${safeTitle}.${format}`;
+        a.click();
+        URL.revokeObjectURL(url);
+        pushToast("success", `Downloaded transcript (.${format}).`);
+        return;
+      }
+      const saved = await api.exportMeetingTranscript(activeMeeting.id, format, true);
+      if (saved != null) {
+        pushToast("success", `Exported ${meta.label} transcript.`);
       }
     } catch (e) {
       pushToast("error", String(e));
@@ -101,14 +149,9 @@ export function useMeetingExports(
       pushToast("error", "No finished audio recording is available for this meeting.");
       return;
     }
-    const safeTitle = sanitizeFileStem(activeMeeting.title);
     try {
-      const target = await save({
-        defaultPath: `${safeTitle}.wav`,
-        filters: [{ name: "WAV Audio", extensions: ["wav"] }],
-      });
-      if (target) {
-        await api.exportMeetingAudio(activeMeeting.id, target);
+      const saved = await api.exportMeetingAudio(activeMeeting.id);
+      if (saved) {
         pushToast("success", "Saved recording audio.");
       }
     } catch (e) {
@@ -120,6 +163,7 @@ export function useMeetingExports(
     handleCopyMarkdown,
     handleExportMarkdown,
     handleExportHtml,
+    handleExportTranscript,
     handlePrintMeeting,
     isPrinting,
     handleExportAudio,

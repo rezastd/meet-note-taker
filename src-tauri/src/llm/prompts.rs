@@ -557,6 +557,7 @@ mod tests {
             enhanced_notes: "## Overview\nReviewed sprint goals.".into(),
             source_type: "live".into(),
             tags: vec![],
+            folder_id: None,
             speakers: vec![Speaker {
                 id: "s1".into(),
                 meeting_id: "m1".into(),
@@ -640,6 +641,7 @@ mod tests {
             enhanced_notes: "## Next steps\n- Elena sends pricing".into(),
             source_type: "live".into(),
             tags: vec![],
+            folder_id: None,
             speakers: vec![Speaker {
                 id: "s1".into(),
                 meeting_id: "m1".into(),

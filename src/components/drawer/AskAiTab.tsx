@@ -1,6 +1,6 @@
-import React, { useEffect, useRef, useState } from "react";
-import { RotateCcw, Send, Sparkles, Square, Trash2, X } from "lucide-react";
-import type { LibraryCitation, LibraryQaMessage, QaMessage } from "../../types";
+import React, { useEffect, useId, useRef, useState } from "react";
+import { Filter, RotateCcw, Send, Sparkles, Square, Trash2, X } from "lucide-react";
+import type { Folder, LibraryCitation, LibraryFilter, LibraryQaMessage, QaMessage } from "../../types";
 import { MarkdownWithTimestamps } from "../MarkdownWithTimestamps";
 
 const SUGGESTED_PROMPTS = [
@@ -204,8 +204,14 @@ function AskAiComposer({
         type="text"
         value={question}
         onChange={(e) => onChangeQuestion(e.target.value)}
+        onKeyDown={(e) => {
+          if (e.key === "Enter" && (e.nativeEvent.isComposing || e.keyCode === 229)) {
+            e.preventDefault();
+          }
+        }}
         placeholder={placeholder}
         disabled={isAskingAi}
+        aria-label={placeholder}
         className="flex-1 min-w-0 px-3 py-2 rounded-lg border text-[13px] outline-none"
         style={{
           backgroundColor: "var(--bg-canvas)",
@@ -255,16 +261,182 @@ interface AskAiTabProps {
   onDismissQaError: () => void;
   onJumpToTimestamp: (seconds: number) => void;
   // Optional cross-meeting ("All meetings") mode; toggle hidden when absent.
+  folders?: Folder[];
+  allTags?: string[];
   libraryMessages?: LibraryQaMessage[];
   libraryStreamingText?: string;
   isAskingLibrary?: boolean;
-  libraryError?: { question: string; message: string } | null;
-  onAskLibraryAi?: (question: string) => Promise<void>;
+  libraryError?: { question: string; message: string; filter?: LibraryFilter } | null;
+  onAskLibraryAi?: (question: string, filter?: LibraryFilter) => Promise<void>;
   onCancelLibraryAskAi?: () => void;
   onClearLibraryQa?: () => Promise<void>;
   onRetryLibraryAskAi?: () => void;
   onDismissLibraryError?: () => void;
   onOpenCitation?: (meetingId: string, startMs: number | null) => void;
+}
+
+function normalizeLibraryFilter(draft: LibraryFilter): LibraryFilter | undefined {
+  const out: LibraryFilter = {};
+  if (draft.folderId?.trim()) out.folderId = draft.folderId.trim();
+  if (draft.tag?.trim()) out.tag = draft.tag.trim();
+  if (draft.fromDate?.trim()) out.fromDate = draft.fromDate.trim();
+  if (draft.toDate?.trim()) out.toDate = draft.toDate.trim();
+  return Object.keys(out).length > 0 ? out : undefined;
+}
+
+function LibraryScopeFilters({
+  folders,
+  allTags,
+  value,
+  onChange,
+}: {
+  folders: Folder[];
+  allTags: string[];
+  value: LibraryFilter;
+  onChange: (next: LibraryFilter) => void;
+}) {
+  const [open, setOpen] = useState(false);
+  const folderId = useId();
+  const tagId = useId();
+  const fromId = useId();
+  const toId = useId();
+  const panelId = useId();
+
+  const activeCount = [value.folderId, value.tag, value.fromDate, value.toDate].filter(
+    (v) => Boolean(v?.trim())
+  ).length;
+
+  return (
+    <search role="search" aria-label="Scope library AI" className="px-3.5 pt-2 space-y-2">
+      <div className="flex items-center gap-2">
+        <button
+          type="button"
+          onClick={() => setOpen((v) => !v)}
+          aria-expanded={open}
+          aria-controls={panelId}
+          className="inline-flex items-center gap-1.5 text-[11.5px] font-medium px-2 py-1 rounded-md border cursor-pointer"
+          style={{
+            backgroundColor: activeCount > 0 ? "var(--accent-subtle)" : "var(--bg-canvas)",
+            borderColor: activeCount > 0 ? "var(--accent)" : "var(--border-hairline)",
+            color: activeCount > 0 ? "var(--accent)" : "var(--ink-secondary)",
+          }}
+        >
+          <Filter className="w-3 h-3" aria-hidden="true" />
+          Filters{activeCount > 0 ? ` (${activeCount})` : ""}
+        </button>
+        {activeCount > 0 && (
+          <button
+            type="button"
+            onClick={() => onChange({})}
+            className="text-[11.5px] underline cursor-pointer"
+            style={{ color: "var(--accent)" }}
+          >
+            Clear
+          </button>
+        )}
+      </div>
+
+      {open && (
+        <div
+          id={panelId}
+          className="p-2.5 rounded-lg border grid grid-cols-2 gap-2 text-[11.5px]"
+          style={{
+            backgroundColor: "var(--bg-canvas)",
+            borderColor: "var(--border-hairline)",
+          }}
+        >
+          <div className="space-y-1">
+            <label htmlFor={folderId} className="block" style={{ color: "var(--ink-muted)" }}>
+              Folder
+            </label>
+            <select
+              id={folderId}
+              name="folderId"
+              value={value.folderId ?? ""}
+              onChange={(e) => onChange({ ...value, folderId: e.target.value || undefined })}
+              className="w-full px-1.5 py-1 rounded-md border bg-transparent outline-none"
+              style={{
+                borderColor: "var(--border-hairline)",
+                color: "var(--ink-primary)",
+                backgroundColor: "var(--bg-surface)",
+              }}
+            >
+              <option value="">All folders</option>
+              <option value="__unfiled__">Unfiled</option>
+              {folders.map((folder) => (
+                <option key={folder.id} value={folder.id}>
+                  {folder.name}
+                </option>
+              ))}
+            </select>
+          </div>
+
+          <div className="space-y-1">
+            <label htmlFor={tagId} className="block" style={{ color: "var(--ink-muted)" }}>
+              Tag
+            </label>
+            <select
+              id={tagId}
+              name="tag"
+              value={value.tag ?? ""}
+              onChange={(e) => onChange({ ...value, tag: e.target.value || undefined })}
+              className="w-full px-1.5 py-1 rounded-md border bg-transparent outline-none"
+              style={{
+                borderColor: "var(--border-hairline)",
+                color: "var(--ink-primary)",
+                backgroundColor: "var(--bg-surface)",
+              }}
+            >
+              <option value="">All tags</option>
+              {allTags.map((tag) => (
+                <option key={tag} value={tag}>
+                  #{tag}
+                </option>
+              ))}
+            </select>
+          </div>
+
+          <div className="space-y-1">
+            <label htmlFor={fromId} className="block" style={{ color: "var(--ink-muted)" }}>
+              From
+            </label>
+            <input
+              id={fromId}
+              name="fromDate"
+              type="date"
+              value={value.fromDate ?? ""}
+              onChange={(e) => onChange({ ...value, fromDate: e.target.value || undefined })}
+              className="w-full px-1.5 py-1 rounded-md border outline-none"
+              style={{
+                borderColor: "var(--border-hairline)",
+                color: "var(--ink-primary)",
+                backgroundColor: "var(--bg-surface)",
+              }}
+            />
+          </div>
+
+          <div className="space-y-1">
+            <label htmlFor={toId} className="block" style={{ color: "var(--ink-muted)" }}>
+              To
+            </label>
+            <input
+              id={toId}
+              name="toDate"
+              type="date"
+              value={value.toDate ?? ""}
+              onChange={(e) => onChange({ ...value, toDate: e.target.value || undefined })}
+              className="w-full px-1.5 py-1 rounded-md border outline-none"
+              style={{
+                borderColor: "var(--border-hairline)",
+                color: "var(--ink-primary)",
+                backgroundColor: "var(--bg-surface)",
+              }}
+            />
+          </div>
+        </div>
+      )}
+    </search>
+  );
 }
 
 export const AskAiTab: React.FC<AskAiTabProps> = ({
@@ -278,6 +450,8 @@ export const AskAiTab: React.FC<AskAiTabProps> = ({
   onRetryAskAi,
   onDismissQaError,
   onJumpToTimestamp,
+  folders = [],
+  allTags = [],
   libraryMessages = [],
   libraryStreamingText = "",
   isAskingLibrary = false,
@@ -291,16 +465,21 @@ export const AskAiTab: React.FC<AskAiTabProps> = ({
 }) => {
   const [question, setQuestion] = useState("");
   const [mode, setMode] = useState<"meeting" | "library">("meeting");
+  const [libraryFilterDraft, setLibraryFilterDraft] = useState<LibraryFilter>({});
   const qaEndRef = useRef<HTMLDivElement | null>(null);
 
   const libraryActive = mode === "library" && Boolean(onAskLibraryAi);
+  const activeLibraryFilter = normalizeLibraryFilter(libraryFilterDraft);
   const messages: Array<QaMessage | LibraryQaMessage> = libraryActive
     ? libraryMessages
     : qaMessages;
   const streamingText = libraryActive ? libraryStreamingText : qaStreamingText;
   const asking = libraryActive ? isAskingLibrary : isAskingAi;
   const error = libraryActive ? libraryError : qaError;
-  const ask = libraryActive && onAskLibraryAi ? onAskLibraryAi : onAskAi;
+  const ask = (q: string) =>
+    libraryActive && onAskLibraryAi
+      ? onAskLibraryAi(q, activeLibraryFilter)
+      : onAskAi(q);
   const cancel = libraryActive && onCancelLibraryAskAi ? onCancelLibraryAskAi : onCancelAskAi;
   const clear = libraryActive && onClearLibraryQa ? onClearLibraryQa : onClearQa;
   const retry =
@@ -352,6 +531,14 @@ export const AskAiTab: React.FC<AskAiTabProps> = ({
             </button>
           ))}
         </div>
+      )}
+      {libraryActive && (
+        <LibraryScopeFilters
+          folders={folders}
+          allTags={allTags}
+          value={libraryFilterDraft}
+          onChange={setLibraryFilterDraft}
+        />
       )}
       <div className="flex-1 overflow-y-auto px-3.5 py-3 space-y-3">
         {showEmpty ? (

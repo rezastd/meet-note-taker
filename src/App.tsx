@@ -1,7 +1,8 @@
-import { useCallback, useEffect, useRef, useState } from "react";
+import { Suspense, lazy, useCallback, useEffect, useRef, useState } from "react";
 import { api } from "./lib";
 import type {
   AppSettings,
+  Folder,
   MeetingDetail,
   MeetingSummary,
   MeetingSyncState,
@@ -13,22 +14,37 @@ import type {
 } from "./types";
 import type { SettingsTabId } from "./components/settings/constants";
 import {
-  ActionItemsWorkspace,
-  CommandPalette,
   ConfirmDialog,
   EmptyWorkspace,
   MeetingDetectedBanner,
   MeetingWorkspace,
-  ModelManagerModal,
-  OnboardingWizard,
   RecordingBar,
   RightDrawer,
-  SettingsModal,
   Sidebar,
   ToastContainer,
   UpdateBanner,
 } from "./components";
-import { MeetingPrintSheet } from "./components/workspace/MeetingPrintSheet";
+
+const ActionItemsWorkspace = lazy(() =>
+  import("./components/ActionItemsWorkspace").then((m) => ({ default: m.ActionItemsWorkspace }))
+);
+const CommandPalette = lazy(() =>
+  import("./components/CommandPalette").then((m) => ({ default: m.CommandPalette }))
+);
+const ModelManagerModal = lazy(() =>
+  import("./components/ModelManagerModal").then((m) => ({ default: m.ModelManagerModal }))
+);
+const OnboardingWizard = lazy(() =>
+  import("./components/OnboardingWizard").then((m) => ({ default: m.OnboardingWizard }))
+);
+const SettingsModal = lazy(() =>
+  import("./components/SettingsModal").then((m) => ({ default: m.SettingsModal }))
+);
+const MeetingPrintSheet = lazy(() =>
+  import("./components/workspace/MeetingPrintSheet").then((m) => ({
+    default: m.MeetingPrintSheet,
+  }))
+);
 import { useAppBootstrap } from "./useAppBootstrap";
 import { useAudioImportQueue } from "./useAudioImportQueue";
 import { useLlmActions } from "./useLlmActions";
@@ -136,30 +152,36 @@ function AppOverlays({
         onCancel={onCancelDelete}
       />
 
-      {settings && (
-        <>
-          <SettingsModal
-            isOpen={showSettings}
-            initialTab={settingsInitialTab}
-            onClose={onCloseSettings}
-            settings={settings}
-            templates={templates}
-            activeRecordingLocalOnly={activeRecordingLocalOnly}
-            syncTargets={syncTargets}
-            updater={updater}
-            onSettingsUpdated={onSettingsUpdated}
-            onTemplatesUpdated={onTemplatesUpdated}
-            onSyncTargetsUpdated={onSyncTargetsUpdated}
-          />
-          <OnboardingWizard
-            isOpen={!settings.onboardingCompleted}
-            onComplete={onCompleteOnboarding}
-            onOpenSettings={onOpenSettings}
-          />
-        </>
-      )}
+      <Suspense fallback={null}>
+        {settings && (
+          <>
+            {showSettings && (
+              <SettingsModal
+                isOpen={showSettings}
+                initialTab={settingsInitialTab}
+                onClose={onCloseSettings}
+                settings={settings}
+                templates={templates}
+                activeRecordingLocalOnly={activeRecordingLocalOnly}
+                syncTargets={syncTargets}
+                updater={updater}
+                onSettingsUpdated={onSettingsUpdated}
+                onTemplatesUpdated={onTemplatesUpdated}
+                onSyncTargetsUpdated={onSyncTargetsUpdated}
+              />
+            )}
+            {!settings.onboardingCompleted && (
+              <OnboardingWizard
+                isOpen={!settings.onboardingCompleted}
+                onComplete={onCompleteOnboarding}
+                onOpenSettings={onOpenSettings}
+              />
+            )}
+          </>
+        )}
 
-      <ModelManagerModal isOpen={showModels} onClose={onCloseModels} />
+        {showModels && <ModelManagerModal isOpen={showModels} onClose={onCloseModels} />}
+      </Suspense>
     </>
   );
 }
@@ -173,6 +195,8 @@ export function App() {
   const [meetings, setMeetings] = useState<MeetingSummary[]>([]);
   const [allTags, setAllTags] = useState<string[]>([]);
   const [selectedTag, setSelectedTag] = useState<string | null>(null);
+  const [folders, setFolders] = useState<Folder[]>([]);
+  const [selectedFolderId, setSelectedFolderId] = useState<string | null>(null);
   const [activeMeeting, setActiveMeeting] = useState<MeetingDetail | null>(null);
   const [searchQuery, setSearchQuery] = useState("");
   const [semanticSearchEnabled, setSemanticSearchEnabled] = useState(false);
@@ -273,10 +297,18 @@ export function App() {
 
   const refreshMeetings = useCallback(
     async (q = searchQuery) => {
-      const [list, tags] = await Promise.all([api.listMeetings(q), api.listAllTags()]);
+      const [list, tags, nextFolders] = await Promise.all([
+        api.listMeetings(q),
+        api.listAllTags(),
+        api.listFolders(),
+      ]);
       setMeetings(list);
       setAllTags(tags);
+      setFolders(nextFolders);
       setSelectedTag((cur) => (cur && !tags.includes(cur) ? null : cur));
+      setSelectedFolderId((cur) =>
+        cur && cur !== "__unfiled__" && !nextFolders.some((f) => f.id === cur) ? null : cur
+      );
       return list;
     },
     [searchQuery]
@@ -293,11 +325,18 @@ export function App() {
       return;
     }
     let cancelled = false;
+    const scopeFilter =
+      selectedFolderId || selectedTag
+        ? {
+            folderId: selectedFolderId ?? undefined,
+            tag: selectedTag ?? undefined,
+          }
+        : undefined;
     const timer = window.setTimeout(() => {
       (async () => {
         try {
           const [hits, all] = await Promise.all([
-            api.searchMeetingsSemantic(searchQuery.trim()),
+            api.searchMeetingsSemantic(searchQuery.trim(), scopeFilter),
             api.listMeetings(""),
           ]);
           if (cancelled) return;
@@ -327,7 +366,7 @@ export function App() {
       window.clearTimeout(timer);
     };
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [semanticSearchEnabled, searchQuery]);
+  }, [semanticSearchEnabled, searchQuery, selectedFolderId, selectedTag]);
 
   const selectMeeting = useCallback(async (id: string) => {
     setWorkspaceMode("meetings");
@@ -392,8 +431,36 @@ export function App() {
 
   const handleNewMeeting = useCallback(async () => {
     setWorkspaceMode("meetings");
-    await meetingActions.handleNewMeeting();
-  }, [meetingActions]);
+    await meetingActions.handleNewMeeting(selectedFolderId);
+  }, [meetingActions, selectedFolderId]);
+
+  const handleUpsertFolder = useCallback(
+    async (params: { id?: string | null; name: string; color?: string }) => {
+      try {
+        await api.upsertFolder(params);
+        await refreshMeetings();
+      } catch (e) {
+        pushToast("error", String(e));
+      }
+    },
+    [refreshMeetings, pushToast]
+  );
+
+  const handleDeleteFolder = useCallback(
+    async (id: string) => {
+      try {
+        await api.deleteFolder(id);
+        setSelectedFolderId((cur) => (cur === id ? null : cur));
+        setActiveMeeting((prev) =>
+          prev && prev.folderId === id ? { ...prev, folderId: null } : prev
+        );
+        await refreshMeetings();
+      } catch (e) {
+        pushToast("error", String(e));
+      }
+    },
+    [refreshMeetings, pushToast]
+  );
 
   const handleStartRecordingAndFocus = useCallback(
     async (reuseActiveIfDraft = false) => {
@@ -435,6 +502,7 @@ export function App() {
     setSyncTargets,
     setMeetings,
     setAllTags,
+    setFolders,
     setActiveMeeting,
     setIsRecording: recording.setIsRecording,
     setIsPaused: recording.setIsPaused,
@@ -592,6 +660,11 @@ export function App() {
         allTags={allTags}
         selectedTag={selectedTag}
         onSelectTag={setSelectedTag}
+        folders={folders}
+        selectedFolderId={selectedFolderId}
+        onSelectFolder={setSelectedFolderId}
+        onUpsertFolder={handleUpsertFolder}
+        onDeleteFolder={handleDeleteFolder}
         activeMeetingId={activeId}
         recordingMeetingId={recording.recordingMeetingId}
         searchQuery={searchQuery}
@@ -620,21 +693,24 @@ export function App() {
       />
 
       {workspaceMode === "actions" ? (
-        <ActionItemsWorkspace
-          meetings={meetings}
-          isSidebarOpen={isSidebarOpen}
-          onOpenSidebar={() => setIsSidebarOpen(true)}
-          onOpenMeeting={(id) => void selectMeeting(id)}
-          onOpenCitation={handleOpenCitation}
-          onActionItemsChanged={() => void handleActionItemsChanged()}
-          pushToast={pushToast}
-        />
+        <Suspense fallback={null}>
+          <ActionItemsWorkspace
+            meetings={meetings}
+            isSidebarOpen={isSidebarOpen}
+            onOpenSidebar={() => setIsSidebarOpen(true)}
+            onOpenMeeting={(id) => void selectMeeting(id)}
+            onOpenCitation={handleOpenCitation}
+            onActionItemsChanged={() => void handleActionItemsChanged()}
+            pushToast={pushToast}
+          />
+        </Suspense>
       ) : activeMeeting ? (
         <>
           <MeetingWorkspace
             meeting={activeMeeting}
             templates={templates}
             allTags={allTags}
+            folders={folders}
             isSidebarOpen={isSidebarOpen}
             onOpenSidebar={() => setIsSidebarOpen(true)}
             isDrawerOpen={isDrawerOpen}
@@ -653,6 +729,7 @@ export function App() {
             onCopyMarkdown={exports.handleCopyMarkdown}
             onExportMarkdown={exports.handleExportMarkdown}
             onExportHtml={exports.handleExportHtml}
+            onExportTranscript={exports.handleExportTranscript}
             onPrintMeeting={exports.handlePrintMeeting}
             onExportAudio={exports.handleExportAudio}
             currentTimestampSecs={currentTimestampSecs}
@@ -667,6 +744,8 @@ export function App() {
           />
           <RightDrawer
             meeting={activeMeeting}
+            folders={folders}
+            allTags={allTags}
             isOpen={isDrawerOpen}
             onClose={() => setIsDrawerOpen(false)}
             onRenameSpeaker={meetingActions.handleRenameSpeaker}
@@ -675,6 +754,7 @@ export function App() {
             onMergeSpeakers={meetingActions.handleMergeSpeakers}
             onUpdateSegment={meetingActions.handleUpdateSegment}
             onRetranscribe={meetingActions.handleRetranscribe}
+            onApplyGlossary={meetingActions.handleApplyGlossary}
             onSeekAudio={handleSeekAudio}
             onJumpToTimestamp={handleJumpToTimestamp}
             jumpRequest={jumpRequest}
@@ -696,7 +776,9 @@ export function App() {
             onCancelLibraryAskAi={llm.handleCancelLibraryAskAi}
             onClearLibraryQa={llm.handleClearLibraryQa}
             onRetryLibraryAskAi={() => {
-              if (llm.libraryError) void llm.handleAskLibraryAi(llm.libraryError.question);
+              if (llm.libraryError) {
+                void llm.handleAskLibraryAi(llm.libraryError.question, llm.libraryError.filter);
+              }
             }}
             onDismissLibraryError={() => llm.setLibraryError(null)}
             onOpenCitation={handleOpenCitation}
@@ -762,51 +844,59 @@ export function App() {
         </div>
       )}
 
-      <CommandPalette
-        isOpen={showCommandPalette}
-        onClose={() => setShowCommandPalette(false)}
-        meetings={meetings}
-        hasActiveMeeting={activeMeeting !== null}
-        activeMeetingLocalOnly={activeMeeting?.localOnly ?? false}
-        isRecording={recording.isRecording}
-        isPaused={recording.isPaused}
-        semanticSearchEnabled={semanticSearchEnabled}
-        onSelectMeeting={(id) => void selectMeeting(id)}
-        onOpenActionItems={() => setWorkspaceMode("actions")}
-        onNewMeeting={() => void handleNewMeeting()}
-        onImportAudio={() => void importQueue.openImportDialog()}
-        onStartRecording={() => void handleStartRecordingAndFocus(true)}
-        onStopRecording={() => void recording.handleStopRecording()}
-        onTogglePause={() => {
-          if (recording.isPaused) void recording.handleResumeRecording();
-          else void recording.handlePauseRecording();
-        }}
-        onBookmarkMoment={() => void handleBookmarkMoment()}
-        onToggleCallPill={handleToggleCallPill}
-        onToggleSemanticSearch={() => setSemanticSearchEnabled((v) => !v)}
-        onToggleDrawer={() => setIsDrawerOpen((v) => !v)}
-        onEnhanceNotes={() => {
-          if (activeMeeting) {
-            setWorkspaceMode("meetings");
-            void llm.handleEnhanceNotes(activeMeeting.templateId);
-          }
-        }}
-        onCopyMarkdown={() => void exports.handleCopyMarkdown()}
-        onExportMarkdown={() => void exports.handleExportMarkdown()}
-        onExportHtml={() => void exports.handleExportHtml()}
-        onPrintMeeting={exports.handlePrintMeeting}
-        onToggleLocalOnly={() => {
-          if (activeMeeting) {
-            void meetingActions.handleUpdateMeeting(activeMeeting.id, {
-              localOnly: !activeMeeting.localOnly,
-            });
-          }
-        }}
-        onOpenSettings={() => openSettingsTab("providers")}
-        onOpenModels={() => setShowModels(true)}
-      />
+      <Suspense fallback={null}>
+        {showCommandPalette && (
+          <CommandPalette
+            isOpen={showCommandPalette}
+            onClose={() => setShowCommandPalette(false)}
+            meetings={meetings}
+            folders={folders}
+            hasActiveMeeting={activeMeeting !== null}
+            hasActiveTranscript={(activeMeeting?.segments.length ?? 0) > 0}
+            activeMeetingLocalOnly={activeMeeting?.localOnly ?? false}
+            isRecording={recording.isRecording}
+            isPaused={recording.isPaused}
+            semanticSearchEnabled={semanticSearchEnabled}
+            onSelectMeeting={(id) => void selectMeeting(id)}
+            onSelectFolder={setSelectedFolderId}
+            onOpenActionItems={() => setWorkspaceMode("actions")}
+            onNewMeeting={() => void handleNewMeeting()}
+            onImportAudio={() => void importQueue.openImportDialog()}
+            onStartRecording={() => void handleStartRecordingAndFocus(true)}
+            onStopRecording={() => void recording.handleStopRecording()}
+            onTogglePause={() => {
+              if (recording.isPaused) void recording.handleResumeRecording();
+              else void recording.handlePauseRecording();
+            }}
+            onBookmarkMoment={() => void handleBookmarkMoment()}
+            onToggleCallPill={handleToggleCallPill}
+            onToggleSemanticSearch={() => setSemanticSearchEnabled((v) => !v)}
+            onToggleDrawer={() => setIsDrawerOpen((v) => !v)}
+            onEnhanceNotes={() => {
+              if (activeMeeting) {
+                setWorkspaceMode("meetings");
+                void llm.handleEnhanceNotes(activeMeeting.templateId);
+              }
+            }}
+            onCopyMarkdown={() => void exports.handleCopyMarkdown()}
+            onExportMarkdown={() => void exports.handleExportMarkdown()}
+            onExportHtml={() => void exports.handleExportHtml()}
+            onExportTranscript={(format) => void exports.handleExportTranscript(format)}
+            onPrintMeeting={exports.handlePrintMeeting}
+            onToggleLocalOnly={() => {
+              if (activeMeeting) {
+                void meetingActions.handleUpdateMeeting(activeMeeting.id, {
+                  localOnly: !activeMeeting.localOnly,
+                });
+              }
+            }}
+            onOpenSettings={() => openSettingsTab("providers")}
+            onOpenModels={() => setShowModels(true)}
+          />
+        )}
 
-      {exports.isPrinting && activeMeeting && <MeetingPrintSheet meeting={activeMeeting} />}
+        {exports.isPrinting && activeMeeting && <MeetingPrintSheet meeting={activeMeeting} />}
+      </Suspense>
 
       <AppOverlays
         detectedApp={recording.detectedApp}

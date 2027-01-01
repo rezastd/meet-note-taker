@@ -339,6 +339,17 @@ fn spawn_stereo_mixer(
     })
 }
 
+#[cfg(any(target_os = "windows", target_os = "macos"))]
+struct CaptureReaderConfig {
+    app: AppHandle,
+    meeting_id: String,
+    device_id: String,
+    target_buf: Arc<Mutex<VecDeque<f32>>>,
+    latest_level: Arc<Mutex<f32>>,
+    stop_flag: Arc<AtomicBool>,
+    pause_flag: Arc<AtomicBool>,
+}
+
 #[cfg(target_os = "windows")]
 mod platform {
     use super::*;
@@ -428,27 +439,26 @@ mod platform {
         let mut floats = Vec::new();
         match (sample_type, bits_per_sample) {
             (SampleType::Float, 32) => {
-                for chunk in bytes.chunks_exact(4) {
-                    let v = f32::from_le_bytes([chunk[0], chunk[1], chunk[2], chunk[3]]);
+                for chunk in bytes.as_chunks::<4>().0 {
+                    let v = f32::from_le_bytes(*chunk);
                     floats.push(v);
                 }
             }
             (SampleType::Int, 16) => {
-                for chunk in bytes.chunks_exact(2) {
-                    let v = i16::from_le_bytes([chunk[0], chunk[1]]) as f32 / i16::MAX as f32;
+                for chunk in bytes.as_chunks::<2>().0 {
+                    let v = i16::from_le_bytes(*chunk) as f32 / i16::MAX as f32;
                     floats.push(v);
                 }
             }
             (SampleType::Int, 32) => {
-                for chunk in bytes.chunks_exact(4) {
-                    let v = i32::from_le_bytes([chunk[0], chunk[1], chunk[2], chunk[3]]) as f32
-                        / i32::MAX as f32;
+                for chunk in bytes.as_chunks::<4>().0 {
+                    let v = i32::from_le_bytes(*chunk) as f32 / i32::MAX as f32;
                     floats.push(v);
                 }
             }
             _ => {
-                for chunk in bytes.chunks_exact(2) {
-                    let v = i16::from_le_bytes([chunk[0], chunk[1]]) as f32 / i16::MAX as f32;
+                for chunk in bytes.as_chunks::<2>().0 {
+                    let v = i16::from_le_bytes(*chunk) as f32 / i16::MAX as f32;
                     floats.push(v);
                 }
             }
@@ -456,16 +466,16 @@ mod platform {
         downmix_to_mono(&floats, channels.max(1))
     }
 
-    fn spawn_wasapi_reader(
-        app: AppHandle,
-        meeting_id: String,
-        direction: Direction,
-        device_id: String,
-        target_buf: Arc<Mutex<VecDeque<f32>>>,
-        latest_level: Arc<Mutex<f32>>,
-        stop_flag: Arc<AtomicBool>,
-        pause_flag: Arc<AtomicBool>,
-    ) -> JoinHandle<()> {
+    fn spawn_wasapi_reader(direction: Direction, cfg: CaptureReaderConfig) -> JoinHandle<()> {
+        let CaptureReaderConfig {
+            app,
+            meeting_id,
+            device_id,
+            target_buf,
+            latest_level,
+            stop_flag,
+            pause_flag,
+        } = cfg;
         std::thread::spawn(move || {
             let _ = wasapi::initialize_mta();
             let is_loopback = matches!(direction, Direction::Render);
@@ -726,24 +736,28 @@ mod platform {
         let sys_lvl = Arc::new(Mutex::new(0.0f32));
 
         let t_mic = spawn_wasapi_reader(
-            app.clone(),
-            meeting_id.clone(),
             Direction::Capture,
-            mic_device_id,
-            mic_buf.clone(),
-            mic_lvl.clone(),
-            stop_flag.clone(),
-            pause_flag.clone(),
+            CaptureReaderConfig {
+                app: app.clone(),
+                meeting_id: meeting_id.clone(),
+                device_id: mic_device_id,
+                target_buf: mic_buf.clone(),
+                latest_level: mic_lvl.clone(),
+                stop_flag: stop_flag.clone(),
+                pause_flag: pause_flag.clone(),
+            },
         );
         let t_sys = spawn_wasapi_reader(
-            app.clone(),
-            meeting_id.clone(),
             Direction::Render,
-            loopback_device_id,
-            sys_buf.clone(),
-            sys_lvl.clone(),
-            stop_flag.clone(),
-            pause_flag.clone(),
+            CaptureReaderConfig {
+                app: app.clone(),
+                meeting_id: meeting_id.clone(),
+                device_id: loopback_device_id,
+                target_buf: sys_buf.clone(),
+                latest_level: sys_lvl.clone(),
+                stop_flag: stop_flag.clone(),
+                pause_flag: pause_flag.clone(),
+            },
         );
 
         let t_mix = spawn_stereo_mixer(
@@ -919,16 +933,16 @@ mod platform {
         }
     }
 
-    fn spawn_cpal_input_reader(
-        app: AppHandle,
-        meeting_id: String,
-        kind: &'static str,
-        device_id: String,
-        target_buf: Arc<Mutex<VecDeque<f32>>>,
-        latest_level: Arc<Mutex<f32>>,
-        stop_flag: Arc<AtomicBool>,
-        pause_flag: Arc<AtomicBool>,
-    ) -> JoinHandle<()> {
+    fn spawn_cpal_input_reader(kind: &'static str, cfg: CaptureReaderConfig) -> JoinHandle<()> {
+        let CaptureReaderConfig {
+            app,
+            meeting_id,
+            device_id,
+            target_buf,
+            latest_level,
+            stop_flag,
+            pause_flag,
+        } = cfg;
         std::thread::spawn(move || {
             let mut consecutive_failures = 0u32;
             let mut warned = false;
@@ -1289,28 +1303,32 @@ mod platform {
         let sys_lvl = Arc::new(Mutex::new(0.0f32));
 
         let t_mic = spawn_cpal_input_reader(
-            app.clone(),
-            meeting_id.clone(),
             "mic",
-            mic_device_id,
-            mic_buf.clone(),
-            mic_lvl.clone(),
-            stop_flag.clone(),
-            pause_flag.clone(),
+            CaptureReaderConfig {
+                app: app.clone(),
+                meeting_id: meeting_id.clone(),
+                device_id: mic_device_id,
+                target_buf: mic_buf.clone(),
+                latest_level: mic_lvl.clone(),
+                stop_flag: stop_flag.clone(),
+                pause_flag: pause_flag.clone(),
+            },
         );
 
         let use_virtual_loopback =
             !loopback_device_id.trim().is_empty() && loopback_device_id != "sck-system-audio";
         let t_sys = if use_virtual_loopback {
             spawn_cpal_input_reader(
-                app.clone(),
-                meeting_id.clone(),
                 "system",
-                loopback_device_id,
-                sys_buf.clone(),
-                sys_lvl.clone(),
-                stop_flag.clone(),
-                pause_flag.clone(),
+                CaptureReaderConfig {
+                    app: app.clone(),
+                    meeting_id: meeting_id.clone(),
+                    device_id: loopback_device_id,
+                    target_buf: sys_buf.clone(),
+                    latest_level: sys_lvl.clone(),
+                    stop_flag: stop_flag.clone(),
+                    pause_flag: pause_flag.clone(),
+                },
             )
         } else {
             spawn_sck_system_reader(

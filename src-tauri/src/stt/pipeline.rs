@@ -317,7 +317,10 @@ pub fn spawn_live_stt_worker(
                     } else {
                         &prev_sys_tail
                     };
-                    let prompt = build_whisper_prompt(&settings.stt_prompt, channel_tail);
+                    let glossary = db.list_glossary_terms().unwrap_or_default();
+                    let effective_stt_prompt =
+                        crate::db::merge_glossary_into_prompt(&settings.stt_prompt, &glossary);
+                    let prompt = build_whisper_prompt(&effective_stt_prompt, channel_tail);
 
                     let mut cancelled_by_config = false;
                     let mut active_status_for_run: Option<(String, String)> = None;
@@ -592,6 +595,8 @@ pub fn spawn_live_stt_worker(
                                     recent_sys_pieces.push_back(abs_piece);
                                     append_tail(&mut prev_sys_tail, txt);
                                 }
+                                let corrected =
+                                    crate::db::apply_glossary_replacements(txt, &glossary);
                                 let seg = TranscriptSegment {
                                     id: Uuid::new_v4().to_string(),
                                     meeting_id: meeting_id.clone(),
@@ -599,7 +604,7 @@ pub fn spawn_live_stt_worker(
                                     speaker_key: speaker_key.to_string(),
                                     start_ms: abs_start,
                                     end_ms: abs_end,
-                                    text: txt.to_string(),
+                                    text: corrected,
                                     is_final: false,
                                     pass: "live".into(),
                                 };
@@ -728,6 +733,10 @@ pub async fn run_post_meeting_transcription_slice(
         None
     };
 
+    let glossary = db.list_glossary_terms().unwrap_or_default();
+    let effective_stt_prompt =
+        crate::db::merge_glossary_into_prompt(&settings.stt_prompt, &glossary);
+
     let mut mic_pieces: Vec<RawTranscriptPiece> = Vec::new();
     let mut mic_turns: Vec<DiarizedTurn> = Vec::new();
     let mut gemini_speaker_names: HashMap<String, String> = HashMap::new();
@@ -783,7 +792,7 @@ pub async fn run_post_meeting_transcription_slice(
                 &settings.stt_model,
                 mw,
                 &meeting.language,
-                &settings.stt_prompt,
+                &effective_stt_prompt,
                 strict_local,
                 Some(&cb),
             )
@@ -794,7 +803,7 @@ pub async fn run_post_meeting_transcription_slice(
                 mw,
                 &settings.stt_model,
                 &meeting.language,
-                &settings.stt_prompt,
+                &effective_stt_prompt,
                 local_server.as_ref(),
             )
             .await?;
@@ -855,7 +864,7 @@ pub async fn run_post_meeting_transcription_slice(
                 &settings.stt_model,
                 sw,
                 &meeting.language,
-                &settings.stt_prompt,
+                &effective_stt_prompt,
                 strict_local,
                 Some(&cb),
             )
@@ -866,7 +875,7 @@ pub async fn run_post_meeting_transcription_slice(
                 sw,
                 &settings.stt_model,
                 &meeting.language,
-                &settings.stt_prompt,
+                &effective_stt_prompt,
                 local_server.as_ref(),
             )
             .await?;
@@ -932,6 +941,12 @@ pub async fn run_post_meeting_transcription_slice(
             if let Some(g_name) = gemini_speaker_names.get(key) {
                 *name = g_name.clone();
             }
+        }
+    }
+
+    if !glossary.is_empty() {
+        for seg in &mut merged {
+            seg.text = crate::db::apply_glossary_replacements(&seg.text, &glossary);
         }
     }
 

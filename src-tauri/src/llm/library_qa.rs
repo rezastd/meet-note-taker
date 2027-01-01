@@ -385,6 +385,79 @@ pub fn embed_texts(
     Some(by_index.into_iter().map(|(_, emb)| emb).collect())
 }
 
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct LibraryFilter {
+    pub folder_id: Option<String>,
+    pub tag: Option<String>,
+    pub from_date: Option<String>,
+    pub to_date: Option<String>,
+}
+
+impl LibraryFilter {
+    pub fn is_empty(&self) -> bool {
+        let non_empty = |v: &Option<String>| v.as_deref().is_some_and(|s| !s.trim().is_empty());
+        !non_empty(&self.folder_id)
+            && !non_empty(&self.tag)
+            && !non_empty(&self.from_date)
+            && !non_empty(&self.to_date)
+    }
+
+    pub fn matches(&self, hit: &ChunkHit) -> bool {
+        if let Some(raw_fid) = self
+            .folder_id
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+        {
+            if raw_fid == "__unfiled__" {
+                if hit.folder_id.is_some() {
+                    return false;
+                }
+            } else if hit.folder_id.as_deref() != Some(raw_fid) {
+                return false;
+            }
+        }
+
+        if let Some(raw_tag) = self
+            .tag
+            .as_deref()
+            .map(|s| s.trim().trim_start_matches('#').trim())
+            .filter(|s| !s.is_empty())
+        {
+            if !hit.tags.iter().any(|t| t.eq_ignore_ascii_case(raw_tag)) {
+                return false;
+            }
+        }
+
+        let from_date = self
+            .from_date
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty());
+        let to_date = self
+            .to_date
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty());
+        if from_date.is_some() || to_date.is_some() {
+            let hit_date = meeting_date_label(&hit.meeting_created_at, "UTC");
+            if let Some(from) = from_date {
+                if hit_date.as_str() < from {
+                    return false;
+                }
+            }
+            if let Some(to) = to_date {
+                if hit_date.as_str() > to {
+                    return false;
+                }
+            }
+        }
+
+        true
+    }
+}
+
 /// Ranks stored chunks against `query_vector` while strictly isolating vectors
 /// to the exact same `embedding_model` tag and vector dimension.
 pub fn rank_semantic_hits(
@@ -393,6 +466,19 @@ pub fn rank_semantic_hits(
     active_model_tag: &str,
     limit: usize,
 ) -> Option<Vec<ChunkHit>> {
+    rank_semantic_hits_filtered(db, query_vector, active_model_tag, limit, |_| true)
+}
+
+fn rank_semantic_hits_filtered<F>(
+    db: &Database,
+    query_vector: &[f32],
+    active_model_tag: &str,
+    limit: usize,
+    allow_hit: F,
+) -> Option<Vec<ChunkHit>>
+where
+    F: Fn(&ChunkHit) -> bool,
+{
     let query_dim = query_vector.len() as i64;
     if query_dim == 0 {
         return Some(Vec::new());
@@ -402,6 +488,9 @@ pub fn rank_semantic_hits(
         .ok()?
         .into_iter()
         .filter_map(|hit| {
+            if !allow_hit(&hit) {
+                return None;
+            }
             if hit.embedding_model.as_deref() != Some(active_model_tag) {
                 return None;
             }
@@ -440,12 +529,59 @@ pub fn retrieve(
     include_local_only: bool,
     limit: usize,
 ) -> Vec<ChunkHit> {
-    let loopback = provider_is_loopback(provider, base_url);
-    let allowed = |hit: &ChunkHit| include_local_only || loopback || !hit.local_only;
+    retrieve_filtered(
+        db,
+        app_data_dir,
+        question,
+        embedding_backend,
+        provider,
+        base_url,
+        api_key,
+        configured_embedding_model,
+        strict_local_only,
+        include_local_only,
+        None,
+        limit,
+    )
+}
 
-    let bm25 = match fts_query(question) {
+/// Retrieves chunks matching optional folder/tag/date filters and privacy policy.
+/// Both privacy and scope filters are applied before top-k truncation.
+#[allow(clippy::too_many_arguments)]
+pub fn retrieve_filtered(
+    db: &Database,
+    app_data_dir: &Path,
+    question: &str,
+    embedding_backend: &str,
+    provider: &str,
+    base_url: &str,
+    api_key: Option<&str>,
+    configured_embedding_model: &str,
+    strict_local_only: bool,
+    include_local_only: bool,
+    filter: Option<&LibraryFilter>,
+    limit: usize,
+) -> Vec<ChunkHit> {
+    let loopback = provider_is_loopback(provider, base_url);
+    let has_scope = filter.is_some_and(|f| !f.is_empty());
+    let allowed = |hit: &ChunkHit| {
+        (include_local_only || loopback || !hit.local_only) && filter.is_none_or(|f| f.matches(hit))
+    };
+
+    let bm25_pool = if has_scope {
+        (limit * 20).max(200)
+    } else {
+        (limit * 4).max(40)
+    };
+    let bm25: Vec<ChunkHit> = match fts_query(question) {
         expr if expr.is_empty() => Vec::new(),
-        expr => db.search_chunks_bm25(&expr, limit * 2).unwrap_or_default(),
+        expr => db
+            .search_chunks_bm25(&expr, bm25_pool)
+            .unwrap_or_default()
+            .into_iter()
+            .filter(allowed)
+            .take(limit * 2)
+            .collect(),
     };
 
     let strategy = resolve_embedding_strategy(
@@ -466,7 +602,8 @@ pub fn retrieve(
                 embed_with_local_model(&model_dir, &[question.to_string()], EmbedKind::Query)
                     .ok()
                     .and_then(|v| v.into_iter().next());
-            query_vec.and_then(|qv| rank_semantic_hits(db, &qv, &model_tag, limit * 2))
+            query_vec
+                .and_then(|qv| rank_semantic_hits_filtered(db, &qv, &model_tag, limit * 2, allowed))
         }
         EmbeddingStrategy::ProviderApi { model, model_tag } => {
             let query_vec = embed_texts(
@@ -477,15 +614,13 @@ pub fn retrieve(
                 strict_local_only,
             )
             .and_then(|v| v.into_iter().next());
-            query_vec.and_then(|qv| rank_semantic_hits(db, &qv, &model_tag, limit * 2))
+            query_vec
+                .and_then(|qv| rank_semantic_hits_filtered(db, &qv, &model_tag, limit * 2, allowed))
         }
         EmbeddingStrategy::Bm25Only => None,
     };
 
     fuse_ranks(&bm25, semantic.as_deref().unwrap_or(&[]), limit)
-        .into_iter()
-        .filter(allowed)
-        .collect()
 }
 
 fn meeting_date_label(created_at: &str, timezone: &str) -> String {
@@ -837,6 +972,8 @@ mod tests {
             embedding: None,
             embedding_model: None,
             embedding_dim: None,
+            folder_id: None,
+            tags: Vec::new(),
         }
     }
 
@@ -1176,5 +1313,218 @@ mod tests {
             db.search_chunks_bm25("\"pomegranate\"", 5).unwrap().len(),
             1
         );
+    }
+
+    #[test]
+    fn scoped_filter_and_privacy_apply_before_limit() {
+        let db = Database::open_in_memory().unwrap();
+        let eng = db
+            .upsert_folder(None, "Engineering".into(), Some("#1F5E4B".into()))
+            .unwrap();
+        let sales = db
+            .upsert_folder(None, "Sales".into(), Some("#8C5E3B".into()))
+            .unwrap();
+        let tmp = std::env::temp_dir().join("folio_test_library_filter");
+        let _ = std::fs::remove_dir_all(&tmp);
+        std::fs::create_dir_all(&tmp).unwrap();
+
+        // Seed 6 dominant Sales meetings mentioning "pricing" so they fill a small raw top-k.
+        for i in 0..6 {
+            let m = db
+                .create_meeting(
+                    Some(format!("Sales Call {i}")),
+                    "live",
+                    false,
+                    None,
+                    None,
+                    None,
+                )
+                .unwrap();
+            db.set_meeting_folder(&m.id, Some(&sales.id)).unwrap();
+            let updated = db
+                .update_meeting_fields(
+                    &m.id,
+                    None,
+                    Some("pricing pricing pricing pricing tier".into()),
+                    None,
+                    None,
+                    None,
+                    None,
+                    None,
+                    Some(vec!["sales".into()]),
+                )
+                .unwrap();
+            rebuild_meeting_chunks(
+                &db,
+                &updated,
+                "openai",
+                "https://api.openai.com/v1",
+                None,
+                None,
+                true,
+            );
+        }
+
+        // One Engineering meeting (public) and one local_only Engineering meeting.
+        let eng_pub = db
+            .create_meeting(Some("Eng Arch".into()), "live", false, None, None, None)
+            .unwrap();
+        db.set_meeting_folder(&eng_pub.id, Some(&eng.id)).unwrap();
+        let eng_pub = db
+            .update_meeting_fields(
+                &eng_pub.id,
+                None,
+                Some("pricing API note".into()),
+                None,
+                None,
+                None,
+                None,
+                None,
+                Some(vec!["backend".into()]),
+            )
+            .unwrap();
+        rebuild_meeting_chunks(
+            &db,
+            &eng_pub,
+            "openai",
+            "https://api.openai.com/v1",
+            None,
+            None,
+            true,
+        );
+
+        let eng_priv = db
+            .create_meeting(Some("Eng Secret".into()), "live", true, None, None, None)
+            .unwrap();
+        db.set_meeting_folder(&eng_priv.id, Some(&eng.id)).unwrap();
+        let eng_priv = db
+            .update_meeting_fields(
+                &eng_priv.id,
+                None,
+                Some("pricing secret note".into()),
+                None,
+                None,
+                None,
+                None,
+                None,
+                Some(vec!["backend".into()]),
+            )
+            .unwrap();
+        rebuild_meeting_chunks(
+            &db,
+            &eng_priv,
+            "openai",
+            "https://api.openai.com/v1",
+            None,
+            None,
+            true,
+        );
+
+        // One unfiled meeting.
+        let unfiled = db
+            .create_meeting(Some("Unfiled Chat".into()), "live", false, None, None, None)
+            .unwrap();
+        let unfiled = db
+            .update_meeting_fields(
+                &unfiled.id,
+                None,
+                Some("pricing unfiled".into()),
+                None,
+                None,
+                None,
+                None,
+                None,
+                Some(vec!["misc".into()]),
+            )
+            .unwrap();
+        rebuild_meeting_chunks(
+            &db,
+            &unfiled,
+            "openai",
+            "https://api.openai.com/v1",
+            None,
+            None,
+            true,
+        );
+
+        let eng_filter = LibraryFilter {
+            folder_id: Some(eng.id.clone()),
+            tag: Some("#Backend".into()),
+            from_date: None,
+            to_date: None,
+        };
+        let remote_hits = retrieve_filtered(
+            &db,
+            &tmp,
+            "pricing",
+            "off",
+            "openai",
+            "https://api.openai.com/v1",
+            None,
+            "",
+            false,
+            false,
+            Some(&eng_filter),
+            2,
+        );
+        assert_eq!(remote_hits.len(), 1);
+        assert_eq!(remote_hits[0].meeting_id, eng_pub.id);
+
+        let local_hits = retrieve_filtered(
+            &db,
+            &tmp,
+            "pricing",
+            "off",
+            "openai",
+            "https://api.openai.com/v1",
+            None,
+            "",
+            false,
+            true,
+            Some(&eng_filter),
+            5,
+        );
+        assert_eq!(local_hits.len(), 2);
+
+        let unfiled_hits = retrieve_filtered(
+            &db,
+            &tmp,
+            "pricing",
+            "off",
+            "openai",
+            "https://api.openai.com/v1",
+            None,
+            "",
+            false,
+            false,
+            Some(&LibraryFilter {
+                folder_id: Some("__unfiled__".into()),
+                ..Default::default()
+            }),
+            5,
+        );
+        assert_eq!(unfiled_hits.len(), 1);
+        assert_eq!(unfiled_hits[0].meeting_id, unfiled.id);
+
+        let future_hits = retrieve_filtered(
+            &db,
+            &tmp,
+            "pricing",
+            "off",
+            "openai",
+            "https://api.openai.com/v1",
+            None,
+            "",
+            false,
+            true,
+            Some(&LibraryFilter {
+                from_date: Some("2099-01-01".into()),
+                ..Default::default()
+            }),
+            5,
+        );
+        assert!(future_hits.is_empty());
+
+        let _ = std::fs::remove_dir_all(&tmp);
     }
 }

@@ -965,7 +965,7 @@ mod tests {
         let db = Database::open_in_memory().unwrap();
         let conn = db.writer.lock().unwrap();
         assert_eq!(Database::schema_version(&conn).unwrap(), SCHEMA_VERSION);
-        assert_eq!(SCHEMA_VERSION, 7);
+        assert_eq!(SCHEMA_VERSION, 8);
         drop(conn);
         let meeting = db
             .create_meeting(Some("Fresh Sync".into()), "live", false, None, None, None)
@@ -1823,5 +1823,178 @@ mod tests {
             .unwrap();
         assert_eq!(remaining.len(), 2);
         assert!(remaining.iter().all(|e| e.source != "google"));
+    }
+
+    #[test]
+    fn migrates_v7_to_v8_with_backup_and_new_tables() {
+        let dir = temp_db_dir("folio_test_db_v7_v8");
+        let path = dir.join("folio.db");
+        let meeting_id = {
+            let db = Database::open(&path).unwrap();
+            db.create_meeting(Some("V7 Sync".into()), "live", false, None, None, None)
+                .unwrap()
+                .id
+        };
+        {
+            let conn = Connection::open(&path).unwrap();
+            conn.execute_batch(
+                "DROP INDEX IF EXISTS idx_meetings_folder; \
+                 ALTER TABLE meetings DROP COLUMN folder_id; \
+                 DROP TABLE IF EXISTS glossary_terms; \
+                 DROP TABLE IF EXISTS folders;",
+            )
+            .unwrap();
+            conn.pragma_update(None, "user_version", 7).unwrap();
+        }
+        assert_eq!(raw_user_version(&path), 7);
+
+        let db = Database::open(&path).unwrap();
+        let conn = db.writer.lock().unwrap();
+        assert_eq!(Database::schema_version(&conn).unwrap(), SCHEMA_VERSION);
+        drop(conn);
+        assert!(dir.join("folio.db.pre-migration-v7").is_file());
+
+        let folder = db
+            .upsert_folder(None, "Weekly".into(), Some("#3B6E8C".into()))
+            .unwrap();
+        let updated = db
+            .set_meeting_folder(&meeting_id, Some(&folder.id))
+            .unwrap();
+        assert_eq!(updated.folder_id.as_deref(), Some(folder.id.as_str()));
+        let term = db
+            .upsert_glossary_term(GlossaryTermInput {
+                id: None,
+                wrong_pattern: "folio lab".into(),
+                replacement: "Folio Labs".into(),
+                case_sensitive: Some(false),
+            })
+            .unwrap();
+        assert_eq!(term.replacement, "Folio Labs");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn folder_crud_and_delete_sets_meeting_folder_null() {
+        let db = Database::open_in_memory().unwrap();
+        let f = db
+            .upsert_folder(None, "Engineering".into(), Some("#1F5E4B".into()))
+            .unwrap();
+        assert_eq!(f.meeting_count, 0);
+        // Case-insensitive duplicate rejected
+        assert!(db.upsert_folder(None, "engineering".into(), None).is_err());
+
+        let m = db
+            .create_meeting(Some("Design".into()), "live", false, None, None, None)
+            .unwrap();
+        db.set_meeting_folder(&m.id, Some(&f.id)).unwrap();
+
+        let list = db.list_folders().unwrap();
+        assert_eq!(list.len(), 1);
+        assert_eq!(list[0].meeting_count, 1);
+
+        let renamed = db
+            .upsert_folder(
+                Some(f.id.clone()),
+                "Platform".into(),
+                Some("#8C5E3B".into()),
+            )
+            .unwrap();
+        assert_eq!(renamed.name, "Platform");
+        assert_eq!(renamed.meeting_count, 1);
+
+        assert!(db.delete_folder(&f.id).unwrap());
+        assert!(db.list_folders().unwrap().is_empty());
+        assert!(db.get_meeting(&m.id).unwrap().folder_id.is_none());
+    }
+
+    #[test]
+    fn glossary_crud_word_boundary_unicode_and_apply_to_meeting() {
+        let db = Database::open_in_memory().unwrap();
+        let t1 = db
+            .upsert_glossary_term(GlossaryTermInput {
+                id: None,
+                wrong_pattern: "ai".into(),
+                replacement: "AI".into(),
+                case_sensitive: Some(false),
+            })
+            .unwrap();
+        let t2 = db
+            .upsert_glossary_term(GlossaryTermInput {
+                id: None,
+                wrong_pattern: "open ai api".into(),
+                replacement: "OpenAI API".into(),
+                case_sensitive: Some(false),
+            })
+            .unwrap();
+        let t3 = db
+            .upsert_glossary_term(GlossaryTermInput {
+                id: None,
+                wrong_pattern: "Go".into(),
+                replacement: "Golang".into(),
+                case_sensitive: Some(true),
+            })
+            .unwrap();
+        let t4 = db
+            .upsert_glossary_term(GlossaryTermInput {
+                id: None,
+                wrong_pattern: "café".into(),
+                replacement: "Café HQ".into(),
+                case_sensitive: Some(false),
+            })
+            .unwrap();
+
+        let terms = vec![t1.clone(), t2, t3, t4];
+        // Longest-first, word-boundary, case-sensitive, Unicode safe (İ lowercases to 2 chars)
+        let input =
+            "Our daily sync uses open ai api and ai models; let's go with Go from İSTANBUL CAFÉ.";
+        let replaced = apply_glossary_replacements(input, &terms);
+        assert_eq!(
+            replaced,
+            "Our daily sync uses OpenAI API and AI models; let's go with Golang from İSTANBUL Café HQ."
+        );
+
+        // Prompt merger dedups case-insensitively and stays bounded <= 240 chars
+        let merged_prompt = merge_glossary_into_prompt("Agenda, AI", &terms);
+        assert!(merged_prompt.contains("OpenAI API"));
+        assert!(merged_prompt.contains("Golang"));
+        assert!(merged_prompt.chars().count() <= 240);
+        // Should not duplicate "AI"
+        assert_eq!(merged_prompt.matches("AI").count(), 2); // "AI" + "OpenAI API"
+
+        // Apply retroactively to meeting segments
+        let m = db
+            .create_meeting(
+                Some("Glossary Sync".into()),
+                "live",
+                false,
+                None,
+                None,
+                None,
+            )
+            .unwrap();
+        db.replace_final_segments(
+            &m.id,
+            &[("you".into(), "You".into())],
+            &[TranscriptSegment {
+                id: "s1".into(),
+                meeting_id: m.id.clone(),
+                channel: "mic".into(),
+                speaker_key: "you".into(),
+                start_ms: 0,
+                end_ms: 2000,
+                text: "We tested open ai api in daily standup.".into(),
+                is_final: true,
+                pass: "final".into(),
+            }],
+        )
+        .unwrap();
+        let (updated, count) = db.apply_glossary_to_meeting(&m.id).unwrap();
+        assert_eq!(count, 1);
+        assert_eq!(
+            updated.segments[0].text,
+            "We tested OpenAI API in daily standup."
+        );
+
+        assert!(db.delete_glossary_term(&t1.id).unwrap());
     }
 }

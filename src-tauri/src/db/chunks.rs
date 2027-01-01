@@ -32,6 +32,8 @@ pub struct ChunkHit {
     pub embedding: Option<Vec<f32>>,
     pub embedding_model: Option<String>,
     pub embedding_dim: Option<i64>,
+    pub folder_id: Option<String>,
+    pub tags: Vec<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -74,6 +76,8 @@ pub(super) fn embedding_to_blob(embedding: &[f32]) -> Vec<u8> {
 
 fn chunk_hit_from_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<ChunkHit> {
     let local_only_int: i64 = row.get(4)?;
+    let tags_json: String = row.get(13)?;
+    let tags: Vec<String> = serde_json::from_str(&tags_json).unwrap_or_default();
     Ok(ChunkHit {
         chunk_id: row.get(0)?,
         meeting_id: row.get(1)?,
@@ -87,11 +91,13 @@ fn chunk_hit_from_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<ChunkHit> {
         embedding: embedding_from_blob(row.get(9)?),
         embedding_model: row.get(10)?,
         embedding_dim: row.get(11)?,
+        folder_id: row.get(12)?,
+        tags,
     })
 }
 
 const CHUNK_HIT_COLUMNS: &str =
-    "c.id, c.meeting_id, m.title, m.created_at, m.local_only, c.kind, c.start_ms, c.end_ms, c.text, c.embedding, c.embedding_model, c.embedding_dim";
+    "c.id, c.meeting_id, m.title, m.created_at, m.local_only, c.kind, c.start_ms, c.end_ms, c.text, c.embedding, c.embedding_model, c.embedding_dim, m.folder_id, m.tags";
 
 impl Database {
     /// Atomically replaces a meeting's chunks (and their FTS rows).

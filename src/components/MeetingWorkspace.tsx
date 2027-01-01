@@ -1,10 +1,12 @@
 import React, { useEffect, useState } from "react";
 import type {
+  Folder,
   MeetingDetail,
   MeetingPatch,
   MeetingSyncState,
   SyncTarget,
   Template,
+  TranscriptExportFormat,
 } from "../types";
 import { api } from "../lib";
 import { AudioPlayerBar } from "./AudioPlayerBar";
@@ -19,6 +21,7 @@ interface MeetingWorkspaceProps {
   meeting: MeetingDetail;
   templates: Template[];
   allTags: string[];
+  folders?: Folder[];
   isSidebarOpen: boolean;
   onOpenSidebar: () => void;
   isDrawerOpen: boolean;
@@ -37,6 +40,7 @@ interface MeetingWorkspaceProps {
   onCopyMarkdown: () => Promise<void>;
   onExportMarkdown: () => Promise<void>;
   onExportHtml: () => Promise<void>;
+  onExportTranscript?: (format: TranscriptExportFormat) => Promise<void>;
   onPrintMeeting: () => void;
   onExportAudio: () => Promise<void>;
   currentTimestampSecs?: number | null;
@@ -54,6 +58,7 @@ export const MeetingWorkspace: React.FC<MeetingWorkspaceProps> = ({
   meeting,
   templates,
   allTags,
+  folders = [],
   isSidebarOpen,
   onOpenSidebar,
   isDrawerOpen,
@@ -72,6 +77,7 @@ export const MeetingWorkspace: React.FC<MeetingWorkspaceProps> = ({
   onCopyMarkdown,
   onExportMarkdown,
   onExportHtml,
+  onExportTranscript,
   onPrintMeeting,
   onExportAudio,
   currentTimestampSecs = null,
@@ -145,6 +151,7 @@ export const MeetingWorkspace: React.FC<MeetingWorkspaceProps> = ({
         onCopy={handleCopy}
         onExportMarkdown={onExportMarkdown}
         onExportHtml={onExportHtml}
+        onExportTranscript={onExportTranscript}
         onPrintMeeting={onPrintMeeting}
         onSyncNow={onSyncNow}
         onOpenSyncSettings={onOpenSyncSettings}
@@ -166,6 +173,7 @@ export const MeetingWorkspace: React.FC<MeetingWorkspaceProps> = ({
           <WorkspaceMetadata
             meeting={meeting}
             allTags={allTags}
+            folders={folders}
             onUpdateMeeting={onUpdateMeeting}
           />
 
@@ -175,6 +183,8 @@ export const MeetingWorkspace: React.FC<MeetingWorkspaceProps> = ({
               audioSrc={audioSrc}
               fallbackDurationSecs={meeting.durationSecs}
               bookmarks={meeting.bookmarks}
+              segments={meeting.segments}
+              speakers={meeting.speakers}
               onPlaybackUpdate={onPlaybackUpdate}
               onExportAudio={onExportAudio}
             />

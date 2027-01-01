@@ -16,6 +16,7 @@ const meetings: MeetingSummary[] = [
     preview: "Reviewed typography scale",
     speakerCount: 2,
     tags: [],
+    folderId: null,
   },
 ];
 

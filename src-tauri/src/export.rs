@@ -1,8 +1,11 @@
 use crate::db::{ActionItem, MeetingDetail};
-use crate::error::AppResult;
+use crate::error::{AppError, AppResult};
 use chrono::DateTime;
 use std::collections::HashMap;
-use std::path::{Path, PathBuf};
+use std::fs::OpenOptions;
+use std::io::Write;
+use std::path::{Component, Path, PathBuf};
+use uuid::Uuid;
 
 pub fn format_timestamp_ms(ms: i64) -> String {
     let total_secs = (ms.max(0)) / 1000;
@@ -132,6 +135,119 @@ pub fn render_action_items_checklist(items: &[ActionItem]) -> String {
     md
 }
 
+fn format_hms_millis(ms: i64, decimal_sep: char) -> String {
+    let clamped = ms.max(0);
+    let hours = clamped / 3_600_000;
+    let mins = (clamped % 3_600_000) / 60_000;
+    let secs = (clamped % 60_000) / 1000;
+    let millis = clamped % 1000;
+    format!("{hours:02}:{mins:02}:{secs:02}{decimal_sep}{millis:03}")
+}
+
+pub fn format_srt_timestamp_ms(ms: i64) -> String {
+    format_hms_millis(ms, ',')
+}
+
+pub fn format_vtt_timestamp_ms(ms: i64) -> String {
+    format_hms_millis(ms, '.')
+}
+
+fn speaker_name_map(meeting: &MeetingDetail) -> HashMap<&str, &str> {
+    meeting
+        .speakers
+        .iter()
+        .map(|s| (s.speaker_key.as_str(), s.display_name.as_str()))
+        .collect()
+}
+
+fn collapse_single_line(text: &str) -> String {
+    text.replace("\r\n", " ")
+        .replace(['\r', '\n'], " ")
+        .trim()
+        .to_string()
+}
+
+pub fn render_transcript_srt(meeting: &MeetingDetail) -> String {
+    let speakers = speaker_name_map(meeting);
+    let mut out = String::new();
+    let mut cue_idx = 1usize;
+
+    for seg in &meeting.segments {
+        let line = collapse_single_line(&seg.text);
+        if line.is_empty() {
+            continue;
+        }
+        let speaker = speakers
+            .get(seg.speaker_key.as_str())
+            .copied()
+            .unwrap_or(seg.speaker_key.as_str());
+        let start = seg.start_ms.max(0);
+        let end = seg.end_ms.max(start + 500);
+        out.push_str(&format!(
+            "{cue_idx}\n{} --> {}\n{speaker}: {line}\n\n",
+            format_srt_timestamp_ms(start),
+            format_srt_timestamp_ms(end)
+        ));
+        cue_idx += 1;
+    }
+
+    out
+}
+
+pub fn render_transcript_vtt(meeting: &MeetingDetail) -> String {
+    let speakers = speaker_name_map(meeting);
+    let mut out = String::from("WEBVTT\n\n");
+
+    for seg in &meeting.segments {
+        let line = collapse_single_line(&seg.text).replace("-->", "->");
+        if line.is_empty() {
+            continue;
+        }
+        let speaker = speakers
+            .get(seg.speaker_key.as_str())
+            .copied()
+            .unwrap_or(seg.speaker_key.as_str())
+            .replace("-->", "->");
+        let start = seg.start_ms.max(0);
+        let end = seg.end_ms.max(start + 500);
+        out.push_str(&format!(
+            "{} --> {}\n{speaker}: {line}\n\n",
+            format_vtt_timestamp_ms(start),
+            format_vtt_timestamp_ms(end)
+        ));
+    }
+
+    out
+}
+
+pub fn render_transcript_txt(meeting: &MeetingDetail) -> String {
+    let speakers = speaker_name_map(meeting);
+    let mut out = String::new();
+    out.push_str(&format!("{}\n", meeting.title));
+    out.push_str(&format!("Date: {}\n", meeting.created_at));
+    out.push_str(&format!(
+        "Duration: {}\n\n",
+        format_duration(meeting.duration_secs)
+    ));
+
+    for seg in &meeting.segments {
+        let line = collapse_single_line(&seg.text);
+        if line.is_empty() {
+            continue;
+        }
+        let speaker = speakers
+            .get(seg.speaker_key.as_str())
+            .copied()
+            .unwrap_or(seg.speaker_key.as_str());
+        out.push_str(&format!(
+            "[{}] {speaker}: {line}\n",
+            format_timestamp_ms(seg.start_ms)
+        ));
+    }
+
+    out
+}
+
 pub fn sanitize_filename(name: &str) -> String {
     let cleaned: String = name
         .chars()
@@ -141,12 +257,176 @@ pub fn sanitize_filename(name: &str) -> String {
             _ => c,
         })
         .collect();
-    let trimmed = cleaned.trim();
+    let trimmed = cleaned.trim_matches(|c: char| c.is_whitespace() || c == '.');
     if trimmed.is_empty() {
         "Untitled Meeting".into()
     } else {
         trimmed.chars().take(80).collect()
     }
+}
+
+fn ensure_safe_export_target_entry(path: &Path) -> AppResult<()> {
+    match std::fs::symlink_metadata(path) {
+        Ok(meta) => {
+            let file_type = meta.file_type();
+            if file_type.is_symlink() {
+                return Err(AppError::InvalidState(
+                    "Refusing to write export to a symbolic link.".into(),
+                ));
+            }
+            if !file_type.is_file() {
+                return Err(AppError::InvalidState(
+                    "Export destination must be a regular file.".into(),
+                ));
+            }
+            Ok(())
+        }
+        Err(err) if err.kind() == std::io::ErrorKind::NotFound => Ok(()),
+        Err(err) => Err(err.into()),
+    }
+}
+
+/// Validates an export destination path before writing:
+/// rejects empty paths, parent traversal (`..`), missing/disallowed extensions,
+/// missing or non-directory parents, symlinks, and non-regular existing entries.
+pub fn validate_export_target_path(path: &Path, allowed_exts: &[&str]) -> AppResult<PathBuf> {
+    if path.as_os_str().is_empty() {
+        return Err(AppError::InvalidState(
+            "Export destination path cannot be empty.".into(),
+        ));
+    }
+    if path.components().any(|c| matches!(c, Component::ParentDir)) {
+        return Err(AppError::InvalidState(
+            "Export destination path cannot contain parent traversal ('..').".into(),
+        ));
+    }
+    let file_name = path
+        .file_name()
+        .filter(|n| !n.is_empty())
+        .ok_or_else(|| AppError::InvalidState("Export destination needs a file name.".into()))?;
+    let file_stem = path
+        .file_stem()
+        .filter(|s| !s.is_empty())
+        .ok_or_else(|| AppError::InvalidState("Export destination needs a file stem.".into()))?;
+    if file_stem == "." || file_stem == ".." {
+        return Err(AppError::InvalidState(
+            "Export destination file name is invalid.".into(),
+        ));
+    }
+
+    let ext = path
+        .extension()
+        .and_then(|e| e.to_str())
+        .map(str::to_ascii_lowercase)
+        .filter(|e| !e.is_empty())
+        .ok_or_else(|| {
+            AppError::InvalidState("Export destination must include a valid file extension.".into())
+        })?;
+    if !allowed_exts
+        .iter()
+        .any(|allowed| allowed.eq_ignore_ascii_case(&ext))
+    {
+        return Err(AppError::InvalidState(format!(
+            "Export extension '.{ext}' is not allowed (expected: {}).",
+            allowed_exts.join(", ")
+        )));
+    }
+
+    let parent = path
+        .parent()
+        .filter(|p| !p.as_os_str().is_empty())
+        .ok_or_else(|| {
+            AppError::InvalidState("Export destination must include a directory.".into())
+        })?;
+    let canonical_parent = std::fs::canonicalize(parent).map_err(|_| {
+        AppError::InvalidState("Export destination directory does not exist.".into())
+    })?;
+    if !canonical_parent.is_dir() {
+        return Err(AppError::InvalidState(
+            "Export destination parent is not a directory.".into(),
+        ));
+    }
+
+    let validated = canonical_parent.join(file_name);
+    if validated.parent() != Some(canonical_parent.as_path()) {
+        return Err(AppError::InvalidState(
+            "Export destination escaped its selected directory.".into(),
+        ));
+    }
+    ensure_safe_export_target_entry(&validated)?;
+    Ok(validated)
+}
+
+fn create_export_temp_file(parent: &Path) -> AppResult<(PathBuf, std::fs::File)> {
+    let tmp_path = parent.join(format!(".folio-export-{}.tmp", Uuid::new_v4()));
+    let file = OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .open(&tmp_path)?;
+    Ok((tmp_path, file))
+}
+
+/// Validates `path` against `allowed_exts`, writes `bytes` to a sibling temp file
+/// created with `create_new(true)`, re-checks the destination entry, and atomically renames.
+pub fn write_validated_export_file(
+    path: &Path,
+    allowed_exts: &[&str],
+    bytes: &[u8],
+) -> AppResult<PathBuf> {
+    let validated = validate_export_target_path(path, allowed_exts)?;
+    let parent = validated.parent().ok_or_else(|| {
+        AppError::InvalidState("Export destination must include a directory.".into())
+    })?;
+    let (tmp_path, mut tmp_file) = create_export_temp_file(parent)?;
+    let write_res = (|| -> AppResult<()> {
+        tmp_file.write_all(bytes)?;
+        tmp_file.flush()?;
+        drop(tmp_file);
+        ensure_safe_export_target_entry(&validated)?;
+        std::fs::rename(&tmp_path, &validated)?;
+        Ok(())
+    })();
+    if let Err(err) = write_res {
+        let _ = std::fs::remove_file(&tmp_path);
+        return Err(err);
+    }
+    Ok(validated)
+}
+
+/// Validates `dest` against `allowed_exts`, handles same-file no-op safely,
+/// stream-copies `src` into a sibling temp file created with `create_new(true)`,
+/// re-checks the destination entry, and atomically renames.
+pub fn copy_validated_export_file(
+    src: &Path,
+    dest: &Path,
+    allowed_exts: &[&str],
+) -> AppResult<PathBuf> {
+    let validated = validate_export_target_path(dest, allowed_exts)?;
+    if matches!(std::fs::symlink_metadata(&validated), Ok(meta) if meta.file_type().is_file()) {
+        if let (Ok(c_src), Ok(c_dest)) = (src.canonicalize(), validated.canonicalize()) {
+            if c_src == c_dest {
+                return Ok(validated);
+            }
+        }
+    }
+    let parent = validated.parent().ok_or_else(|| {
+        AppError::InvalidState("Export destination must include a directory.".into())
+    })?;
+    let (tmp_path, mut tmp_file) = create_export_temp_file(parent)?;
+    let copy_res = (|| -> AppResult<()> {
+        let mut reader = std::fs::File::open(src)?;
+        std::io::copy(&mut reader, &mut tmp_file)?;
+        tmp_file.flush()?;
+        drop(tmp_file);
+        ensure_safe_export_target_entry(&validated)?;
+        std::fs::rename(&tmp_path, &validated)?;
+        Ok(())
+    })();
+    if let Err(err) = copy_res {
+        let _ = std::fs::remove_file(&tmp_path);
+        return Err(err);
+    }
+    Ok(validated)
 }
 
 pub fn obsidian_note_path(created_at: &str, title: &str, vault_dir: &str) -> PathBuf {
@@ -920,6 +1200,7 @@ mod tests {
             enhanced_notes: "## Overview\nWe reviewed latency.".into(),
             source_type: "live".into(),
             tags: vec!["eng".into()],
+            folder_id: None,
             speakers: vec![Speaker {
                 id: "s1".into(),
                 meeting_id: "m1".into(),
@@ -974,6 +1255,7 @@ mod tests {
             enhanced_notes: "## Overview\nQuick sync.".into(),
             source_type: "live".into(),
             tags: vec![],
+            folder_id: None,
             speakers: vec![],
             segments: vec![],
             qa_messages: vec![],
@@ -1070,6 +1352,7 @@ mod tests {
                 .into(),
             source_type: "live".into(),
             tags: vec!["eng".into()],
+            folder_id: None,
             speakers: vec![Speaker {
                 id: "s1".into(),
                 meeting_id: "m1".into(),
@@ -1147,5 +1430,221 @@ mod tests {
         let html_no_tx = render_meeting_html(&detail, false);
         assert!(!html_no_tx.contains("<h2>Transcript</h2>"));
         assert!(!html_no_tx.contains("onerror=alert(2)"));
+    }
+
+    #[test]
+    fn renders_srt_vtt_and_txt_transcript_exports() {
+        let detail = MeetingDetail {
+            id: "m1".into(),
+            title: "Subtitles Check".into(),
+            created_at: "2026-12-16T10:00:00Z".into(),
+            updated_at: "2026-12-16T10:30:00Z".into(),
+            duration_secs: 3725,
+            status: "ready".into(),
+            audio_path: None,
+            local_only: false,
+            language: "auto".into(),
+            summary_language: "same".into(),
+            template_id: "tpl-general".into(),
+            manual_notes: "".into(),
+            enhanced_notes: "".into(),
+            source_type: "live".into(),
+            tags: vec![],
+            folder_id: None,
+            speakers: vec![Speaker {
+                id: "s1".into(),
+                meeting_id: "m1".into(),
+                speaker_key: "remote_0".into(),
+                display_name: "Elena".into(),
+                color: "#3B6E8C".into(),
+                suggested_speaker_name: None,
+                suggested_confidence: None,
+            }],
+            segments: vec![
+                TranscriptSegment {
+                    id: "seg1".into(),
+                    meeting_id: "m1".into(),
+                    channel: "system".into(),
+                    speaker_key: "remote_0".into(),
+                    start_ms: 3_725_045,
+                    end_ms: 3_725_100, // shorter than 500ms -> clamped to +500ms
+                    text: "Line one\nline two --> arrow".into(),
+                    is_final: true,
+                    pass: "final".into(),
+                },
+                TranscriptSegment {
+                    id: "seg2".into(),
+                    meeting_id: "m1".into(),
+                    channel: "mic".into(),
+                    speaker_key: "you".into(),
+                    start_ms: 3_726_000,
+                    end_ms: 3_729_250,
+                    text: "   ".into(), // empty skipped
+                    is_final: true,
+                    pass: "final".into(),
+                },
+                TranscriptSegment {
+                    id: "seg3".into(),
+                    meeting_id: "m1".into(),
+                    channel: "mic".into(),
+                    speaker_key: "you".into(),
+                    start_ms: 3_730_000,
+                    end_ms: 3_733_500,
+                    text: "Got it.".into(),
+                    is_final: true,
+                    pass: "final".into(),
+                },
+            ],
+            qa_messages: vec![],
+            action_items: vec![],
+            calendar_event_id: None,
+            bookmarks: vec![],
+        };
+
+        let srt = render_transcript_srt(&detail);
+        assert_eq!(
+            srt,
+            "1\n01:02:05,045 --> 01:02:05,545\nElena: Line one line two --> arrow\n\n\
+             2\n01:02:10,000 --> 01:02:13,500\nyou: Got it.\n\n"
+        );
+
+        let vtt = render_transcript_vtt(&detail);
+        assert!(vtt.starts_with("WEBVTT\n\n"));
+        assert!(
+            vtt.contains("01:02:05.045 --> 01:02:05.545\nElena: Line one line two -> arrow\n\n")
+        );
+        assert!(vtt.contains("01:02:10.000 --> 01:02:13.500\nyou: Got it.\n\n"));
+
+        let txt = render_transcript_txt(&detail);
+        assert!(txt.starts_with("Subtitles Check\nDate: 2026-12-16T10:00:00Z\nDuration: 1h 2m\n\n"));
+        assert!(txt.contains("[01:02:05] Elena: Line one line two --> arrow\n"));
+        assert!(txt.contains("[01:02:10] you: Got it.\n"));
+    }
+
+    fn make_temp_export_dir(label: &str) -> PathBuf {
+        let dir =
+            std::env::temp_dir().join(format!("folio-export-test-{label}-{}", Uuid::new_v4()));
+        std::fs::create_dir_all(&dir).unwrap();
+        dir
+    }
+
+    #[test]
+    fn validate_and_write_export_accepts_allowed_extensions_and_overwrites_regular_file() {
+        let dir = make_temp_export_dir("valid");
+        let srt = dir.join("notes.srt");
+        let vtt = dir.join("CAPTIONS.VTT");
+
+        let written_srt = write_validated_export_file(&srt, &["srt"], b"first").unwrap();
+        assert_eq!(std::fs::read_to_string(&written_srt).unwrap(), "first");
+
+        let overwritten = write_validated_export_file(&srt, &["srt"], b"second").unwrap();
+        assert_eq!(std::fs::read_to_string(&overwritten).unwrap(), "second");
+
+        let written_vtt = write_validated_export_file(&vtt, &["vtt"], b"WEBVTT\n\n").unwrap();
+        assert_eq!(std::fs::read_to_string(&written_vtt).unwrap(), "WEBVTT\n\n");
+
+        // No leftover temp files
+        let entries: Vec<String> = std::fs::read_dir(&dir)
+            .unwrap()
+            .map(|e| e.unwrap().file_name().to_string_lossy().into_owned())
+            .collect();
+        assert!(!entries
+            .iter()
+            .any(|name| name.starts_with(".folio-export-")));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn validate_and_write_export_rejects_bad_extensions_traversal_and_dirs() {
+        let dir = make_temp_export_dir("reject");
+        let sub = dir.join("sub");
+        std::fs::create_dir_all(&sub).unwrap();
+        let dir_as_srt = dir.join("dir.srt");
+        std::fs::create_dir_all(&dir_as_srt).unwrap();
+
+        let bad_paths = [
+            dir.join(".zshrc"),
+            dir.join("agent.plist"),
+            dir.join("run.sh"),
+            dir.join("noext"),
+            dir.join(".srt"),
+            dir.join("wrong.txt"),
+            sub.join("..").join("escape.srt"),
+            PathBuf::from("relative.srt"),
+            dir.join("missing-parent").join("notes.srt"),
+            dir_as_srt,
+        ];
+
+        for bad in &bad_paths {
+            assert!(
+                validate_export_target_path(bad, &["srt"]).is_err(),
+                "expected rejection for {}",
+                bad.display()
+            );
+            assert!(
+                write_validated_export_file(bad, &["srt"], b"payload").is_err(),
+                "expected write rejection for {}",
+                bad.display()
+            );
+        }
+        assert_eq!(sanitize_filename(".."), "Untitled Meeting");
+        assert_eq!(sanitize_filename("  ...notes...  "), "notes");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn validate_and_write_export_rejects_symlinks_including_dangling() {
+        use std::os::unix::fs::symlink;
+
+        let dir = make_temp_export_dir("symlink");
+        let victim = dir.join("victim.txt");
+        std::fs::write(&victim, "original").unwrap();
+
+        let live_link = dir.join("live.srt");
+        symlink(&victim, &live_link).unwrap();
+        assert!(write_validated_export_file(&live_link, &["srt"], b"overwritten").is_err());
+        assert_eq!(std::fs::read_to_string(&victim).unwrap(), "original");
+
+        let dangling_target = dir.join("should-not-exist.txt");
+        let dangling_link = dir.join("dangling.srt");
+        symlink(&dangling_target, &dangling_link).unwrap();
+        assert!(write_validated_export_file(&dangling_link, &["srt"], b"created").is_err());
+        assert!(!dangling_target.exists());
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn copy_validated_export_file_copies_wav_and_rejects_bad_targets() {
+        let dir = make_temp_export_dir("copy");
+        let src = dir.join("source.wav");
+        let dst = dir.join("copied.wav");
+        std::fs::write(&src, b"RIFFdemo").unwrap();
+
+        let copied = copy_validated_export_file(&src, &dst, &["wav"]).unwrap();
+        assert_eq!(std::fs::read(&copied).unwrap(), b"RIFFdemo");
+
+        // Same-file copy is a safe no-op
+        copy_validated_export_file(&src, &src, &["wav"]).unwrap();
+        assert_eq!(std::fs::read(&src).unwrap(), b"RIFFdemo");
+
+        // Disallowed extension rejected
+        let bad_ext = dir.join("evil.plist");
+        assert!(copy_validated_export_file(&src, &bad_ext, &["wav"]).is_err());
+        assert!(!bad_ext.exists());
+
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::symlink;
+            let victim = dir.join("victim.wav");
+            std::fs::write(&victim, b"keep").unwrap();
+            let link = dir.join("link.wav");
+            symlink(&victim, &link).unwrap();
+            assert!(copy_validated_export_file(&src, &link, &["wav"]).is_err());
+            assert_eq!(std::fs::read(&victim).unwrap(), b"keep");
+        }
+
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

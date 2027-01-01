@@ -6,6 +6,8 @@ import {
   Download,
   FileAudio,
   FileCode,
+  FileText,
+  Folder as FolderIcon,
   ListChecks,
   Lock,
   Mic,
@@ -18,8 +20,9 @@ import {
   Settings,
   Sparkles,
   Square,
+  Subtitles,
 } from "lucide-react";
-import type { MeetingSummary } from "../types";
+import type { Folder, MeetingSummary, TranscriptExportFormat } from "../types";
 
 export interface CommandPaletteItem {
   id: string;
@@ -35,12 +38,15 @@ interface CommandPaletteProps {
   isOpen: boolean;
   onClose: () => void;
   meetings: MeetingSummary[];
+  folders?: Folder[];
   hasActiveMeeting: boolean;
+  hasActiveTranscript?: boolean;
   activeMeetingLocalOnly: boolean;
   isRecording: boolean;
   isPaused: boolean;
   semanticSearchEnabled: boolean;
   onSelectMeeting: (id: string) => void;
+  onSelectFolder?: (folderId: string | null) => void;
   onOpenActionItems: () => void;
   onNewMeeting: () => void;
   onImportAudio: () => void;
@@ -55,6 +61,7 @@ interface CommandPaletteProps {
   onCopyMarkdown: () => void;
   onExportMarkdown: () => void;
   onExportHtml?: () => void;
+  onExportTranscript?: (format: TranscriptExportFormat) => void;
   onPrintMeeting?: () => void;
   onToggleLocalOnly: () => void;
   onOpenSettings: () => void;
@@ -65,12 +72,15 @@ export const CommandPalette: React.FC<CommandPaletteProps> = ({
   isOpen,
   onClose,
   meetings,
+  folders = [],
   hasActiveMeeting,
+  hasActiveTranscript = false,
   activeMeetingLocalOnly,
   isRecording,
   isPaused,
   semanticSearchEnabled,
   onSelectMeeting,
+  onSelectFolder,
   onOpenActionItems,
   onNewMeeting,
   onImportAudio,
@@ -85,6 +95,7 @@ export const CommandPalette: React.FC<CommandPaletteProps> = ({
   onCopyMarkdown,
   onExportMarkdown,
   onExportHtml,
+  onExportTranscript,
   onPrintMeeting,
   onToggleLocalOnly,
   onOpenSettings,
@@ -226,6 +237,34 @@ export const CommandPalette: React.FC<CommandPaletteProps> = ({
           run: onExportHtml,
         });
       }
+      if (hasActiveTranscript && onExportTranscript) {
+        list.push(
+          {
+            id: "mtg-export-srt",
+            group: "Current Meeting",
+            label: "Export Subtitles (.srt)...",
+            keywords: "subtitles captions srt transcript",
+            icon: <Subtitles className="w-4 h-4" />,
+            run: () => onExportTranscript("srt"),
+          },
+          {
+            id: "mtg-export-vtt",
+            group: "Current Meeting",
+            label: "Export WebVTT (.vtt)...",
+            keywords: "subtitles captions vtt webvtt transcript",
+            icon: <Subtitles className="w-4 h-4" />,
+            run: () => onExportTranscript("vtt"),
+          },
+          {
+            id: "mtg-export-txt",
+            group: "Current Meeting",
+            label: "Export Transcript (.txt)...",
+            keywords: "plain text txt transcript",
+            icon: <FileText className="w-4 h-4" />,
+            run: () => onExportTranscript("txt"),
+          }
+        );
+      }
       if (onPrintMeeting) {
         list.push({
           id: "mtg-print",
@@ -245,6 +284,33 @@ export const CommandPalette: React.FC<CommandPaletteProps> = ({
         icon: <Lock className="w-4 h-4" />,
         run: onToggleLocalOnly,
       });
+    }
+
+    if (onSelectFolder && folders.length > 0) {
+      list.push({
+        id: "folder-all",
+        group: "Folders",
+        label: "Show all folders",
+        keywords: "folder filter reset all",
+        icon: <FolderIcon className="w-4 h-4" />,
+        run: () => onSelectFolder(null),
+      });
+      for (const folder of folders) {
+        list.push({
+          id: `folder-${folder.id}`,
+          group: "Folders",
+          label: `Filter folder: ${folder.name}`,
+          keywords: `folder series ${folder.name}`,
+          icon: (
+            <span
+              className="w-2.5 h-2.5 rounded-full inline-block"
+              style={{ backgroundColor: folder.color }}
+              aria-hidden="true"
+            />
+          ),
+          run: () => onSelectFolder(folder.id),
+        });
+      }
     }
 
     list.push(
@@ -295,9 +361,11 @@ export const CommandPalette: React.FC<CommandPaletteProps> = ({
     isRecording,
     isPaused,
     hasActiveMeeting,
+    hasActiveTranscript,
     activeMeetingLocalOnly,
     semanticSearchEnabled,
     meetings,
+    folders,
     query,
     onStopRecording,
     onTogglePause,
@@ -313,11 +381,13 @@ export const CommandPalette: React.FC<CommandPaletteProps> = ({
     onCopyMarkdown,
     onExportMarkdown,
     onExportHtml,
+    onExportTranscript,
     onPrintMeeting,
     onToggleLocalOnly,
     onOpenSettings,
     onOpenModels,
     onSelectMeeting,
+    onSelectFolder,
   ]);
 
   useEffect(() => {

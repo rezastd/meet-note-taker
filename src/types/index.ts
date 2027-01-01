@@ -10,7 +10,46 @@ export interface MeetingSummary {
   preview: string;
   speakerCount: number;
   tags: string[];
+  folderId: string | null;
 }
+
+export interface Folder {
+  id: string;
+  name: string;
+  color: string;
+  meetingCount: number;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface LibraryFilter {
+  folderId?: string;
+  tag?: string;
+  fromDate?: string;
+  toDate?: string;
+}
+
+export interface GlossaryTerm {
+  id: string;
+  wrongPattern: string;
+  replacement: string;
+  caseSensitive: boolean;
+  createdAt: string;
+}
+
+export interface GlossaryTermInput {
+  id?: string | null;
+  wrongPattern: string;
+  replacement: string;
+  caseSensitive?: boolean;
+}
+
+export interface ApplyGlossaryResult {
+  meeting: MeetingDetail;
+  updatedCount: number;
+}
+
+export type TranscriptExportFormat = "srt" | "vtt" | "txt";
 
 export interface Speaker {
   id: string;
@@ -96,6 +135,7 @@ export interface MeetingDetail {
   enhancedNotes: string;
   sourceType: string;
   tags: string[];
+  folderId: string | null;
   speakers: Speaker[];
   segments: TranscriptSegment[];
   qaMessages: QaMessage[];
@@ -177,6 +217,7 @@ export interface MeetingPatch {
   summaryLanguage?: string;
   templateId?: string;
   tags?: string[];
+  folderId?: string | null;
 }
 
 export interface Template {
