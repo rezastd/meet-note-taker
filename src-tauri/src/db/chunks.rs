@@ -13,6 +13,8 @@ pub struct ChunkDraft {
     pub end_ms: Option<i64>,
     pub text: String,
     pub embedding: Option<Vec<f32>>,
+    pub embedding_model: Option<String>,
+    pub embedding_dim: Option<i64>,
 }
 
 /// A retrieved chunk with its meeting context for prompting/citations.
@@ -28,6 +30,8 @@ pub struct ChunkHit {
     pub end_ms: Option<i64>,
     pub text: String,
     pub embedding: Option<Vec<f32>>,
+    pub embedding_model: Option<String>,
+    pub embedding_dim: Option<i64>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -49,7 +53,7 @@ pub struct LibraryQaMessage {
     pub created_at: String,
 }
 
-fn embedding_from_blob(blob: Option<Vec<u8>>) -> Option<Vec<f32>> {
+pub(super) fn embedding_from_blob(blob: Option<Vec<u8>>) -> Option<Vec<f32>> {
     blob.map(|bytes| {
         bytes
             .as_chunks::<4>()
@@ -60,7 +64,7 @@ fn embedding_from_blob(blob: Option<Vec<u8>>) -> Option<Vec<f32>> {
     })
 }
 
-fn embedding_to_blob(embedding: &[f32]) -> Vec<u8> {
+pub(super) fn embedding_to_blob(embedding: &[f32]) -> Vec<u8> {
     let mut bytes = Vec::with_capacity(embedding.len() * 4);
     for value in embedding {
         bytes.extend_from_slice(&value.to_le_bytes());
@@ -81,11 +85,13 @@ fn chunk_hit_from_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<ChunkHit> {
         end_ms: row.get(7)?,
         text: row.get(8)?,
         embedding: embedding_from_blob(row.get(9)?),
+        embedding_model: row.get(10)?,
+        embedding_dim: row.get(11)?,
     })
 }
 
 const CHUNK_HIT_COLUMNS: &str =
-    "c.id, c.meeting_id, m.title, m.created_at, m.local_only, c.kind, c.start_ms, c.end_ms, c.text, c.embedding";
+    "c.id, c.meeting_id, m.title, m.created_at, m.local_only, c.kind, c.start_ms, c.end_ms, c.text, c.embedding, c.embedding_model, c.embedding_dim";
 
 impl Database {
     /// Atomically replaces a meeting's chunks (and their FTS rows).
@@ -100,13 +106,13 @@ impl Database {
             let now = Utc::now().to_rfc3339();
             for chunk in chunks {
                 let id = Uuid::new_v4().to_string();
-                let embedding_blob = chunk
-                    .embedding
-                    .as_deref()
-                    .map(embedding_to_blob);
+                let embedding_blob = chunk.embedding.as_deref().map(embedding_to_blob);
+                let embedding_dim = chunk
+                    .embedding_dim
+                    .or_else(|| chunk.embedding.as_ref().map(|v| v.len() as i64));
                 tx.execute(
-                    "INSERT INTO chunks (id, meeting_id, kind, start_ms, end_ms, text, embedding, updated_at)
-                     VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)",
+                    "INSERT INTO chunks (id, meeting_id, kind, start_ms, end_ms, text, embedding, embedding_model, embedding_dim, updated_at)
+                     VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10)",
                     params![
                         id,
                         meeting_id,
@@ -115,6 +121,8 @@ impl Database {
                         chunk.end_ms,
                         chunk.text,
                         embedding_blob,
+                        chunk.embedding_model,
+                        embedding_dim,
                         now
                     ],
                 )?;

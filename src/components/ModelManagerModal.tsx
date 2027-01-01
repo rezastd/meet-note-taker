@@ -1,6 +1,12 @@
 import React, { useEffect, useState } from "react";
-import { CheckCircle2, Cpu, Download, Trash2, X } from "lucide-react";
-import type { HardwareInfo, ModelDownloadProgress, ModelStatus } from "../types";
+import { CheckCircle2, Cpu, Download, RefreshCw, Trash2, X } from "lucide-react";
+import type {
+  HardwareInfo,
+  ModelDownloadProgress,
+  ModelStatus,
+  ReindexProgressPayload,
+  ReindexSummary,
+} from "../types";
 import { api, listenEvent } from "../lib";
 
 interface ModelManagerModalProps {
@@ -12,6 +18,7 @@ const MODEL_GROUPS = [
   { kind: "runtime", title: "Local Execution Runtimes" },
   { kind: "whisper", title: "Whisper Transcription Models" },
   { kind: "diarization", title: "Speaker Diarization Models (ONNX)" },
+  { kind: "embedding", title: "Offline Semantic Search Models (Pure-Rust Candle)" },
 ];
 
 function ModelHardwareBanner({ hardware }: { hardware: HardwareInfo }) {
@@ -239,6 +246,9 @@ export const ModelManagerModal: React.FC<ModelManagerModalProps> = ({ isOpen, on
   const [hardware, setHardware] = useState<HardwareInfo | null>(null);
   const [progress, setProgress] = useState<Record<string, ModelDownloadProgress>>({});
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
+  const [reindexing, setReindexing] = useState(false);
+  const [reindexProgress, setReindexProgress] = useState<ReindexProgressPayload | null>(null);
+  const [reindexSummary, setReindexSummary] = useState<ReindexSummary | null>(null);
 
   const load = async () => {
     try {
@@ -254,7 +264,8 @@ export const ModelManagerModal: React.FC<ModelManagerModalProps> = ({ isOpen, on
     if (!isOpen) return;
     let cancelled = false;
     void load();
-    let unlisten: (() => void) | undefined;
+    let unlistenDownload: (() => void) | undefined;
+    let unlistenReindex: (() => void) | undefined;
     listenEvent<ModelDownloadProgress>("model-download-progress", (p) => {
       if (cancelled) return;
       setProgress((prev) => ({ ...prev, [p.id]: p }));
@@ -265,11 +276,18 @@ export const ModelManagerModal: React.FC<ModelManagerModalProps> = ({ isOpen, on
       }
     }).then((fn) => {
       if (cancelled) fn();
-      else unlisten = fn;
+      else unlistenDownload = fn;
+    });
+    listenEvent<ReindexProgressPayload>("reindex-progress", (p) => {
+      if (!cancelled) setReindexProgress(p);
+    }).then((fn) => {
+      if (cancelled) fn();
+      else unlistenReindex = fn;
     });
     return () => {
       cancelled = true;
-      unlisten?.();
+      unlistenDownload?.();
+      unlistenReindex?.();
     };
   }, [isOpen]);
 
@@ -295,6 +313,26 @@ export const ModelManagerModal: React.FC<ModelManagerModalProps> = ({ isOpen, on
     }
   };
 
+  const handleReindex = async () => {
+    setErrorMsg(null);
+    setReindexSummary(null);
+    setReindexProgress(null);
+    setReindexing(true);
+    try {
+      const summary = await api.reindexAllMeetings();
+      setReindexSummary(summary);
+    } catch (e) {
+      setErrorMsg(String(e));
+    } finally {
+      setReindexing(false);
+      setReindexProgress(null);
+    }
+  };
+
+  const hasEmbeddingInstalled = models.some(
+    (m) => m.artifact.kind === "embedding" && m.installed
+  );
+
   return (
     <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/45 backdrop-blur-[2px]">
       <div
@@ -314,7 +352,7 @@ export const ModelManagerModal: React.FC<ModelManagerModalProps> = ({ isOpen, on
               Local Models &amp; Runtimes
             </h2>
             <p className="text-[13px] m-0 mt-0.5" style={{ color: "var(--ink-secondary)" }}>
-              Download Whisper and sherpa-onnx diarization weights for offline transcription.
+              Download Whisper, sherpa-onnx diarization, and offline embedding models.
             </p>
           </div>
           <button
@@ -344,15 +382,44 @@ export const ModelManagerModal: React.FC<ModelManagerModalProps> = ({ isOpen, on
           )}
 
           {MODEL_GROUPS.map((grp) => (
-            <ModelGroupSection
-              key={grp.kind}
-              title={grp.title}
-              items={models.filter((m) => m.artifact.kind === grp.kind)}
-              progress={progress}
-              hasGpu={Boolean(hardware?.gpuName)}
-              onDownload={handleDownload}
-              onDelete={handleDelete}
-            />
+            <div key={grp.kind} className="space-y-2">
+              <ModelGroupSection
+                title={grp.title}
+                items={models.filter((m) => m.artifact.kind === grp.kind)}
+                progress={progress}
+                hasGpu={Boolean(hardware?.gpuName)}
+                onDownload={handleDownload}
+                onDelete={handleDelete}
+              />
+              {grp.kind === "embedding" && hasEmbeddingInstalled && (
+                <div className="flex flex-wrap items-center gap-3 pt-1">
+                  <button
+                    type="button"
+                    onClick={() => void handleReindex()}
+                    disabled={reindexing}
+                    className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg border text-[12.5px] font-medium cursor-pointer disabled:opacity-60"
+                    style={{
+                      backgroundColor: "var(--bg-surface)",
+                      borderColor: "var(--border-hairline)",
+                      color: "var(--ink-primary)",
+                    }}
+                  >
+                    <RefreshCw className={`w-3.5 h-3.5 ${reindexing ? "animate-spin" : ""}`} />
+                    {reindexing
+                      ? reindexProgress
+                        ? `Re-indexing ${reindexProgress.current}/${reindexProgress.total}...`
+                        : "Re-indexing..."
+                      : "Re-index meetings"}
+                  </button>
+                  {reindexSummary && (
+                    <span className="text-[12px]" style={{ color: "var(--accent)" }}>
+                      Indexed {reindexSummary.indexedMeetings} of {reindexSummary.totalMeetings}{" "}
+                      meetings ({reindexSummary.backendUsed})
+                    </span>
+                  )}
+                </div>
+              )}
+            </div>
           ))}
         </div>
       </div>

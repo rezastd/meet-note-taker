@@ -187,6 +187,17 @@ pub fn catalog_artifacts() -> Vec<ModelArtifact> {
             recommended: true,
         },
         ModelArtifact {
+            id: "embed-multilingual-e5-small".into(),
+            name: "Multilingual E5 Small (Offline Embeddings, F16)".into(),
+            kind: "embedding".into(),
+            description: "Built-in pure-Rust Candle semantic search model supporting Bahasa Indonesia, English, and 90+ languages (~236 MB, 384-d).".into(),
+            size_mb: 236,
+            url: "https://huggingface.co/hale03/multilingual-e5-small-f16/resolve/main/model.safetensors".into(),
+            archive_type: "hf_e5_bundle".into(),
+            relative_path: "embeddings/multilingual-e5-small".into(),
+            recommended: true,
+        },
+        ModelArtifact {
             id: "runtime-whisper-cli".into(),
             name: if cfg!(target_os = "macos") {
                 "whisper.cpp CLI Runtime (macOS Metal via Homebrew)".into()

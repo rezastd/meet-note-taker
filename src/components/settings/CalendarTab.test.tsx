@@ -35,7 +35,15 @@ function makeForm(overrides: Partial<AppSettings> = {}): AppSettings {
     backupInterval: "manual",
     backupLastAt: "",
     embeddingModel: "",
+    embeddingBackend: "auto",
     calendarHasIcsUrl: false,
+    calendarGoogleClientId: "",
+    calendarMsClientId: "",
+    calendarGoogleConnected: false,
+    calendarMsConnected: false,
+    calendarGoogleHasSecret: false,
+    calendarGoogleAccount: "",
+    calendarMsAccount: "",
     actionRemindersEnabled: true,
     actionReminderLastDate: "",
     globalShortcutRecord: "CommandOrControl+Shift+R",
@@ -76,5 +84,93 @@ describe("CalendarTab", () => {
     fireEvent.click(remove);
     expect(await screen.findByText("Design Review with Elena")).toBeTruthy();
     expect(screen.queryByText("Sprint Planning")).toBeNull();
+  });
+
+  it("renders Google and Microsoft OAuth cards with accessible setup guides and source badges", async () => {
+    const { api } = await import("../../lib");
+    const listSpy = vi.spyOn(api, "listCalendarEvents").mockResolvedValue([
+      {
+        id: "ev-g",
+        title: "Google Standup",
+        startAt: "2026-12-31T10:00:00Z",
+        endAt: "2026-12-31T10:30:00Z",
+        attendees: [],
+        location: null,
+        url: null,
+        source: "google",
+        externalId: "g-1",
+        createdAt: "2026-12-31T00:00:00Z",
+      },
+      {
+        id: "ev-m",
+        title: "Outlook Sync",
+        startAt: "2026-12-31T11:00:00Z",
+        endAt: "2026-12-31T11:30:00Z",
+        attendees: [],
+        location: null,
+        url: null,
+        source: "microsoft",
+        externalId: "m-1",
+        createdAt: "2026-12-31T00:00:00Z",
+      },
+    ]);
+    const connectSpy = vi.spyOn(api, "connectCalendarOauth").mockResolvedValue({
+      provider: "google",
+      account: "user@example.com",
+      syncedEvents: 2,
+    });
+    const disconnectSpy = vi.spyOn(api, "disconnectCalendarOauth").mockResolvedValue(1);
+
+    try {
+      const { container, rerender } = render(<CalendarTab form={makeForm()} />);
+
+      expect(await screen.findByText("Google Standup")).toBeTruthy();
+      expect(screen.getByText("Google")).toBeTruthy();
+      expect(screen.getByText("Microsoft")).toBeTruthy();
+
+      const summaries = Array.from(container.querySelectorAll("details > summary"));
+      expect(summaries.length).toBe(2);
+      for (const summary of summaries) {
+        expect(summary.querySelector("h1, h2, h3, h4, h5, h6")).toBeNull();
+      }
+
+      fireEvent.change(screen.getByLabelText("OAuth Client ID"), {
+        target: { value: "my-client-id.apps.googleusercontent.com" },
+      });
+      fireEvent.change(screen.getByLabelText(/Client Secret/), {
+        target: { value: "my-secret" },
+      });
+      fireEvent.click(screen.getByRole("button", { name: "Connect Google Calendar" }));
+
+      expect(connectSpy).toHaveBeenCalledWith(
+        "google",
+        "my-client-id.apps.googleusercontent.com",
+        "my-secret"
+      );
+      expect(
+        await screen.findByText("Google Calendar connected (user@example.com). 2 events synced.")
+      ).toBeTruthy();
+
+      rerender(
+        <CalendarTab
+          form={makeForm({
+            calendarGoogleConnected: true,
+            calendarGoogleAccount: "user@example.com",
+            calendarGoogleHasSecret: true,
+          })}
+        />
+      );
+      fireEvent.click(screen.getByLabelText("Remove cached Google events"));
+      fireEvent.click(screen.getByRole("button", { name: "Disconnect Google" }));
+
+      expect(disconnectSpy).toHaveBeenCalledWith("google", true);
+      expect(
+        await screen.findByText("Google Calendar disconnected (1 cached events removed).")
+      ).toBeTruthy();
+    } finally {
+      listSpy.mockRestore();
+      connectSpy.mockRestore();
+      disconnectSpy.mockRestore();
+    }
   });
 });

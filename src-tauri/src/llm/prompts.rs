@@ -563,6 +563,8 @@ mod tests {
                 speaker_key: "you".into(),
                 display_name: "You".into(),
                 color: "#1F5E4B".into(),
+                suggested_speaker_name: None,
+                suggested_confidence: None,
             }],
             segments: vec![TranscriptSegment {
                 id: "seg1".into(),
@@ -615,6 +617,8 @@ mod tests {
             speaker_key: "remote_0".into(),
             display_name: "Elena Park".into(),
             color: "#3B6E8C".into(),
+            suggested_speaker_name: None,
+            suggested_confidence: None,
         });
         meeting
     }
@@ -642,6 +646,8 @@ mod tests {
                 speaker_key: "you".into(),
                 display_name: "You".into(),
                 color: "#1F5E4B".into(),
+                suggested_speaker_name: None,
+                suggested_confidence: None,
             }],
             segments: vec![],
             qa_messages: vec![],

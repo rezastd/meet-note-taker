@@ -139,11 +139,28 @@ export function useMeetingActions({
     [activeMeetingIdRef, refreshMeetings, setActiveMeeting, pushToast]
   );
 
-  const handleRenameSpeaker = async (speakerKey: string, newName: string) => {
+  const handleRenameSpeaker = async (
+    speakerKey: string,
+    newName: string,
+    rememberVoice?: boolean
+  ) => {
     if (!activeMeeting) return;
     const targetId = activeMeeting.id;
     try {
-      const speakers = await api.renameSpeaker(targetId, speakerKey, newName);
+      const speakers = await api.renameSpeaker(targetId, speakerKey, newName, rememberVoice);
+      if (activeMeetingIdRef.current === targetId) {
+        setActiveMeeting((prev) => (prev && prev.id === targetId ? { ...prev, speakers } : prev));
+      }
+    } catch (e) {
+      pushToast("error", String(e));
+    }
+  };
+
+  const handleDismissSpeakerSuggestion = async (speakerKey: string) => {
+    if (!activeMeeting) return;
+    const targetId = activeMeeting.id;
+    try {
+      const speakers = await api.dismissSpeakerSuggestion(targetId, speakerKey);
       if (activeMeetingIdRef.current === targetId) {
         setActiveMeeting((prev) => (prev && prev.id === targetId ? { ...prev, speakers } : prev));
       }
@@ -238,6 +255,7 @@ export function useMeetingActions({
     handleConfirmDeleteMeeting,
     handleUpdateMeeting,
     handleRenameSpeaker,
+    handleDismissSpeakerSuggestion,
     handleAddSpeaker,
     handleMergeSpeakers,
     handleUpdateSegment,

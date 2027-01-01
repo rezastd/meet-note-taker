@@ -18,6 +18,15 @@ export interface Speaker {
   speakerKey: string;
   displayName: string;
   color: string;
+  suggestedSpeakerName?: string | null;
+  suggestedConfidence?: number | null;
+}
+
+export interface VoiceProfile {
+  id: string;
+  displayName: string;
+  sampleCount: number;
+  updatedAt: string;
 }
 
 export interface TranscriptSegment {
@@ -210,7 +219,15 @@ export interface AppSettings {
   backupInterval: string;
   backupLastAt: string;
   embeddingModel: string;
+  embeddingBackend: string;
   calendarHasIcsUrl: boolean;
+  calendarGoogleClientId: string;
+  calendarMsClientId: string;
+  calendarGoogleConnected: boolean;
+  calendarMsConnected: boolean;
+  calendarGoogleHasSecret: boolean;
+  calendarGoogleAccount: string;
+  calendarMsAccount: string;
   actionRemindersEnabled: boolean;
   actionReminderLastDate: string;
   globalShortcutRecord: string;
@@ -283,13 +300,34 @@ export interface LlmStreamChunkPayload {
 export interface ModelArtifact {
   id: string;
   name: string;
-  kind: "whisper" | "diarization" | "runtime" | string;
+  kind: "whisper" | "diarization" | "runtime" | "embedding" | string;
   description: string;
   sizeMb: number;
   url: string;
   archiveType: string;
   relativePath: string;
   recommended: boolean;
+}
+
+export interface ReindexSummary {
+  totalMeetings: number;
+  indexedMeetings: number;
+  skippedMeetings: number;
+  backendUsed: string;
+  modelTag: string | null;
+}
+
+export interface ReindexProgressPayload {
+  current: number;
+  total: number;
+  meetingTitle: string;
+  backendUsed: string;
+}
+
+export interface OAuthConnectResult {
+  provider: string;
+  account: string | null;
+  syncedEvents: number;
 }
 
 export interface ModelStatus {

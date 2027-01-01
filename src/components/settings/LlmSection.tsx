@@ -1,6 +1,7 @@
-import React from "react";
+import React, { useEffect, useState } from "react";
 import { RefreshCw } from "lucide-react";
-import type { AppSettings } from "../../types";
+import type { AppSettings, ReindexProgressPayload, ReindexSummary } from "../../types";
+import { api, listenEvent } from "../../lib";
 import { INPUT_STYLE, LLM_PRESETS } from "./constants";
 
 interface LlmSectionProps {
@@ -144,6 +145,140 @@ function LlmAutomationOptions({
   );
 }
 
+function SemanticEmbeddingsSection({
+  form,
+  onChangeForm,
+}: {
+  form: AppSettings;
+  onChangeForm: React.Dispatch<React.SetStateAction<AppSettings>>;
+}) {
+  const [reindexing, setReindexing] = useState(false);
+  const [progress, setProgress] = useState<ReindexProgressPayload | null>(null);
+  const [summary, setSummary] = useState<ReindexSummary | null>(null);
+  const [reindexError, setReindexError] = useState<string | null>(null);
+
+  useEffect(() => {
+    let cancelled = false;
+    let unlisten: (() => void) | undefined;
+    listenEvent<ReindexProgressPayload>("reindex-progress", (p) => {
+      if (!cancelled) setProgress(p);
+    }).then((fn) => {
+      if (cancelled) fn();
+      else unlisten = fn;
+    });
+    return () => {
+      cancelled = true;
+      unlisten?.();
+    };
+  }, []);
+
+  const handleReindex = async () => {
+    setReindexing(true);
+    setProgress(null);
+    setSummary(null);
+    setReindexError(null);
+    try {
+      const result = await api.reindexAllMeetings();
+      setSummary(result);
+    } catch (err) {
+      setReindexError(err instanceof Error ? err.message : String(err));
+    } finally {
+      setReindexing(false);
+      setProgress(null);
+    }
+  };
+
+  return (
+    <div
+      className="pt-3 mt-2 border-t space-y-3"
+      style={{ borderColor: "var(--border-hairline)" }}
+    >
+      <div className="space-y-0.5">
+        <div className="text-[13.5px] font-semibold">Semantic Search &amp; Embeddings</div>
+        <p className="text-[12px] m-0" style={{ color: "var(--ink-secondary)" }}>
+          Download the built-in Multilingual E5 Small model in Local Models for offline semantic
+          search across languages with zero external API calls.
+        </p>
+      </div>
+
+      <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+        <div className="space-y-1 text-[13px]">
+          <label htmlFor="embedding-backend-select" style={{ color: "var(--ink-secondary)" }}>
+            Embedding Backend
+          </label>
+          <select
+            id="embedding-backend-select"
+            value={form.embeddingBackend}
+            onChange={(e) =>
+              onChangeForm((f) => ({ ...f, embeddingBackend: e.target.value }))
+            }
+            className="w-full px-3 py-2 rounded-lg border outline-none"
+            style={INPUT_STYLE}
+          >
+            <option value="auto">Auto (prefer local model)</option>
+            <option value="local">Local only (Candle E5 Small)</option>
+            <option value="provider">Provider API</option>
+            <option value="off">Off (BM25 keyword only)</option>
+          </select>
+        </div>
+
+        <div className="space-y-1 text-[13px]">
+          <label htmlFor="embedding-model-input" style={{ color: "var(--ink-secondary)" }}>
+            Provider Embedding Model (optional)
+          </label>
+          <input
+            id="embedding-model-input"
+            type="text"
+            value={form.embeddingModel}
+            onChange={(e) =>
+              onChangeForm((f) => ({ ...f, embeddingModel: e.target.value }))
+            }
+            placeholder="Auto (e.g. text-embedding-3-small)"
+            autoCorrect="off"
+            autoCapitalize="none"
+            spellCheck={false}
+            className="w-full px-3 py-2 rounded-lg border outline-none"
+            style={INPUT_STYLE}
+          />
+        </div>
+      </div>
+
+      <div className="flex flex-wrap items-center gap-3">
+        <button
+          type="button"
+          onClick={() => void handleReindex()}
+          disabled={reindexing}
+          className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg border text-[12.5px] font-medium cursor-pointer disabled:opacity-60"
+          style={{
+            backgroundColor: "var(--bg-surface)",
+            borderColor: "var(--border-hairline)",
+            color: "var(--ink-primary)",
+          }}
+        >
+          <RefreshCw className={`w-3.5 h-3.5 ${reindexing ? "animate-spin" : ""}`} />
+          {reindexing
+            ? progress
+              ? `Re-indexing ${progress.current}/${progress.total}...`
+              : "Re-indexing..."
+            : "Re-index meetings"}
+        </button>
+
+        {summary && (
+          <span className="text-[12px]" style={{ color: "var(--accent)" }}>
+            Indexed {summary.indexedMeetings} of {summary.totalMeetings} meetings (
+            {summary.backendUsed})
+          </span>
+        )}
+        {reindexError && (
+          <span className="text-[12px]" style={{ color: "var(--recording)" }}>
+            {reindexError}
+          </span>
+        )}
+      </div>
+    </div>
+  );
+}
+
 export const LlmSection: React.FC<LlmSectionProps> = ({
   form,
   llmApiKey,
@@ -225,6 +360,7 @@ export const LlmSection: React.FC<LlmSectionProps> = ({
       </div>
 
       <LlmAutomationOptions form={form} onChangeForm={onChangeForm} />
+      <SemanticEmbeddingsSection form={form} onChangeForm={onChangeForm} />
     </section>
   );
 };

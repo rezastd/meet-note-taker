@@ -965,7 +965,7 @@ mod tests {
         let db = Database::open_in_memory().unwrap();
         let conn = db.writer.lock().unwrap();
         assert_eq!(Database::schema_version(&conn).unwrap(), SCHEMA_VERSION);
-        assert_eq!(SCHEMA_VERSION, 6);
+        assert_eq!(SCHEMA_VERSION, 7);
         drop(conn);
         let meeting = db
             .create_meeting(Some("Fresh Sync".into()), "live", false, None, None, None)
@@ -1320,6 +1320,8 @@ mod tests {
                     end_ms: Some(45000),
                     text: "We will launch the pricing page on Friday".into(),
                     embedding: Some(vec![0.1, 0.2]),
+                    embedding_model: Some("local:embed-multilingual-e5-small".into()),
+                    embedding_dim: Some(2),
                 },
                 ChunkDraft {
                     kind: "notes".into(),
@@ -1327,6 +1329,8 @@ mod tests {
                     end_ms: None,
                     text: "Decision: hiring freeze continues".into(),
                     embedding: None,
+                    embedding_model: None,
+                    embedding_dim: None,
                 },
             ],
         )
@@ -1334,6 +1338,11 @@ mod tests {
         let hits = db.search_chunks_bm25("\"pricing\"", 5).unwrap();
         assert_eq!(hits.len(), 1);
         assert_eq!(hits[0].embedding, Some(vec![0.1, 0.2]));
+        assert_eq!(
+            hits[0].embedding_model.as_deref(),
+            Some("local:embed-multilingual-e5-small")
+        );
+        assert_eq!(hits[0].embedding_dim, Some(2));
         // Replace drops the old chunks entirely.
         db.replace_chunks(&meeting.id, &[]).unwrap();
         assert!(db.search_chunks_bm25("\"pricing\"", 5).unwrap().is_empty());
@@ -1679,5 +1688,140 @@ mod tests {
                 .len(),
             2
         );
+    }
+
+    #[test]
+    fn migrates_v6_database_to_v7_with_voice_profiles_and_chunk_meta() {
+        let dir = temp_db_dir("folio_test_db_v6_v7");
+        let path = dir.join("folio.db");
+        let meeting_id = {
+            let db = Database::open(&path).unwrap();
+            db.create_meeting(Some("V6 Sync".into()), "live", false, None, None, None)
+                .unwrap()
+                .id
+        };
+        {
+            let conn = Connection::open(&path).unwrap();
+            conn.execute_batch(
+                "DROP TABLE voice_profiles; \
+                 ALTER TABLE speakers DROP COLUMN suggested_speaker_name; \
+                 ALTER TABLE speakers DROP COLUMN suggested_confidence; \
+                 ALTER TABLE speakers DROP COLUMN voice_embedding; \
+                 ALTER TABLE chunks DROP COLUMN embedding_model; \
+                 ALTER TABLE chunks DROP COLUMN embedding_dim;",
+            )
+            .unwrap();
+            conn.pragma_update(None, "user_version", 6).unwrap();
+        }
+        assert_eq!(raw_user_version(&path), 6);
+
+        let db = Database::open(&path).unwrap();
+        let conn = db.writer.lock().unwrap();
+        assert_eq!(Database::schema_version(&conn).unwrap(), SCHEMA_VERSION);
+        drop(conn);
+        assert!(dir.join("folio.db.pre-migration-v6").is_file());
+
+        db.ensure_speaker(&meeting_id, "remote_0", "Speaker 1")
+            .unwrap();
+        let prof = db.upsert_voice_profile("Elena", &[1.0, 0.0, 0.0]).unwrap();
+        db.set_speaker_voice_metadata(
+            &meeting_id,
+            "remote_0",
+            Some(&[0.9, 0.1, 0.0]),
+            Some("Elena"),
+            Some(0.64),
+        )
+        .unwrap();
+        let detail = db.get_meeting(&meeting_id).unwrap();
+        assert_eq!(
+            detail.speakers[0].suggested_speaker_name.as_deref(),
+            Some("Elena")
+        );
+        assert!(db.delete_voice_profile(&prof.id).unwrap());
+        let after = db.get_meeting(&meeting_id).unwrap();
+        assert!(after.speakers[0].suggested_speaker_name.is_none());
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn voice_profile_centroid_averages_and_delete_all_clears_suggestions() {
+        let db = Database::open_in_memory().unwrap();
+        let p1 = db.upsert_voice_profile("Elena", &[1.0, 0.0, 0.0]).unwrap();
+        assert_eq!(p1.sample_count, 1);
+        let p2 = db.upsert_voice_profile("elena", &[0.0, 1.0, 0.0]).unwrap();
+        assert_eq!(p2.id, p1.id);
+        assert_eq!(p2.sample_count, 2);
+        let recs = db.list_voice_profile_records().unwrap();
+        assert_eq!(recs.len(), 1);
+        let norm: f32 = recs[0].embedding.iter().map(|x| x * x).sum::<f32>().sqrt();
+        assert!((norm - 1.0).abs() < 1e-4);
+        assert!((recs[0].embedding[0] - recs[0].embedding[1]).abs() < 1e-4);
+
+        let m = db
+            .create_meeting(Some("Cascade".into()), "live", true, None, None, None)
+            .unwrap();
+        db.ensure_speaker(&m.id, "remote_0", "Speaker 1").unwrap();
+        db.set_speaker_voice_metadata(
+            &m.id,
+            "remote_0",
+            Some(&[1.0, 0.0, 0.0]),
+            Some("Elena"),
+            Some(0.62),
+        )
+        .unwrap();
+        assert_eq!(db.delete_all_voice_profiles().unwrap(), 1);
+        assert!(db.list_voice_profiles().unwrap().is_empty());
+        assert!(db.get_meeting(&m.id).unwrap().speakers[0]
+            .suggested_speaker_name
+            .is_none());
+    }
+
+    #[test]
+    fn calendar_reconcile_and_delete_by_source_keep_other_sources() {
+        let db = Database::open_in_memory().unwrap();
+        let mk = |source: &str, ext_id: &str, start_at: &str| CalendarEventInput {
+            title: format!("{source}-{ext_id}"),
+            start_at: start_at.into(),
+            end_at: "2026-12-31T11:00:00Z".into(),
+            attendees: vec![],
+            location: None,
+            url: None,
+            source: source.into(),
+            external_id: ext_id.into(),
+        };
+        db.upsert_calendar_event(&mk("google", "g-keep", "2026-12-31T10:00:00Z"))
+            .unwrap();
+        db.upsert_calendar_event(&mk("google", "g-gone", "2026-12-31T10:00:00Z"))
+            .unwrap();
+        db.upsert_calendar_event(&mk("microsoft", "m-stay", "2026-12-31T10:00:00Z"))
+            .unwrap();
+        db.upsert_calendar_event(&mk("ics", "i-stay", "2026-12-31T10:00:00Z"))
+            .unwrap();
+
+        let removed = db
+            .reconcile_calendar_events_for_source(
+                "google",
+                "2026-12-30T00:00:00Z",
+                "2027-01-02T00:00:00Z",
+                &["g-keep".to_string()],
+            )
+            .unwrap();
+        assert_eq!(removed, 1);
+
+        let all = db
+            .list_calendar_events_between("2026-12-30T00:00:00Z", "2027-01-02T00:00:00Z")
+            .unwrap();
+        assert_eq!(all.len(), 3);
+        assert!(all.iter().any(|e| e.external_id == "g-keep"));
+        assert!(all.iter().any(|e| e.external_id == "m-stay"));
+        assert!(all.iter().any(|e| e.external_id == "i-stay"));
+
+        assert_eq!(db.delete_calendar_events_by_source("google").unwrap(), 1);
+        let remaining = db
+            .list_calendar_events_between("2026-12-30T00:00:00Z", "2027-01-02T00:00:00Z")
+            .unwrap();
+        assert_eq!(remaining.len(), 2);
+        assert!(remaining.iter().all(|e| e.source != "google"));
     }
 }

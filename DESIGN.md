@@ -8,13 +8,13 @@
 ## 2. Core Architecture & Tech Stack
 - **Desktop Shell:** Tauri v2 (`src-tauri/src/lib.rs`), system tray (`main-tray` with show, toggle-recording, and quit actions), an always-on-top frameless transparent secondary Mini Call Pill window (`label: "call-pill"`, `src-tauri/src/call_pill.rs`, `src-tauri/capabilities/call-pill.json`), native asset protocol, and an embedded loopback-only HTTP/1.1 Range server (`audio/server.rs`) for reliable `<audio>` playback and seeking in WKWebView and WebView2.
 - **Frontend:** React 19 + TypeScript + Vite + Tailwind CSS v4 + Lucide icons (`lucide-react`) + `react-markdown` + `remark-gfm`.
-- **Database:** SQLite (`rusqlite` bundled, WAL mode with bounded read-only connection pool `MAX_READERS = 4`, foreign keys enabled) modularized in `src-tauri/src/db/` (schema v6) with tables `meetings`, `speakers`, `transcript_segments`, `templates`, `qa_messages`, `action_items`, `calendar_events`, `chunks` (+ `chunks_fts`), `sync_targets`, `meeting_sync_states`, `meeting_bookmarks`, `settings`, and **FTS5** full-text search (`meetings_fts`) indexing meeting titles, rough notes, enhanced notes, tags, and transcript text.
+- **Database:** SQLite (`rusqlite` bundled, WAL mode with bounded read-only connection pool `MAX_READERS = 4`, foreign keys enabled) modularized in `src-tauri/src/db/` (schema v7) with tables `meetings`, `speakers` (with `suggested_speaker_name`, `suggested_confidence`, `voice_embedding`), `voice_profiles`, `transcript_segments`, `templates`, `qa_messages`, `action_items`, `calendar_events`, `chunks` (with `embedding_model`, `embedding_dim`, plus `chunks_fts`), `sync_targets`, `meeting_sync_states`, `meeting_bookmarks`, `settings`, and **FTS5** full-text search (`meetings_fts`) indexing meeting titles, rough notes, enhanced notes, tags, and transcript text.
 - **Audio Capture:**
   - **Windows:** **WASAPI** dual-stream capture (Render Loopback + Microphone Capture).
   - **macOS:** **CoreAudio (`cpal`)** microphone capture paired with a compiled Objective-C **ScreenCaptureKit** helper (`src-tauri/macos/sck_audio.m` -> `folio-sck-audio`, compiled via `clang` in `src-tauri/build.rs`) or optional virtual loopback devices (BlackHole, Loopback, Soundflower).
   - Both platforms write synchronized 16 kHz 16-bit Stereo WAV (`Left = Mic / "You"`, `Right = System / "Remote"`) and acquire an OS wake lock (`audio/wakelock.rs`) during active recording.
 - **Audio Import:** Pure-Rust multi-format decoder via **Symphonia 0.6** + **symphonia-opus 0.1** (`audio/import.rs`) supporting WAV, MP3, FLAC, OGG, Opus, M4A, MP4, WebM, and MKV audio tracks normalized to 16 kHz mono 16-bit WAV with decode-before-insert, progress events, cancellation, multi-file pick, and drag-and-drop sequential GPU-safe batch queue—zero external `ffmpeg` install required.
-- **Security & Privacy:** OS Keychain (`keyring`, service `folio-meeting-notes`) for API keys (`stt_api_key`, `llm_api_key`, `calendar_ics_url`, sync secrets); global and per-meeting **Strict Local-Only Mode** enforced in Rust (`security::enforce_network_policy`) blocking all non-loopback HTTP/HTTPS requests (including remote embeddings in `library_qa.rs`); subtle recording indicator in the window and system tray; local-only daily OS due-date reminders (`reminders.rs`); customizable cross-platform global shortcuts (`shortcuts.rs`, `tauri-plugin-global-shortcut` v2).
+- **Security & Privacy:** OS Keychain (`keyring`, service `folio-meeting-notes`) for API keys and OAuth secrets/tokens (`stt_api_key`, `llm_api_key`, `calendar_ics_url`, `calendar_google_tokens`, `calendar_google_client_secret`, `calendar_ms_tokens`, sync secrets); global and per-meeting **Strict Local-Only Mode** enforced in Rust (`security::enforce_network_policy`) blocking all non-loopback HTTP/HTTPS requests (including remote embeddings and calendar OAuth sync); local-only speaker voiceprints stored exclusively in SQLite; subtle recording indicator in the window and system tray; local-only daily OS due-date reminders (`reminders.rs`); customizable cross-platform global shortcuts (`shortcuts.rs`, `tauri-plugin-global-shortcut` v2).
 
 ---
 
@@ -55,11 +55,13 @@
      - **Google Gemini Audio (`stt/gemini.rs`):** Sends audio to Gemini `generateContent` with a structured JSON `responseSchema` (`start_sec`, `end_sec`, `speaker`, `text`) for simultaneous transcription and speaker diarization. Uses inline base64 for WAVs `<= 12 MB` and the resumable Gemini Files API for larger recordings, deleting the uploaded remote file after inference.
      - **OpenAI-Compatible Audio API (`stt/openai_compat.rs`):** Splits long WAV tracks into silence-aware chunks (9-minute target, +/- 30 s lowest-RMS cut search, 10-minute / ~19.2 MB hard cap under the 25 MB upload limit), skips pure-silence chunks, threads trailing prompt context across chunks, falls back from `verbose_json` to `json` if unsupported, and retries transient `429`/`5xx` errors. Pairs with optional local `sherpa-onnx` diarization.
    - `stt/align.rs` aligns transcript segments to diarized turns by maximum temporal overlap (`remote_0` -> `Speaker 1`, `remote_1` -> `Speaker 2`, etc., or Gemini-identified speaker names) and merges chronologically with `"You"` segments from the mic channel. Speakers are persisted per meeting in SQLite and can be renamed inline.
+   - `stt/voiceprints.rs` dynamically loads `libsherpa-onnx-c-api` (`libloading`) with `3dspeaker_speech_eres2net_base_sv_zh-cn_3dspeaker_16k.onnx` to extract L2-normalized voice embeddings from clean non-overlapping turns (`>= 1.5 s`, fallback `>= 0.5 s` totaling `>= 1.5 s`), enrolling opt-in centroids on rename and auto-labeling (`>= 0.72`, margin `>= 0.08`) or surfacing 1-click suggestion chips (`0.55..0.72`, margin `>= 0.05`) across meetings. Voiceprints remain strictly local in SQLite and can be deleted individually or all at once in Settings → Privacy.
 3. **Hardware Acceleration & Model Manager (`models/catalog.rs`, `models/manager.rs`):**
    - Detects NVIDIA GPU/VRAM via `nvidia-smi` and Apple Silicon (`macos` + `aarch64`) hardware to recommend the backend and default `stt_live_model` (`whisper-large-v3-turbo-q5_0` on >= 4 GB VRAM or Apple Silicon; `whisper-small` otherwise).
-   - **Runtimes:** `runtime-whisper-cli` (installs `whisper-cpp` via Homebrew on macOS for Metal GPU, or selects the latest `ggml-org/whisper.cpp` Windows x64 CUDA/cuBLAS or CPU release zip with an in-app CPU-to-CUDA upgrade option) and `runtime-sherpa-onnx` (`k2-fsa/sherpa-onnx` macOS Universal2 / Windows x64 release).
+   - **Runtimes:** `runtime-whisper-cli` (installs `whisper-cpp` via Homebrew on macOS for Metal GPU, or selects the latest `ggml-org/whisper.cpp` Windows x64 CUDA/cuBLAS or CPU release zip with an in-app CPU-to-CUDA upgrade option) and `runtime-sherpa-onnx` (`k2-fsa/sherpa-onnx` macOS Universal2 / Windows x64 shared library release).
    - **Whisper Models:** `whisper-small` (~466 MB), `whisper-medium` (~1460 MB), `whisper-large-v3-turbo-q5_0` (~574 MB), `whisper-large-v3-turbo-q8_0` (~874 MB), `whisper-large-v3-q5_0` (~1081 MB), and `whisper-large-v3` (~3095 MB FP16).
-   - **Diarization Models:** `diarization-seg` (Pyannote Segmentation 3.0 ONNX) and `diarization-emb` (3D-Speaker Embedding ONNX).
+   - **Diarization Models:** `diarization-seg` (Pyannote Segmentation 3.0 ONNX) and `diarization-emb` (3D-Speaker Embedding ONNX, reused for local speaker voiceprints).
+   - **Offline Embedding Models:** `embed-multilingual-e5-small` (~236 MB F16 safetensors from `hale03/multilingual-e5-small-f16` with fallback to `intfloat/multilingual-e5-small`) executed on CPU via pure-Rust Candle (`llm/local_embed.rs`, `tokenizers` with pure-Rust `fancy-regex`).
 4. **Languages (`src/lib/languages.ts`):**
    - Per-meeting and default audio language (`auto`, `en`, `id`, `vi`, `es`, `fr`, `de`, `ja`, `ko`, `zh`) and summary output language (`same` or any of the 9 supported languages), plus optional `stt_prompt` vocabulary hints for mixed-language/domain terms.
 
@@ -72,8 +74,8 @@
   - Supports local servers (**Ollama**, **LM Studio**, **`llama-server`**) and cloud endpoints (**OpenAI**, **Google Gemini** via `/v1beta/openai`, **OpenRouter**, **Groq**, **DeepSeek**, custom proxies) with live model discovery (`/models`) and SSE streaming (`llm-stream-chunk`).
 - **Templates, Search & Q&A:**
   - 5 built-in templates (`General Meeting`, `Daily Standup`, `1:1 Check-in`, `Client / Discovery Call`, `Technical Design Review`) plus user-created custom Markdown templates.
-  - Instant cross-meeting FTS5 search (`meetings_fts`).
-  - Scoped single-meeting **"Ask AI"** Q&A chat stored in `qa_messages`.
+  - Instant cross-meeting FTS5 search (`meetings_fts`) and hybrid semantic search (`library_qa.rs`): fuses BM25 + cosine vectors with strict `(embedding_model, embedding_dim)` isolation, controlled by `embedding_backend` (`"auto"` preferring local Candle `embed-multilingual-e5-small`, `"local"`, `"provider"`, `"off"`) plus one-click `"Re-index meetings"` emitting `reindex-progress`.
+  - Scoped single-meeting **"Ask AI"** Q&A chat stored in `qa_messages` and cross-meeting **"Ask Library AI"** (always excluding `local_only` chunks whenever the chat LLM is non-loopback).
 
 ---
 
@@ -81,7 +83,7 @@
 - **Local Data Directory:**
   - **Windows:** `%APPDATA%\com.folio.meetnotetaker\`
   - **macOS:** `~/Library/Application Support/com.folio.meetnotetaker/`
-  - Stores `folio.db` (SQLite), `recordings/` (`<meeting_id>.wav`), `models/` (`whisper/`, `diarization/`, `bin/whisper/`, `bin/sherpa/`), and `bin/folio-sck-audio` (macOS helper fallback extraction path).
+  - Stores `folio.db` (SQLite), `recordings/` (`<meeting_id>.wav`), `models/` (`whisper/`, `diarization/`, `embeddings/`, `bin/whisper/`, `bin/sherpa/`), and `bin/folio-sck-audio` (macOS helper fallback extraction path).
 - **Audio Retention:** Configurable policy applied on startup and/or after transcription (`keep_forever`, `30_days`, `7_days`, `after_transcription`).
 - **Export & Obsidian Sync (`src-tauri/src/export.rs`):** Clean Markdown export with YAML frontmatter (`title`, `date`, `duration`, `local_only`, `speakers`, `tags`), Enhanced Notes, Rough Notes (`## My Rough Notes`), and Timestamped Transcript (`## Transcript`), plus self-contained offline Editorial HTML export (`render_meeting_html`, strict HTML escaping and safe `http`/`https` link validation, embedded Calm Editorial light paper & `@media print` CSS, zero external CDN requests) and a native **Print / Save as PDF…** portal sheet (`MeetingPrintSheet.tsx` via `window.print()`). Exposed from `ExportMenu.tsx` and the Command Palette. Optional automatic sync on note updates/enhancements to a configured local Obsidian vault folder (`YYYY-MM-DD <sanitized-title>.md`).
 
@@ -97,22 +99,23 @@ Configured in `src/styles/tokens.css` with `system`, `light`, and `dark` theme m
 
 ## 8. Codebase Architecture Overview
 - **`src-tauri/src/`:**
-  - `lib.rs`: Tauri app setup, system tray, `AppState`, reminder/shortcut/call-pill initialization, and IPC registration.
+  - `lib.rs`: Tauri app setup, system tray, `AppState`, reminder/shortcut/call-pill initialization, 6 h calendar sync loop (ICS + OAuth), and IPC registration.
+  - `calendar.rs` & `calendar_oauth.rs`: ICS file/subscription sync, attendee speaker hints, plus Google Calendar API v3 & Microsoft Graph `/me/calendarView` OAuth 2.0 Authorization Code + PKCE (S256) sync with loopback `127.0.0.1:0` listener, OS keychain tokens, auto-refresh, and source reconciliation.
   - `call_pill.rs`: Secondary always-on-top Mini Call Pill window lifecycle, positioning, visibility policy, and quick-jot resizing (paired with `src-tauri/capabilities/call-pill.json`).
   - `commands/`: modular IPC handlers (`mod.rs`, `meetings.rs`, `recording.rs`, `llm.rs`, `actions_calendar.rs`, `system.rs`).
-  - `db/`: SQLite schema v6, WAL read-pool (`mod.rs`), `migrations.rs`, `settings.rs`, `meetings.rs`, `action_items.rs`, `calendar.rs`, `chunks.rs`, `sync.rs`, `bookmarks.rs`, and `tests.rs`.
+  - `db/`: SQLite schema v7, WAL read-pool (`mod.rs`), `migrations.rs`, `settings.rs`, `meetings.rs`, `voice_profiles.rs`, `action_items.rs`, `calendar.rs`, `chunks.rs`, `sync.rs`, `bookmarks.rs`, and `tests.rs`.
   - `security.rs`: Keychain credential access (`keyring`) and `enforce_network_policy` guard.
   - `export.rs`: Markdown + YAML frontmatter renderer (excluding `dropped` action items), self-contained Editorial HTML renderer (`render_meeting_html`), and Obsidian vault sync.
   - `reminders.rs`: Consolidated daily local OS due-date reminder evaluator and background worker.
   - `shortcuts.rs`: Cross-platform global OS hotkey registration and handler (`tauri-plugin-global-shortcut` v2).
   - `error.rs`: Unified `AppError` / `AppResult` types.
   - `audio/`: `capture.rs` (WASAPI / CoreAudio + ScreenCaptureKit), `resample.rs` (sinc resampler, HPF, VAD, speech spans), `import.rs` (`symphonia 0.6` + `symphonia-opus 0.1`), `server.rs` (HTTP Range playback server), `wakelock.rs`, and `meeting_detect.rs`.
-  - `stt/`: `pipeline.rs`, `whisper_server.rs`, `local_whisper.rs`, `gemini.rs`, `openai_compat.rs`, `diarization.rs`, and `align.rs`.
-  - `llm/`: `client.rs`, `prompts.rs`, `live_notes.rs`, and `library_qa.rs` (hybrid BM25 + embeddings, debounced `ChunkRebuildManager`).
+  - `stt/`: `pipeline.rs`, `whisper_server.rs`, `local_whisper.rs`, `gemini.rs`, `openai_compat.rs`, `diarization.rs`, `voiceprints.rs` (offline speaker memory via `libloading` over `sherpa-onnx`), and `align.rs`.
+  - `llm/`: `client.rs`, `prompts.rs`, `live_notes.rs`, `local_embed.rs` (pure-Rust Candle Multilingual E5 Small), and `library_qa.rs` (hybrid BM25 + embeddings, strict model/dim isolation, debounced `ChunkRebuildManager`, `reindex_all_meetings`).
   - `sync/`: `mod.rs`, `notion.rs`, `notion_blocks.rs` (native `to_do` blocks + section deduplication), and `webhook.rs`.
   - `models/`: `catalog.rs` and `manager.rs`.
 - **`src-tauri/macos/sck_audio.m`:** Standalone Objective-C ScreenCaptureKit audio capture helper compiled via `clang` by `src-tauri/build.rs` on macOS.
-- **`src/`:** `App.tsx`, `types/index.ts`, `lib/tauri.ts`, `lib/languages.ts`, `lib/markdownEditor.ts`, `useAudioImportQueue.ts`, `useMeetingExports.ts`, `useTauriEvents.ts`, `styles/tokens.css`, `styles/app.css`, and `components/` (`Sidebar.tsx`, `MeetingWorkspace.tsx`, `ActionItemsWorkspace.tsx`, `CallPillApp.tsx`, `CommandPalette.tsx`, `RightDrawer.tsx`, `RecordingBar.tsx`, `AudioPlayerBar.tsx`, `SettingsModal.tsx`, `ModelManagerModal.tsx`, `OnboardingWizard.tsx`, `MeetingDetectedBanner.tsx`, and `workspace/` including `EditorialMarkdownEditor.tsx`, `ExportMenu.tsx`, `MeetingPrintSheet.tsx`).
+- **`src/`:** `App.tsx`, `types/index.ts`, `lib/tauri.ts`, `lib/languages.ts`, `lib/markdownEditor.ts`, `useAudioImportQueue.ts`, `useMeetingExports.ts`, `useTauriEvents.ts`, `styles/tokens.css`, `styles/app.css`, and `components/` (`Sidebar.tsx`, `MeetingWorkspace.tsx`, `ActionItemsWorkspace.tsx`, `CallPillApp.tsx`, `CommandPalette.tsx`, `RightDrawer.tsx`, `RecordingBar.tsx`, `AudioPlayerBar.tsx`, `SettingsModal.tsx`, `ModelManagerModal.tsx`, `OnboardingWizard.tsx`, `MeetingDetectedBanner.tsx`, `drawer/SpeakerControls.tsx`, `settings/PrivacyTab.tsx`, `settings/LlmSection.tsx`, `settings/CalendarTab.tsx`, and `workspace/` including `EditorialMarkdownEditor.tsx`, `ExportMenu.tsx`, `MeetingPrintSheet.tsx`).
 
 ---
 

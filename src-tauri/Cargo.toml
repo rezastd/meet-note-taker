@@ -42,6 +42,11 @@ getrandom = "0.4.4"
 sha2 = "0.11.3"
 icalendar = { version = "0.17", features = ["chrono-tz", "recurrence"] }
 chrono-tz = "0.10.4"
+libloading = "0.9.1"
+candle-core = "0.11.1"
+candle-nn = "0.11.1"
+candle-transformers = "0.11.1"
+tokenizers = { version = "1.0.1", features = ["regex"] }
 
 [target.'cfg(target_os = "windows")'.dependencies]
 wasapi = "0.17"

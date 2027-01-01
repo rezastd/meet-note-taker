@@ -18,8 +18,10 @@ import type {
   MeetingSyncState,
   ModelStatus,
   NotionSearchTarget,
+  OAuthConnectResult,
   QaMessage,
   RecordingStatus,
+  ReindexSummary,
   RestoreReport,
   SemanticHit,
   Speaker,
@@ -29,6 +31,7 @@ import type {
   SyncTestResult,
   Template,
   TranscriptSegment,
+  VoiceProfile,
 } from "../types";
 
 declare global {
@@ -89,7 +92,15 @@ const mockSettings: AppSettings = {
   backupInterval: "manual",
   backupLastAt: "",
   embeddingModel: "",
+  embeddingBackend: "auto",
   calendarHasIcsUrl: false,
+  calendarGoogleClientId: "",
+  calendarMsClientId: "",
+  calendarGoogleConnected: false,
+  calendarMsConnected: false,
+  calendarGoogleHasSecret: false,
+  calendarGoogleAccount: "",
+  calendarMsAccount: "",
   actionRemindersEnabled: true,
   actionReminderLastDate: "",
   globalShortcutRecord: "CommandOrControl+Shift+R",
@@ -99,6 +110,21 @@ const mockSettings: AppSettings = {
   miniPillX: "",
   miniPillY: "",
 };
+
+let mockVoiceProfiles: VoiceProfile[] = [
+  {
+    id: "vp-1",
+    displayName: "Elena",
+    sampleCount: 3,
+    updatedAt: new Date().toISOString(),
+  },
+  {
+    id: "vp-2",
+    displayName: "Marcus",
+    sampleCount: 1,
+    updatedAt: new Date().toISOString(),
+  },
+];
 
 const mockMeeting: MeetingDetail = {
   id: "preview-1",
@@ -314,11 +340,58 @@ export const api = {
   renameSpeaker: (
     meetingId: string,
     speakerKey: string,
-    newName: string
+    newName: string,
+    rememberVoice?: boolean
   ): Promise<Speaker[]> =>
     isTauriEnv()
-      ? invoke("rename_speaker", { meetingId, speakerKey, newName })
-      : Promise.resolve(mockMeeting.speakers),
+      ? invoke("rename_speaker", {
+          meetingId,
+          speakerKey,
+          newName,
+          rememberVoice: rememberVoice ?? null,
+        })
+      : Promise.resolve(
+          mockMeeting.speakers.map((s) =>
+            s.speakerKey === speakerKey
+              ? { ...s, displayName: newName, suggestedSpeakerName: null, suggestedConfidence: null }
+              : s
+          )
+        ),
+
+  listVoiceProfiles: (): Promise<VoiceProfile[]> =>
+    isTauriEnv() ? invoke("list_voice_profiles") : Promise.resolve([...mockVoiceProfiles]),
+
+  deleteVoiceProfile: (id: string): Promise<boolean> =>
+    isTauriEnv()
+      ? invoke("delete_voice_profile", { id })
+      : Promise.resolve().then(() => {
+          const before = mockVoiceProfiles.length;
+          mockVoiceProfiles = mockVoiceProfiles.filter((p) => p.id !== id);
+          return mockVoiceProfiles.length < before;
+        }),
+
+  deleteAllVoiceProfiles: (): Promise<number> =>
+    isTauriEnv()
+      ? invoke("delete_all_voice_profiles")
+      : Promise.resolve().then(() => {
+          const count = mockVoiceProfiles.length;
+          mockVoiceProfiles = [];
+          return count;
+        }),
+
+  getVoiceprintStatus: (): Promise<boolean> =>
+    isTauriEnv() ? invoke("get_voiceprint_status") : Promise.resolve(true),
+
+  dismissSpeakerSuggestion: (meetingId: string, speakerKey: string): Promise<Speaker[]> =>
+    isTauriEnv()
+      ? invoke("dismiss_speaker_suggestion", { meetingId, speakerKey })
+      : Promise.resolve(
+          mockMeeting.speakers.map((s) =>
+            s.speakerKey === speakerKey
+              ? { ...s, suggestedSpeakerName: null, suggestedConfidence: null }
+              : s
+          )
+        ),
 
   listAllTags: (): Promise<string[]> =>
     isTauriEnv() ? invoke("list_all_tags") : Promise.resolve([...mockMeeting.tags]),
@@ -681,6 +754,54 @@ export const api = {
     isTauriEnv()
       ? invoke("refresh_calendar_ics_url")
       : Promise.resolve(mockCalendarEvents.length),
+
+  connectCalendarOauth: (
+    provider: "google" | "microsoft",
+    clientId?: string,
+    clientSecret?: string
+  ): Promise<OAuthConnectResult> =>
+    isTauriEnv()
+      ? invoke("connect_calendar_oauth", {
+          provider,
+          clientId: clientId?.trim() || null,
+          clientSecret: clientSecret?.trim() || null,
+        })
+      : Promise.resolve({
+          provider,
+          account: provider === "google" ? "you@gmail.com" : "you@outlook.com",
+          syncedEvents: 2,
+        }),
+
+  syncCalendarOauth: (provider: "google" | "microsoft"): Promise<number> =>
+    isTauriEnv()
+      ? invoke("sync_calendar_oauth", { provider })
+      : Promise.resolve(mockCalendarEvents.length),
+
+  disconnectCalendarOauth: (
+    provider: "google" | "microsoft",
+    clearEvents = false
+  ): Promise<number> =>
+    isTauriEnv()
+      ? invoke("disconnect_calendar_oauth", { provider, clearEvents })
+      : Promise.resolve().then(() => {
+          if (clearEvents) {
+            const before = mockCalendarEvents.length;
+            mockCalendarEvents = mockCalendarEvents.filter((e) => e.source !== provider);
+            return before - mockCalendarEvents.length;
+          }
+          return 0;
+        }),
+
+  reindexAllMeetings: (): Promise<ReindexSummary> =>
+    isTauriEnv()
+      ? invoke("reindex_all_meetings")
+      : Promise.resolve({
+          totalMeetings: 1,
+          indexedMeetings: 1,
+          skippedMeetings: 0,
+          backendUsed: "local",
+          modelTag: "local:embed-multilingual-e5-small",
+        }),
 
   getMeetingBrief: (eventId: string): Promise<MeetingBrief | null> =>
     isTauriEnv()

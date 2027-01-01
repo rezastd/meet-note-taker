@@ -6,6 +6,7 @@ export function useSpeakerEditing({
   speakers,
   selectedSpeaker,
   setSelectedSpeaker,
+  voiceprintReady = false,
   onRenameSpeaker,
   onMergeSpeakers,
 }: {
@@ -13,11 +14,17 @@ export function useSpeakerEditing({
   speakers: Speaker[];
   selectedSpeaker: string | null;
   setSelectedSpeaker: (key: string | null) => void;
-  onRenameSpeaker: (speakerKey: string, newName: string) => Promise<void>;
+  voiceprintReady?: boolean;
+  onRenameSpeaker: (
+    speakerKey: string,
+    newName: string,
+    rememberVoice?: boolean
+  ) => Promise<void>;
   onMergeSpeakers: (fromSpeakerKey: string, intoSpeakerKey: string) => Promise<void>;
 }) {
   const [editingSpeaker, setEditingSpeaker] = useState<Speaker | null>(null);
   const [speakerDraft, setSpeakerDraft] = useState("");
+  const [rememberVoice, setRememberVoice] = useState(false);
   const [mergeTargetKey, setMergeTargetKey] = useState("");
 
   useEffect(() => {
@@ -43,7 +50,8 @@ export function useSpeakerEditing({
   const handleSaveSpeaker = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!editingSpeaker || !speakerDraft.trim()) return;
-    await onRenameSpeaker(editingSpeaker.speakerKey, speakerDraft.trim());
+    const enroll = editingSpeaker.speakerKey !== "you" && voiceprintReady ? rememberVoice : false;
+    await onRenameSpeaker(editingSpeaker.speakerKey, speakerDraft.trim(), enroll);
     setEditingSpeaker(null);
   };
 
@@ -58,12 +66,15 @@ export function useSpeakerEditing({
   const startEditSpeaker = (sp: Speaker) => {
     setEditingSpeaker(sp);
     setSpeakerDraft(sp.displayName);
+    setRememberVoice(voiceprintReady && sp.speakerKey !== "you");
   };
 
   return {
     editingSpeaker,
     speakerDraft,
     setSpeakerDraft,
+    rememberVoice,
+    setRememberVoice,
     setMergeTargetKey,
     mergeTargets,
     effectiveMergeTarget,

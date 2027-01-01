@@ -279,7 +279,7 @@ fn first_token(name: &str) -> String {
         .to_lowercase()
 }
 
-fn is_generic_speaker_name(name: &str) -> bool {
+pub(crate) fn is_generic_speaker_name(name: &str) -> bool {
     let tokens: Vec<String> = name
         .to_lowercase()
         .split(|c: char| !c.is_alphanumeric())

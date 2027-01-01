@@ -77,9 +77,10 @@ pub async fn enhance_meeting_notes(
 
     {
         let db_c = state.db.clone();
+        let dir_c = state.app_data_dir.clone();
         let mid_c = meeting_id.clone();
         let _ = tokio::task::spawn_blocking(move || {
-            library_qa::rebuild_meeting_chunks_by_id(&db_c, &mid_c);
+            library_qa::rebuild_meeting_chunks_by_id(&db_c, &dir_c, &mid_c);
         })
         .await;
     }
@@ -152,24 +153,28 @@ pub async fn ask_library_ai(
     let settings = state.db.get_settings()?;
     let strict_local = settings.strict_local_only;
     let db = state.db.clone();
+    let app_data_dir = state.app_data_dir.clone();
     let retrieve_question = question.clone();
-    let (provider, base_url, llm_model, configured_embedding) = (
+    let (provider, base_url, configured_embedding, embedding_backend) = (
         settings.llm_provider.clone(),
         settings.llm_base_url.clone(),
-        settings.llm_model.clone(),
         settings.embedding_model.clone(),
+        settings.embedding_backend.clone(),
     );
     let hits = tokio::task::spawn_blocking(move || {
         let api_key = crate::security::get_api_key("llm_api_key").ok().flatten();
-        let model = library_qa::embedding_model_for(&provider, &llm_model, &configured_embedding);
+        // Always keep local_only chunks excluded from ask_library_ai whenever the chat LLM is remote.
         library_qa::retrieve(
             &db,
+            &app_data_dir,
             &retrieve_question,
+            &embedding_backend,
             &provider,
             &base_url,
             api_key.as_deref(),
-            model.as_deref(),
+            &configured_embedding,
             strict_local,
+            false,
             8,
         )
     })
@@ -227,19 +232,33 @@ pub fn search_meetings_semantic(
 ) -> AppResult<Vec<library_qa::SemanticHit>> {
     let settings = state.db.get_settings()?;
     let api_key = crate::security::get_api_key("llm_api_key").ok().flatten();
-    let model = library_qa::embedding_model_for(
+    let strategy = library_qa::resolve_embedding_strategy(
+        &state.app_data_dir,
+        &settings.embedding_backend,
         &settings.llm_provider,
-        &settings.llm_model,
+        &settings.llm_base_url,
         &settings.embedding_model,
+        settings.strict_local_only,
     );
+    // Sidebar search stays strictly in the local UI, so local_only meetings are searchable
+    // when embeddings stay local (Candle or loopback) or when running BM25-only.
+    let include_local_only =
+        matches!(
+            strategy,
+            library_qa::EmbeddingStrategy::LocalCandle { .. }
+                | library_qa::EmbeddingStrategy::Bm25Only
+        ) || library_qa::provider_is_loopback(&settings.llm_provider, &settings.llm_base_url);
     let hits = library_qa::retrieve(
         &state.db,
+        &state.app_data_dir,
         &query,
+        &settings.embedding_backend,
         &settings.llm_provider,
         &settings.llm_base_url,
         api_key.as_deref(),
-        model.as_deref(),
+        &settings.embedding_model,
         settings.strict_local_only,
+        include_local_only,
         20,
     );
     Ok(hits
@@ -252,6 +271,20 @@ pub fn search_meetings_semantic(
             kind: hit.kind,
         })
         .collect())
+}
+
+#[tauri::command]
+pub async fn reindex_all_meetings(
+    app: AppHandle,
+    state: State<'_, AppState>,
+) -> AppResult<library_qa::ReindexSummary> {
+    let db = state.db.clone();
+    let app_data_dir = state.app_data_dir.clone();
+    tokio::task::spawn_blocking(move || {
+        library_qa::reindex_all_meetings(Some(&app), &db, &app_data_dir)
+    })
+    .await
+    .map_err(|e| AppError::Llm(format!("Re-index task failed: {e}")))?
 }
 
 #[tauri::command]

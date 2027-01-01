@@ -133,6 +133,7 @@ pub fn update_meeting(
     if should_rebuild_chunks && detail.status != "recording" {
         state.chunk_manager.schedule_rebuild(
             state.db.clone(),
+            state.app_data_dir.clone(),
             id.clone(),
             CHUNK_REBUILD_DEBOUNCE_MS,
         );
@@ -176,10 +177,20 @@ pub fn rename_speaker(
     meeting_id: String,
     speaker_key: String,
     new_name: String,
+    remember_voice: Option<bool>,
 ) -> AppResult<Vec<Speaker>> {
     let speakers = state
         .db
         .rename_speaker(&meeting_id, &speaker_key, &new_name)?;
+    if remember_voice.unwrap_or(false) {
+        let _ = crate::stt::voiceprints::enroll_speaker_voice(
+            &state.db,
+            &state.app_data_dir,
+            &meeting_id,
+            &speaker_key,
+            &new_name,
+        );
+    }
     if let Ok(detail) = state.db.get_meeting(&meeting_id) {
         if let Ok(settings) = state.db.get_settings() {
             if !settings.obsidian_vault_path.trim().is_empty() {
@@ -189,6 +200,7 @@ pub fn rename_speaker(
         if detail.status != "recording" {
             state.chunk_manager.schedule_rebuild(
                 state.db.clone(),
+                state.app_data_dir.clone(),
                 meeting_id.clone(),
                 CHUNK_REBUILD_DEBOUNCE_MS,
             );
@@ -200,6 +212,39 @@ pub fn rename_speaker(
         }
     }
     Ok(speakers)
+}
+
+#[tauri::command]
+pub fn list_voice_profiles(state: State<'_, AppState>) -> AppResult<Vec<crate::db::VoiceProfile>> {
+    state.db.list_voice_profiles()
+}
+
+#[tauri::command]
+pub fn delete_voice_profile(state: State<'_, AppState>, id: String) -> AppResult<bool> {
+    state.db.delete_voice_profile(&id)
+}
+
+#[tauri::command]
+pub fn delete_all_voice_profiles(state: State<'_, AppState>) -> AppResult<usize> {
+    state.db.delete_all_voice_profiles()
+}
+
+#[tauri::command]
+pub fn get_voiceprint_status(state: State<'_, AppState>) -> AppResult<bool> {
+    Ok(crate::models::manager::is_voiceprint_extraction_ready(
+        &state.app_data_dir,
+    ))
+}
+
+#[tauri::command]
+pub fn dismiss_speaker_suggestion(
+    state: State<'_, AppState>,
+    meeting_id: String,
+    speaker_key: String,
+) -> AppResult<Vec<Speaker>> {
+    state
+        .db
+        .dismiss_speaker_suggestion(&meeting_id, &speaker_key)
 }
 
 #[tauri::command]
@@ -235,6 +280,7 @@ pub fn merge_speakers(
     if detail.status != "recording" {
         state.chunk_manager.schedule_rebuild(
             state.db.clone(),
+            state.app_data_dir.clone(),
             meeting_id.clone(),
             CHUNK_REBUILD_DEBOUNCE_MS,
         );
@@ -268,6 +314,7 @@ pub fn update_transcript_segment(
         if detail.status != "recording" {
             state.chunk_manager.schedule_rebuild(
                 state.db.clone(),
+                state.app_data_dir.clone(),
                 meeting_id.clone(),
                 CHUNK_REBUILD_DEBOUNCE_MS,
             );

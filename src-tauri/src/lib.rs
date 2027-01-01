@@ -1,6 +1,7 @@
 pub mod audio;
 pub mod backup;
 pub mod calendar;
+pub mod calendar_oauth;
 pub mod call_pill;
 pub mod commands;
 pub mod db;
@@ -229,6 +230,7 @@ pub fn run() {
                 tauri::async_runtime::spawn(async move {
                     loop {
                         let _ = calendar::refresh_ics_url(&cal_db).await;
+                        let _ = calendar_oauth::sync_all_connected_calendars(&cal_db).await;
                         tokio::time::sleep(std::time::Duration::from_secs(6 * 60 * 60)).await;
                     }
                 });
@@ -284,6 +286,11 @@ pub fn run() {
             commands::meetings::update_meeting,
             commands::meetings::delete_meeting,
             commands::meetings::rename_speaker,
+            commands::meetings::list_voice_profiles,
+            commands::meetings::delete_voice_profile,
+            commands::meetings::delete_all_voice_profiles,
+            commands::meetings::get_voiceprint_status,
+            commands::meetings::dismiss_speaker_suggestion,
             commands::meetings::list_all_tags,
             commands::meetings::add_speaker,
             commands::meetings::merge_speakers,
@@ -314,6 +321,7 @@ pub fn run() {
             commands::llm::list_library_qa,
             commands::llm::clear_library_qa,
             commands::llm::search_meetings_semantic,
+            commands::llm::reindex_all_meetings,
             commands::llm::cancel_llm_stream,
             commands::llm::clear_meeting_qa,
             commands::actions_calendar::list_action_items,
@@ -328,6 +336,9 @@ pub fn run() {
             commands::actions_calendar::delete_calendar_event,
             commands::actions_calendar::refresh_calendar_ics_url,
             commands::actions_calendar::get_meeting_brief,
+            commands::actions_calendar::connect_calendar_oauth,
+            commands::actions_calendar::sync_calendar_oauth,
+            commands::actions_calendar::disconnect_calendar_oauth,
             commands::system::take_recovered_meetings,
             commands::system::export_meeting_markdown,
             commands::system::export_meeting_html,

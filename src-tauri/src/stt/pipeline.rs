@@ -944,6 +944,24 @@ pub async fn run_post_meeting_transcription_slice(
     } else {
         db.replace_final_segments(meeting_id, &speakers, &merged)?;
     }
+
+    // Extract/match local speaker voiceprints before audio_retention removes the WAV.
+    if crate::models::manager::is_voiceprint_extraction_ready(app_data_dir) {
+        let db_vp = db.clone();
+        let data_dir_vp = app_data_dir.to_path_buf();
+        let mid_vp = meeting_id.to_string();
+        let wav_vp = source_audio_path.clone();
+        let _ = tokio::task::spawn_blocking(move || {
+            let _ = crate::stt::voiceprints::apply_voiceprint_matching(
+                &db_vp,
+                &data_dir_vp,
+                &mid_vp,
+                &wav_vp,
+            );
+        })
+        .await;
+    }
+
     db.set_meeting_audio_and_status(meeting_id, None, None, "ready")?;
 
     if settings.audio_retention == "after_transcription" {
@@ -966,11 +984,12 @@ pub async fn run_post_meeting_transcription_slice(
     if allow_post_automation {
         let app_c = app.clone();
         let db_c = db.clone();
+        let data_dir_c = app_data_dir.to_path_buf();
         let streams_c = active_streams;
         let sync_c = sync_manager;
         let mid_c = meeting_id.to_string();
         tauri::async_runtime::spawn(async move {
-            run_post_meeting_automation(app_c, db_c, streams_c, sync_c, mid_c).await;
+            run_post_meeting_automation(app_c, db_c, data_dir_c, streams_c, sync_c, mid_c).await;
         });
     }
 
@@ -980,6 +999,7 @@ pub async fn run_post_meeting_transcription_slice(
 async fn run_post_meeting_automation(
     app: AppHandle,
     db: Arc<Database>,
+    app_data_dir: PathBuf,
     active_streams: Option<StreamRegistry>,
     sync_manager: Option<Arc<SyncManager>>,
     meeting_id: String,
@@ -991,12 +1011,13 @@ async fn run_post_meeting_automation(
     run_post_meeting_llm(&app, &db, active_streams, &meeting_id).await;
 
     // Refresh cross-meeting retrieval chunks now that transcript + any
-    // auto-enhanced notes are final (best-effort, blocking embedding HTTP).
+    // auto-enhanced notes are final (best-effort, blocking embedding inference).
     {
         let db_c = db.clone();
+        let dir_c = app_data_dir;
         let mid_c = meeting_id.clone();
         let _ = tokio::task::spawn_blocking(move || {
-            crate::llm::library_qa::rebuild_meeting_chunks_by_id(&db_c, &mid_c);
+            crate::llm::library_qa::rebuild_meeting_chunks_by_id(&db_c, &dir_c, &mid_c);
         })
         .await;
     }
