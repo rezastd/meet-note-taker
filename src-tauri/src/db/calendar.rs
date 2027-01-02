@@ -216,4 +216,17 @@ impl Database {
             Ok(())
         })
     }
+
+    pub fn find_meeting_by_calendar_event(&self, event_id: &str) -> AppResult<Option<String>> {
+        self.with_read(|conn| {
+            let id = conn
+                .query_row(
+                    "SELECT id FROM meetings WHERE calendar_event_id = ?1 ORDER BY created_at DESC LIMIT 1",
+                    params![event_id],
+                    |r| r.get(0),
+                )
+                .optional()?;
+            Ok(id)
+        })
+    }
 }

@@ -11,6 +11,7 @@ export interface MeetingSummary {
   speakerCount: number;
   tags: string[];
   folderId: string | null;
+  isPinned: boolean;
 }
 
 export interface Folder {
@@ -146,6 +147,7 @@ export interface MeetingDetail {
   sourceType: string;
   tags: string[];
   folderId: string | null;
+  isPinned: boolean;
   speakers: Speaker[];
   segments: TranscriptSegment[];
   qaMessages: QaMessage[];

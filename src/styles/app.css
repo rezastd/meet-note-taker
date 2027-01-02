@@ -299,6 +299,36 @@ html.folio-call-pill-window #root {
   }
 }
 
+dialog:modal {
+  overscroll-behavior: contain;
+}
+
+dialog::backdrop {
+  background-color: rgba(0, 0, 0, 0.42);
+  backdrop-filter: blur(2px);
+  overflow: hidden;
+  overscroll-behavior: contain;
+}
+
+.folio-native-dialog {
+  margin: auto;
+  padding: 0;
+  border: 1px solid var(--border-hairline);
+  border-radius: 1rem;
+  background-color: var(--bg-elevated);
+  color: var(--ink-primary);
+  box-shadow: var(--shadow-modal);
+  max-width: min(640px, calc(100vw - 2rem));
+  width: 100%;
+  max-height: calc(100dvh - 3rem);
+  overflow: hidden;
+}
+
+.folio-native-dialog[open] {
+  display: flex;
+  flex-direction: column;
+}
+
 @media (prefers-reduced-motion: reduce) {
   *,
   *::before,

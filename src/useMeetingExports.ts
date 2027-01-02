@@ -159,11 +159,39 @@ export function useMeetingExports(
     }
   };
 
+  const handleExportBundle = useCallback(
+    async (meetingIds: string[], format: "markdown" | "html") => {
+      const uniqueIds = Array.from(new Set(meetingIds.map((id) => id.trim()).filter(Boolean)));
+      if (uniqueIds.length === 0) {
+        pushToast("info", "No meetings selected to export.");
+        return;
+      }
+      if (!isTauriEnv()) {
+        pushToast("info", "Batch ZIP export is available in the desktop app.");
+        return;
+      }
+      try {
+        const count = await api.exportMeetingsBundle(uniqueIds, format, true);
+        if (count != null) {
+          const label = format === "html" ? "HTML" : "Markdown";
+          pushToast(
+            "success",
+            `Exported ${count} ${count === 1 ? "meeting" : "meetings"} as ${label} (.zip).`
+          );
+        }
+      } catch (e) {
+        pushToast("error", String(e));
+      }
+    },
+    [pushToast]
+  );
+
   return {
     handleCopyMarkdown,
     handleExportMarkdown,
     handleExportHtml,
     handleExportTranscript,
+    handleExportBundle,
     handlePrintMeeting,
     isPrinting,
     handleExportAudio,

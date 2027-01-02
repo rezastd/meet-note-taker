@@ -208,6 +208,69 @@ pub fn delete_meeting(state: State<'_, AppState>, id: String) -> AppResult<()> {
 }
 
 #[tauri::command]
+pub fn set_meeting_pinned(
+    state: State<'_, AppState>,
+    id: String,
+    pinned: bool,
+) -> AppResult<MeetingDetail> {
+    state.db.set_meeting_pinned(&id, pinned)
+}
+
+#[tauri::command]
+pub fn bulk_move_meetings_to_folder(
+    state: State<'_, AppState>,
+    ids: Vec<String>,
+    folder_id: Option<String>,
+) -> AppResult<usize> {
+    state
+        .db
+        .bulk_set_meetings_folder(&ids, folder_id.as_deref())
+}
+
+#[tauri::command]
+pub fn bulk_add_tag_to_meetings(
+    state: State<'_, AppState>,
+    ids: Vec<String>,
+    tag: String,
+) -> AppResult<usize> {
+    let updated = state.db.bulk_add_tag_to_meetings(&ids, &tag)?;
+    if updated > 0 {
+        if let Ok(settings) = state.db.get_settings() {
+            if !settings.obsidian_vault_path.trim().is_empty() {
+                for id in ids {
+                    if let Ok(detail) = state.db.get_meeting(&id) {
+                        let _ = sync_to_obsidian(&detail, &settings.obsidian_vault_path);
+                    }
+                }
+            }
+        }
+    }
+    Ok(updated)
+}
+
+#[tauri::command]
+pub fn bulk_delete_meetings(state: State<'_, AppState>, ids: Vec<String>) -> AppResult<usize> {
+    {
+        let guard = state.recording.lock().unwrap();
+        if let Some(active) = guard.as_ref() {
+            if ids.iter().any(|id| id.trim() == active.meeting_id) {
+                return Err(AppError::InvalidState(
+                    "Stop the active recording before deleting this meeting.".into(),
+                ));
+            }
+        }
+    }
+    let (deleted, audio_paths) = state.db.bulk_delete_meetings(&ids)?;
+    for audio_path in audio_paths {
+        let p = PathBuf::from(audio_path);
+        if matches!(std::fs::symlink_metadata(&p), Ok(meta) if meta.file_type().is_file()) {
+            let _ = std::fs::remove_file(p);
+        }
+    }
+    Ok(deleted)
+}
+
+#[tauri::command]
 pub fn rename_speaker(
     app: AppHandle,
     state: State<'_, AppState>,

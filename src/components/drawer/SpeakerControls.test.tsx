@@ -39,6 +39,7 @@ function makeMeeting(speakers: Speaker[] = [youSpeaker, remoteSpeaker]): Meeting
     sourceType: "live",
     tags: [],
     folderId: null,
+    isPinned: false,
     speakers,
     segments: [],
     qaMessages: [],

@@ -10,6 +10,8 @@ interface EmptyWorkspaceProps {
   onImportAudio: () => void;
   onNewMeeting: () => void;
   onOpenMeeting?: (meetingId: string) => void;
+  upcomingEvents?: CalendarEvent[];
+  onPrepCalendarEvent?: (eventId: string) => Promise<void>;
 }
 
 function formatEventWhen(iso: string): string {
@@ -27,18 +29,21 @@ export const EmptyWorkspace: React.FC<EmptyWorkspaceProps> = ({
   onImportAudio,
   onNewMeeting,
   onOpenMeeting,
+  upcomingEvents,
+  onPrepCalendarEvent,
 }) => {
-  const [upcoming, setUpcoming] = useState<CalendarEvent[]>([]);
+  const [fetchedUpcoming, setFetchedUpcoming] = useState<CalendarEvent[]>([]);
   const [selectedEventId, setSelectedEventId] = useState<string | null>(null);
   const [brief, setBrief] = useState<MeetingBrief | null>(null);
   const [briefLoading, setBriefLoading] = useState(false);
 
   useEffect(() => {
+    if (upcomingEvents) return;
     let cancelled = false;
     api
       .listCalendarEvents()
       .then((events) => {
-        if (!cancelled) setUpcoming(events.slice(0, 3));
+        if (!cancelled) setFetchedUpcoming(events.slice(0, 3));
       })
       .catch(() => {
         // Upcoming strip is best-effort.
@@ -46,7 +51,9 @@ export const EmptyWorkspace: React.FC<EmptyWorkspaceProps> = ({
     return () => {
       cancelled = true;
     };
-  }, []);
+  }, [upcomingEvents]);
+
+  const upcoming = upcomingEvents ? upcomingEvents.slice(0, 3) : fetchedUpcoming;
 
   const handleSelectEvent = async (event: CalendarEvent) => {
     if (selectedEventId === event.id) {
@@ -146,18 +153,35 @@ export const EmptyWorkspace: React.FC<EmptyWorkspaceProps> = ({
                   backgroundColor: "var(--bg-surface)",
                 }}
               >
-                <button
-                  type="button"
-                  onClick={() => void handleSelectEvent(event)}
-                  className="w-full text-left px-3.5 py-2.5 cursor-pointer"
-                  aria-expanded={selectedEventId === event.id}
-                >
-                  <span className="block text-[13.5px] font-medium truncate">{event.title}</span>
-                  <span className="block text-[12px] mt-0.5" style={{ color: "var(--ink-secondary)" }}>
-                    {formatEventWhen(event.startAt)}
-                    {event.attendees.length > 0 ? ` · ${event.attendees.join(", ")}` : ""}
-                  </span>
-                </button>
+                <div className="flex items-center gap-2 pr-3">
+                  <button
+                    type="button"
+                    onClick={() => void handleSelectEvent(event)}
+                    className="flex-1 min-w-0 text-left px-3.5 py-2.5 cursor-pointer"
+                    aria-expanded={selectedEventId === event.id}
+                  >
+                    <span className="block text-[13.5px] font-medium truncate">{event.title}</span>
+                    <span className="block text-[12px] mt-0.5 truncate" style={{ color: "var(--ink-secondary)" }}>
+                      {formatEventWhen(event.startAt)}
+                      {event.attendees.length > 0 ? ` · ${event.attendees.join(", ")}` : ""}
+                    </span>
+                  </button>
+                  {onPrepCalendarEvent && (
+                    <button
+                      type="button"
+                      onClick={() => void onPrepCalendarEvent(event.id)}
+                      aria-label={`Prep note for ${event.title}`}
+                      className="px-2.5 py-1 rounded-md border text-[12px] font-medium whitespace-nowrap shrink-0 cursor-pointer"
+                      style={{
+                        backgroundColor: "var(--bg-canvas)",
+                        borderColor: "var(--border-strong)",
+                        color: "var(--accent)",
+                      }}
+                    >
+                      Prep note
+                    </button>
+                  )}
+                </div>
                 {selectedEventId === event.id && (
                   <div
                     className="px-3.5 py-2.5 border-t text-[12.5px]"

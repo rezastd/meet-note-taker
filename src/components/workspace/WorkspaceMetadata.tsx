@@ -1,5 +1,5 @@
 import React, { useEffect, useState } from "react";
-import { Check, Folder as FolderIcon, Globe, Plus, Tag, X } from "lucide-react";
+import { Check, Folder as FolderIcon, Globe, Pin, Plus, Tag, X } from "lucide-react";
 import type { Folder, MeetingDetail, MeetingPatch } from "../../types";
 import { AUDIO_LANGUAGES, SUMMARY_LANGUAGES } from "../../lib";
 
@@ -197,7 +197,8 @@ export const WorkspaceMetadata: React.FC<{
   allTags: string[];
   folders?: Folder[];
   onUpdateMeeting: (meetingId: string, patch: MeetingPatch) => Promise<void>;
-}> = ({ meeting, allTags, folders = [], onUpdateMeeting }) => {
+  onTogglePin?: (meetingId: string, pinned: boolean) => Promise<void>;
+}> = ({ meeting, allTags, folders = [], onUpdateMeeting, onTogglePin }) => {
   const createdLabel = new Date(meeting.createdAt).toLocaleDateString(undefined, {
     weekday: "short",
     month: "short",
@@ -216,6 +217,25 @@ export const WorkspaceMetadata: React.FC<{
       <div className="flex flex-wrap items-center gap-x-4 gap-y-1.5 text-[13px]">
         <span>{createdLabel}</span>
         <span>Duration {formatDurationHuman(meeting.durationSecs)}</span>
+
+        {onTogglePin && (
+          <button
+            type="button"
+            onClick={() => void onTogglePin(meeting.id, !meeting.isPinned)}
+            aria-pressed={meeting.isPinned}
+            aria-label={meeting.isPinned ? "Unpin meeting" : "Pin meeting"}
+            title={meeting.isPinned ? "Unpin meeting" : "Pin meeting"}
+            className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full border text-[12px] cursor-pointer transition-colors"
+            style={{
+              backgroundColor: meeting.isPinned ? "var(--accent-subtle)" : "transparent",
+              borderColor: meeting.isPinned ? "var(--accent)" : "var(--border-hairline)",
+              color: meeting.isPinned ? "var(--accent)" : "var(--ink-secondary)",
+            }}
+          >
+            <Pin className="w-3 h-3 shrink-0" aria-hidden="true" />
+            {meeting.isPinned ? "Pinned" : "Pin"}
+          </button>
+        )}
 
         <label className="inline-flex items-center gap-1.5 max-w-full">
           <FolderIcon className="w-3.5 h-3.5 shrink-0" aria-hidden="true" />

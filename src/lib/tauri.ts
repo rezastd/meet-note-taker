@@ -155,6 +155,7 @@ const mockMeeting: MeetingDetail = {
   sourceType: "live",
   tags: ["engineering"],
   folderId: null,
+  isPinned: false,
   speakers: [
     { id: "sp1", meetingId: "preview-1", speakerKey: "you", displayName: "You", color: "#1F5E4B" },
     { id: "sp2", meetingId: "preview-1", speakerKey: "remote_0", displayName: "Elena", color: "#3B6E8C" },
@@ -316,6 +317,7 @@ export const api = {
             speakerCount: 3,
             tags: mockMeeting.tags,
             folderId: mockMeeting.folderId,
+            isPinned: mockMeeting.isPinned,
           },
         ]),
 
@@ -337,6 +339,7 @@ export const api = {
           id: `preview-${Date.now()}`,
           title: params?.title || "New Meeting",
           folderId: params?.folderId ?? null,
+          isPinned: false,
         }),
 
   updateMeeting: (params: {
@@ -362,6 +365,38 @@ export const api = {
           ...params,
           folderId: params.folderId === undefined ? mockMeeting.folderId : params.folderId,
         }),
+
+  setMeetingPinned: (id: string, pinned: boolean): Promise<MeetingDetail> =>
+    isTauriEnv()
+      ? invoke("set_meeting_pinned", { id, pinned })
+      : Promise.resolve().then(() => {
+          mockMeeting.isPinned = pinned;
+          return { ...mockMeeting, id, isPinned: pinned };
+        }),
+
+  bulkMoveMeetingsToFolder: (ids: string[], folderId: string | null): Promise<number> =>
+    isTauriEnv()
+      ? invoke("bulk_move_meetings_to_folder", { ids, folderId })
+      : Promise.resolve().then(() => {
+          if (ids.includes(mockMeeting.id)) {
+            mockMeeting.folderId = folderId;
+          }
+          return ids.length;
+        }),
+
+  bulkAddTagToMeetings: (ids: string[], tag: string): Promise<number> =>
+    isTauriEnv()
+      ? invoke("bulk_add_tag_to_meetings", { ids, tag })
+      : Promise.resolve().then(() => {
+          const clean = tag.trim().toLowerCase();
+          if (clean && ids.includes(mockMeeting.id) && !mockMeeting.tags.includes(clean)) {
+            mockMeeting.tags = [...mockMeeting.tags, clean];
+          }
+          return clean ? ids.length : 0;
+        }),
+
+  bulkDeleteMeetings: (ids: string[]): Promise<number> =>
+    isTauriEnv() ? invoke("bulk_delete_meetings", { ids }) : Promise.resolve(ids.length),
 
   listFolders: (): Promise<Folder[]> =>
     isTauriEnv() ? invoke("list_folders") : Promise.resolve([...mockFolders]),
@@ -753,6 +788,15 @@ export const api = {
   exportMeetingAudio: (meetingId: string): Promise<boolean> =>
     isTauriEnv() ? invoke("export_meeting_audio", { meetingId }) : Promise.resolve(false),
 
+  exportMeetingsBundle: (
+    meetingIds: string[],
+    format: "markdown" | "html",
+    includeTranscript = true
+  ): Promise<number | null> =>
+    isTauriEnv()
+      ? invoke("export_meetings_bundle", { meetingIds, format, includeTranscript })
+      : Promise.resolve(meetingIds.length),
+
   showMainWindow: (): Promise<void> =>
     isTauriEnv() ? invoke("show_main_window") : Promise.resolve(),
 
@@ -777,7 +821,7 @@ export const api = {
       ? invoke("create_backup", { passphrase: params.passphrase })
       : Promise.resolve({
           appVersion: "0.1.0",
-          schemaVersion: 9,
+          schemaVersion: 10,
           createdAt: new Date().toISOString(),
           meetingCount: 0,
           recordingCount: 0,
@@ -996,8 +1040,32 @@ export const api = {
             speakerCount: 2,
             tags: [],
             folderId: null,
+            isPinned: mockMeeting.isPinned,
           },
           openActionItems: mockActionItems.filter((i) => i.status === "open"),
+        }),
+
+  createMeetingFromCalendarEvent: (
+    eventId: string,
+    folderId?: string | null
+  ): Promise<MeetingDetail> =>
+    isTauriEnv()
+      ? invoke("create_meeting_from_calendar_event", {
+          eventId,
+          folderId: folderId ?? null,
+        })
+      : Promise.resolve().then(() => {
+          const event = mockCalendarEvents.find((e) => e.id === eventId);
+          return {
+            ...mockMeeting,
+            id: `prep-${eventId}`,
+            title: event?.title ?? "Upcoming Meeting",
+            calendarEventId: eventId,
+            folderId: folderId ?? mockMeeting.folderId,
+            manualNotes: event
+              ? `**Scheduled:** ${event.startAt}\n**Attendees:** ${event.attendees.join(", ")}\n\n### Agenda & Notes\n- `
+              : "### Agenda & Notes\n- ",
+          };
         }),
 
   getHardwareInfo: (): Promise<HardwareInfo> =>

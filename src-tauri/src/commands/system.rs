@@ -182,6 +182,56 @@ pub async fn export_meeting_audio(
     Ok(true)
 }
 
+#[tauri::command]
+pub async fn export_meetings_bundle(
+    window: tauri::Window,
+    app: AppHandle,
+    state: State<'_, AppState>,
+    meeting_ids: Vec<String>,
+    format: String,
+    include_transcript: Option<bool>,
+) -> AppResult<Option<usize>> {
+    let mut seen = std::collections::HashSet::new();
+    let mut unique_ids = Vec::new();
+    for raw in meeting_ids {
+        let trimmed = raw.trim();
+        if !trimmed.is_empty() && seen.insert(trimmed.to_string()) {
+            unique_ids.push(trimmed.to_string());
+        }
+    }
+    if unique_ids.is_empty() {
+        return Err(AppError::InvalidState(
+            "Select at least one meeting to export.".into(),
+        ));
+    }
+    let normalized = format.trim().to_ascii_lowercase();
+    if !matches!(normalized.as_str(), "markdown" | "md" | "html") {
+        return Err(AppError::InvalidState(format!(
+            "Unsupported bundle export format: {normalized}"
+        )));
+    }
+
+    let mut meetings = Vec::with_capacity(unique_ids.len());
+    for id in &unique_ids {
+        meetings.push(state.db.get_meeting(id)?);
+    }
+
+    const ALLOWED_EXTS: &[&str] = &["zip"];
+    let stamp = chrono::Local::now().format("%Y%m%d");
+    let default_name = format!("folio-export-{stamp}.zip");
+    let rx = open_export_save_dialog(&app, &window, &default_name, "ZIP Archive", ALLOWED_EXTS);
+    let Some(dest) = await_export_save_dialog(rx).await? else {
+        return Ok(None);
+    };
+    let count = crate::export::write_validated_meetings_zip(
+        &meetings,
+        &dest,
+        &normalized,
+        include_transcript.unwrap_or(true),
+    )?;
+    Ok(Some(count))
+}
+
 fn open_folder_pick_dialog(
     app: &AppHandle,
     window: &tauri::Window,

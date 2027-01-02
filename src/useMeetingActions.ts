@@ -345,11 +345,116 @@ export function useMeetingActions({
     setSettings(await api.updateSettings({ onboarding_completed: "true" }));
   };
 
+  const handleTogglePin = useCallback(
+    async (meetingId: string, pinned: boolean) => {
+      try {
+        const updated = await api.setMeetingPinned(meetingId, pinned);
+        if (activeMeetingIdRef.current === meetingId) {
+          setActiveMeeting(updated);
+        }
+        await refreshMeetings();
+        pushToast("info", pinned ? "Pinned meeting." : "Unpinned meeting.");
+      } catch (e) {
+        pushToast("error", String(e));
+      }
+    },
+    [activeMeetingIdRef, refreshMeetings, setActiveMeeting, pushToast]
+  );
+
+  const handleBulkMoveToFolder = useCallback(
+    async (ids: string[], folderId: string | null) => {
+      try {
+        const count = await api.bulkMoveMeetingsToFolder(ids, folderId);
+        if (activeMeetingIdRef.current && ids.includes(activeMeetingIdRef.current)) {
+          setActiveMeeting((prev) => (prev ? { ...prev, folderId } : prev));
+        }
+        await refreshMeetings();
+        pushToast(
+          "success",
+          `Moved ${count} ${count === 1 ? "meeting" : "meetings"}.`
+        );
+      } catch (e) {
+        pushToast("error", String(e));
+      }
+    },
+    [activeMeetingIdRef, refreshMeetings, setActiveMeeting, pushToast]
+  );
+
+  const handleBulkAddTag = useCallback(
+    async (ids: string[], tag: string) => {
+      try {
+        const count = await api.bulkAddTagToMeetings(ids, tag);
+        if (activeMeetingIdRef.current && ids.includes(activeMeetingIdRef.current)) {
+          const refreshed = await api.getMeeting(activeMeetingIdRef.current);
+          if (activeMeetingIdRef.current === refreshed.id) {
+            setActiveMeeting(refreshed);
+          }
+        }
+        await refreshMeetings();
+        pushToast(
+          "success",
+          count === 0
+            ? "Selected meetings already have that tag."
+            : `Tagged ${count} ${count === 1 ? "meeting" : "meetings"} with #${tag.trim().toLowerCase()}.`
+        );
+      } catch (e) {
+        pushToast("error", String(e));
+      }
+    },
+    [activeMeetingIdRef, refreshMeetings, setActiveMeeting, pushToast]
+  );
+
+  const handleBulkDeleteMeetings = useCallback(
+    async (ids: string[]) => {
+      try {
+        const count = await api.bulkDeleteMeetings(ids);
+        const list = await refreshMeetings();
+        if (activeMeetingIdRef.current && ids.includes(activeMeetingIdRef.current)) {
+          setPlaybackTimeMs(null);
+          setIsAudioPlaying(false);
+          if (list.length > 0) await selectMeeting(list[0].id);
+          else setActiveMeeting(null);
+        }
+        pushToast(
+          "info",
+          `Deleted ${count} ${count === 1 ? "meeting" : "meetings"}.`
+        );
+      } catch (e) {
+        pushToast("error", String(e));
+      }
+    },
+    [activeMeetingIdRef, refreshMeetings, selectMeeting, setActiveMeeting, setIsAudioPlaying, setPlaybackTimeMs, pushToast]
+  );
+
+  const handlePrepCalendarEvent = useCallback(
+    async (eventId: string, folderId?: string | null) => {
+      try {
+        const meeting = await api.createMeetingFromCalendarEvent(
+          eventId,
+          folderId && folderId !== "__unfiled__" ? folderId : null
+        );
+        await refreshMeetings();
+        setPlaybackTimeMs(null);
+        setIsAudioPlaying(false);
+        setActiveMeeting(meeting);
+        setIsDrawerOpen(true);
+      } catch (e) {
+        pushToast("error", String(e));
+      }
+    },
+    [refreshMeetings, setActiveMeeting, setIsAudioPlaying, setIsDrawerOpen, setPlaybackTimeMs, pushToast]
+  );
+
   return {
     handleNewMeeting,
     handleImportAudio,
     handleConfirmDeleteMeeting,
     handleUpdateMeeting,
+    handleTogglePin,
+    handleBulkMoveToFolder,
+    handleBulkAddTag,
+    handleBulkDeleteMeetings,
+    handlePrepCalendarEvent,
     handleRenameSpeaker,
     handleDismissSpeakerSuggestion,
     handleAddSpeaker,

@@ -25,6 +25,7 @@ pub struct MeetingSummary {
     pub speaker_count: i64,
     pub tags: Vec<String>,
     pub folder_id: Option<String>,
+    pub is_pinned: bool,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -82,6 +83,7 @@ pub struct MeetingDetail {
     pub source_type: String,
     pub tags: Vec<String>,
     pub folder_id: Option<String>,
+    pub is_pinned: bool,
     pub speakers: Vec<Speaker>,
     pub segments: Vec<TranscriptSegment>,
     pub qa_messages: Vec<QaMessage>,
@@ -257,6 +259,7 @@ fn map_meeting_summary(r: &rusqlite::Row<'_>) -> rusqlite::Result<MeetingSummary
         speaker_count: r.get(10)?,
         tags,
         folder_id: r.get(12)?,
+        is_pinned: r.get::<_, i64>(13)? != 0,
     })
 }
 
@@ -310,9 +313,9 @@ impl Database {
                 SELECT m.id, m.title, m.created_at, m.updated_at, m.duration_secs, m.status, m.local_only,
                        m.source_type, m.enhanced_notes, m.manual_notes,
                        (SELECT COUNT(*) FROM speakers s WHERE s.meeting_id = m.id) as speaker_count,
-                       m.tags, m.folder_id
+                       m.tags, m.folder_id, m.is_pinned
                 FROM meetings m
-                ORDER BY m.created_at DESC
+                ORDER BY m.is_pinned DESC, m.created_at DESC
             "#;
 
             let mut results = Vec::new();
@@ -349,7 +352,7 @@ impl Database {
                         SELECT m.id, m.title, m.created_at, m.updated_at, m.duration_secs, m.status, m.local_only,
                                m.source_type, m.enhanced_notes, m.manual_notes,
                                (SELECT COUNT(*) FROM speakers s WHERE s.meeting_id = m.id) as speaker_count,
-                               m.tags, m.folder_id
+                               m.tags, m.folder_id, m.is_pinned
                         FROM meetings m
                         JOIN meetings_fts f ON f.meeting_id = m.id
                         WHERE meetings_fts MATCH ?1
@@ -373,7 +376,7 @@ impl Database {
                 .query_row(
                     "SELECT id, title, created_at, updated_at, duration_secs, status, audio_path, local_only,
                             language, summary_language, template_id, manual_notes, enhanced_notes, source_type, tags,
-                            calendar_event_id, folder_id
+                            calendar_event_id, folder_id, is_pinned
                      FROM meetings WHERE id = ?1",
                     params![id],
                     |r| {
@@ -396,6 +399,7 @@ impl Database {
                             source_type: r.get(13)?,
                             tags,
                             folder_id: r.get(16)?,
+                            is_pinned: r.get::<_, i64>(17)? != 0,
                             speakers: Vec::new(),
                             segments: Vec::new(),
                             qa_messages: Vec::new(),
@@ -655,6 +659,148 @@ impl Database {
             conn.execute("DELETE FROM chunks_fts WHERE meeting_id = ?1", params![id])?;
             conn.execute("DELETE FROM meetings WHERE id = ?1", params![id])?;
             Ok(audio_path)
+        })
+    }
+
+    pub fn set_meeting_pinned(&self, id: &str, pinned: bool) -> AppResult<MeetingDetail> {
+        self.with_write(|conn| {
+            let updated = conn.execute(
+                "UPDATE meetings SET is_pinned = ?1 WHERE id = ?2",
+                params![if pinned { 1 } else { 0 }, id],
+            )?;
+            if updated == 0 {
+                return Err(AppError::NotFound(format!("Meeting {id} not found")));
+            }
+            Ok(())
+        })?;
+        self.get_meeting(id)
+    }
+
+    pub fn bulk_set_meetings_folder(
+        &self,
+        ids: &[String],
+        folder_id: Option<&str>,
+    ) -> AppResult<usize> {
+        let unique_ids: BTreeSet<String> = ids
+            .iter()
+            .map(|id| id.trim())
+            .filter(|id| !id.is_empty())
+            .map(ToOwned::to_owned)
+            .collect();
+        if unique_ids.is_empty() {
+            return Ok(0);
+        }
+        let now = Utc::now().to_rfc3339();
+        let clean_folder = folder_id.map(str::trim).filter(|s| !s.is_empty());
+        self.with_write(|conn| {
+            let tx = conn.transaction()?;
+            if let Some(fid) = clean_folder {
+                let exists: Option<String> = tx
+                    .query_row("SELECT id FROM folders WHERE id = ?1", params![fid], |r| {
+                        r.get(0)
+                    })
+                    .optional()?;
+                if exists.is_none() {
+                    return Err(AppError::NotFound(format!("Folder {fid} not found")));
+                }
+            }
+            let mut updated = 0usize;
+            for id in &unique_ids {
+                updated += tx.execute(
+                    "UPDATE meetings SET folder_id = ?1, updated_at = ?2 WHERE id = ?3",
+                    params![clean_folder, now, id],
+                )?;
+            }
+            tx.commit()?;
+            Ok(updated)
+        })
+    }
+
+    pub fn bulk_add_tag_to_meetings(&self, ids: &[String], tag: &str) -> AppResult<usize> {
+        let normalized = normalize_tags(vec![tag.to_string()]);
+        let Some(clean_tag) = normalized.into_iter().next() else {
+            return Err(AppError::InvalidState("Tag cannot be empty.".into()));
+        };
+        let unique_ids: BTreeSet<String> = ids
+            .iter()
+            .map(|id| id.trim())
+            .filter(|id| !id.is_empty())
+            .map(ToOwned::to_owned)
+            .collect();
+        if unique_ids.is_empty() {
+            return Ok(0);
+        }
+        let now = Utc::now().to_rfc3339();
+        self.with_write(|conn| {
+            let tx = conn.transaction()?;
+            let mut updated = 0usize;
+            for id in &unique_ids {
+                let existing_json: Option<String> = tx
+                    .query_row(
+                        "SELECT tags FROM meetings WHERE id = ?1",
+                        params![id],
+                        |r| r.get(0),
+                    )
+                    .optional()?;
+                let Some(tags_json) = existing_json else {
+                    continue;
+                };
+                let mut tags: Vec<String> = serde_json::from_str(&tags_json).unwrap_or_default();
+                if tags.iter().any(|t| t == &clean_tag) || tags.len() >= 20 {
+                    continue;
+                }
+                tags.push(clean_tag.clone());
+                let next_json = serde_json::to_string(&normalize_tags(tags))?;
+                tx.execute(
+                    "UPDATE meetings SET tags = ?1, updated_at = ?2 WHERE id = ?3",
+                    params![next_json, now, id],
+                )?;
+                rebuild_fts_conn(&tx, id)?;
+                updated += 1;
+            }
+            tx.commit()?;
+            Ok(updated)
+        })
+    }
+
+    pub fn bulk_delete_meetings(&self, ids: &[String]) -> AppResult<(usize, Vec<String>)> {
+        let unique_ids: BTreeSet<String> = ids
+            .iter()
+            .map(|id| id.trim())
+            .filter(|id| !id.is_empty())
+            .map(ToOwned::to_owned)
+            .collect();
+        if unique_ids.is_empty() {
+            return Ok((0, Vec::new()));
+        }
+        self.with_write(|conn| {
+            let tx = conn.transaction()?;
+            let mut audio_paths = Vec::new();
+            let mut deleted = 0usize;
+            for id in &unique_ids {
+                let audio_path: Option<String> = tx
+                    .query_row(
+                        "SELECT audio_path FROM meetings WHERE id = ?1",
+                        params![id],
+                        |r| r.get(0),
+                    )
+                    .optional()?
+                    .flatten();
+                tx.execute(
+                    "DELETE FROM meetings_fts WHERE meeting_id = ?1",
+                    params![id],
+                )?;
+                tx.execute("DELETE FROM chunks_fts WHERE meeting_id = ?1", params![id])?;
+                let count = tx.execute("DELETE FROM meetings WHERE id = ?1", params![id])?;
+                if count > 0 {
+                    deleted += count;
+                    if let Some(p) = audio_path {
+                        audio_paths.push(p);
+                    }
+                }
+            }
+            tx.commit()?;
+            Ok((deleted, audio_paths))
         })
     }
 

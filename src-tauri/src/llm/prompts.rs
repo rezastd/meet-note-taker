@@ -558,6 +558,7 @@ mod tests {
             source_type: "live".into(),
             tags: vec![],
             folder_id: None,
+            is_pinned: false,
             speakers: vec![Speaker {
                 id: "s1".into(),
                 meeting_id: "m1".into(),
@@ -642,6 +643,7 @@ mod tests {
             source_type: "live".into(),
             tags: vec![],
             folder_id: None,
+            is_pinned: false,
             speakers: vec![Speaker {
                 id: "s1".into(),
                 meeting_id: "m1".into(),

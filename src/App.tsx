@@ -2,6 +2,7 @@ import { Suspense, lazy, useCallback, useEffect, useRef, useState } from "react"
 import { api } from "./lib";
 import type {
   AppSettings,
+  CalendarEvent,
   Folder,
   MeetingDetail,
   MeetingSummary,
@@ -39,6 +40,9 @@ const OnboardingWizard = lazy(() =>
 );
 const SettingsModal = lazy(() =>
   import("./components/SettingsModal").then((m) => ({ default: m.SettingsModal }))
+);
+const ShortcutsModal = lazy(() =>
+  import("./components/ShortcutsModal").then((m) => ({ default: m.ShortcutsModal }))
 );
 const MeetingPrintSheet = lazy(() =>
   import("./components/workspace/MeetingPrintSheet").then((m) => ({
@@ -79,54 +83,67 @@ function AppOverlays({
   detectedApp,
   toasts,
   pendingDeleteMeeting,
+  pendingBulkDeleteIds,
   settings,
   templates,
   syncTargets,
   showSettings,
   settingsInitialTab,
   showModels,
+  showShortcuts,
   activeRecordingLocalOnly,
   onStartRecordingFromBanner,
   onDismissBanner,
   onDismissToast,
   onConfirmDelete,
   onCancelDelete,
+  onConfirmBulkDelete,
+  onCancelBulkDelete,
   onCloseSettings,
   onSettingsUpdated,
   onTemplatesUpdated,
   onSyncTargetsUpdated,
   onCompleteOnboarding,
   onOpenSettings,
+  onOpenHotkeySettings,
   onCloseModels,
+  onCloseShortcuts,
   updater,
 }: {
   detectedApp: string | null;
   toasts: ToastItem[];
   pendingDeleteMeeting: MeetingSummary | null;
+  pendingBulkDeleteIds: string[] | null;
   settings: AppSettings | null;
   templates: Template[];
   syncTargets: SyncTarget[];
   showSettings: boolean;
   settingsInitialTab: SettingsTabId;
   showModels: boolean;
+  showShortcuts: boolean;
   activeRecordingLocalOnly: boolean;
   onStartRecordingFromBanner: () => void;
   onDismissBanner: () => void;
   onDismissToast: (id: string) => void;
   onConfirmDelete: () => void;
   onCancelDelete: () => void;
+  onConfirmBulkDelete: () => void;
+  onCancelBulkDelete: () => void;
   onCloseSettings: () => void;
   onSettingsUpdated: (s: AppSettings) => void;
   onTemplatesUpdated: (t: Template[]) => void;
   onSyncTargetsUpdated: (targets: SyncTarget[]) => void;
   onCompleteOnboarding: () => Promise<void>;
   onOpenSettings: () => void;
+  onOpenHotkeySettings: () => void;
   onCloseModels: () => void;
+  onCloseShortcuts: () => void;
   updater: UseUpdaterReturn;
 }) {
   const deleteDescription = pendingDeleteMeeting
     ? `Permanently delete "${pendingDeleteMeeting.title}", including its notes, transcript, and saved audio recording? This cannot be undone.`
     : "";
+  const bulkCount = pendingBulkDeleteIds?.length ?? 0;
 
   return (
     <>
@@ -150,6 +167,16 @@ function AppOverlays({
         destructive={true}
         onConfirm={onConfirmDelete}
         onCancel={onCancelDelete}
+      />
+
+      <ConfirmDialog
+        isOpen={bulkCount > 0}
+        title={`Delete ${bulkCount} ${bulkCount === 1 ? "meeting" : "meetings"}?`}
+        description="Permanently delete the selected meetings, including their notes, transcripts, and saved audio recordings? This cannot be undone."
+        confirmLabel={`Delete ${bulkCount}`}
+        destructive={true}
+        onConfirm={onConfirmBulkDelete}
+        onCancel={onCancelBulkDelete}
       />
 
       <Suspense fallback={null}>
@@ -181,6 +208,14 @@ function AppOverlays({
         )}
 
         {showModels && <ModelManagerModal isOpen={showModels} onClose={onCloseModels} />}
+        {showShortcuts && (
+          <ShortcutsModal
+            isOpen={showShortcuts}
+            settings={settings}
+            onClose={onCloseShortcuts}
+            onOpenHotkeySettings={onOpenHotkeySettings}
+          />
+        )}
       </Suspense>
     </>
   );
@@ -218,7 +253,10 @@ export function App() {
   const [showSettings, setShowSettings] = useState(false);
   const [settingsInitialTab, setSettingsInitialTab] = useState<SettingsTabId>("providers");
   const [showModels, setShowModels] = useState(false);
+  const [showShortcuts, setShowShortcuts] = useState(false);
+  const [upcomingEvents, setUpcomingEvents] = useState<CalendarEvent[]>([]);
   const [pendingDeleteMeeting, setPendingDeleteMeeting] = useState<MeetingSummary | null>(null);
+  const [pendingBulkDeleteIds, setPendingBulkDeleteIds] = useState<string[] | null>(null);
 
   const audioRef = useRef<HTMLAudioElement | null>(null);
   const activeMeetingIdRef = useRef<string | null>(null);
@@ -229,10 +267,41 @@ export function App() {
   }, [activeId]);
 
   useEffect(() => {
+    if (showSettings) return;
+    let cancelled = false;
+    api
+      .listCalendarEvents()
+      .then((events) => {
+        if (!cancelled) setUpcomingEvents(events);
+      })
+      .catch(() => {
+        // Upcoming calendar strip is best-effort.
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [showSettings]);
+
+  useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
       if ((e.metaKey || e.ctrlKey) && !e.shiftKey && !e.altKey && e.key.toLowerCase() === "k") {
         e.preventDefault();
         setShowCommandPalette((prev) => !prev);
+        return;
+      }
+      if (!e.metaKey && !e.ctrlKey && !e.altKey && e.key === "?") {
+        const target = e.target as HTMLElement | null;
+        const tag = target?.tagName;
+        if (
+          tag === "INPUT" ||
+          tag === "TEXTAREA" ||
+          tag === "SELECT" ||
+          target?.isContentEditable
+        ) {
+          return;
+        }
+        e.preventDefault();
+        setShowShortcuts((prev) => !prev);
       }
     };
     window.addEventListener("keydown", onKeyDown);
@@ -673,6 +742,39 @@ export function App() {
   const handleToggleCallPill = useCallback(() => {
     void api.toggleCallPill().catch((e) => pushToast("error", String(e)));
   }, [pushToast]);
+  const handleExportFolder = useCallback(
+    (folderId: string) => {
+      const ids = meetings.filter((m) => m.folderId === folderId).map((m) => m.id);
+      void exports.handleExportBundle(ids, "markdown");
+    },
+    [meetings, exports]
+  );
+  const handlePrepEvent = useCallback(
+    async (eventId: string) => {
+      setWorkspaceMode("meetings");
+      await meetingActions.handlePrepCalendarEvent(eventId, selectedFolderId);
+    },
+    [meetingActions, selectedFolderId]
+  );
+  const handleConfirmBulkDelete = useCallback(() => {
+    const ids = pendingBulkDeleteIds;
+    if (!ids || ids.length === 0) return;
+    setPendingBulkDeleteIds(null);
+    void meetingActions.handleBulkDeleteMeetings(ids);
+  }, [pendingBulkDeleteIds, meetingActions]);
+  const visibleMeetingIds = meetings
+    .filter((m) => {
+      if (selectedFolderId === "__unfiled__") {
+        if (m.folderId) return false;
+      } else if (selectedFolderId && m.folderId !== selectedFolderId) {
+        return false;
+      }
+      if (selectedTag && !m.tags.includes(selectedTag)) {
+        return false;
+      }
+      return true;
+    })
+    .map((m) => m.id);
 
   return (
     <div className="h-dvh w-full flex overflow-hidden relative">
@@ -687,6 +789,14 @@ export function App() {
         onSelectFolder={setSelectedFolderId}
         onUpsertFolder={handleUpsertFolder}
         onDeleteFolder={handleDeleteFolder}
+        onExportFolder={handleExportFolder}
+        onTogglePin={meetingActions.handleTogglePin}
+        onBulkMoveToFolder={meetingActions.handleBulkMoveToFolder}
+        onBulkAddTag={meetingActions.handleBulkAddTag}
+        onBulkExportBundle={exports.handleExportBundle}
+        onRequestBulkDelete={setPendingBulkDeleteIds}
+        upcomingEvents={upcomingEvents}
+        onPrepCalendarEvent={handlePrepEvent}
         activeMeetingId={activeId}
         recordingMeetingId={recording.recordingMeetingId}
         searchQuery={searchQuery}
@@ -710,6 +820,7 @@ export function App() {
         onRequestDeleteMeeting={setPendingDeleteMeeting}
         onOpenModels={() => setShowModels(true)}
         onOpenSettings={() => openSettingsTab("providers")}
+        onOpenShortcuts={() => setShowShortcuts(true)}
         strictLocalOnly={prefs.strictLocalOnly}
         overdueActionCount={overdueActionCount}
       />
@@ -758,6 +869,7 @@ export function App() {
               void meetingActions.handleAddPlaybackBookmark(timestampMs)
             }
             onRestoreRevision={handleRestoreRevision}
+            onTogglePin={meetingActions.handleTogglePin}
             currentTimestampSecs={currentTimestampSecs}
             syncTargets={syncTargets}
             syncStates={activeSyncStates}
@@ -824,6 +936,8 @@ export function App() {
           onImportAudio={() => void importQueue.openImportDialog()}
           onNewMeeting={() => void handleNewMeeting()}
           onOpenMeeting={(id) => void selectMeeting(id)}
+          upcomingEvents={upcomingEvents}
+          onPrepCalendarEvent={handlePrepEvent}
         />
       )}
 
@@ -879,14 +993,17 @@ export function App() {
             onClose={() => setShowCommandPalette(false)}
             meetings={meetings}
             folders={folders}
+            upcomingEvents={upcomingEvents}
             hasActiveMeeting={activeMeeting !== null}
             hasActiveTranscript={(activeMeeting?.segments.length ?? 0) > 0}
             activeMeetingLocalOnly={activeMeeting?.localOnly ?? false}
+            activeMeetingPinned={activeMeeting?.isPinned ?? false}
             isRecording={recording.isRecording}
             isPaused={recording.isPaused}
             semanticSearchEnabled={semanticSearchEnabled}
             onSelectMeeting={(id) => void selectMeeting(id)}
             onSelectFolder={setSelectedFolderId}
+            onPrepCalendarEvent={(eventId) => void handlePrepEvent(eventId)}
             onOpenActionItems={() => setWorkspaceMode("actions")}
             onNewMeeting={() => void handleNewMeeting()}
             onImportAudio={() => void importQueue.openImportDialog()}
@@ -906,10 +1023,16 @@ export function App() {
                 void llm.handleEnhanceNotes(activeMeeting.templateId);
               }
             }}
+            onTogglePin={() => {
+              if (activeMeeting) {
+                void meetingActions.handleTogglePin(activeMeeting.id, !activeMeeting.isPinned);
+              }
+            }}
             onCopyMarkdown={() => void exports.handleCopyMarkdown()}
             onExportMarkdown={() => void exports.handleExportMarkdown()}
             onExportHtml={() => void exports.handleExportHtml()}
             onExportTranscript={(format) => void exports.handleExportTranscript(format)}
+            onExportBundle={(format) => void exports.handleExportBundle(visibleMeetingIds, format)}
             onPrintMeeting={exports.handlePrintMeeting}
             onToggleLocalOnly={() => {
               if (activeMeeting) {
@@ -920,6 +1043,7 @@ export function App() {
             }}
             onOpenSettings={() => openSettingsTab("providers")}
             onOpenModels={() => setShowModels(true)}
+            onOpenShortcuts={() => setShowShortcuts(true)}
           />
         )}
 
@@ -930,25 +1054,31 @@ export function App() {
         detectedApp={recording.detectedApp}
         toasts={toasts}
         pendingDeleteMeeting={pendingDeleteMeeting}
+        pendingBulkDeleteIds={pendingBulkDeleteIds}
         settings={settings}
         templates={templates}
         syncTargets={syncTargets}
         showSettings={showSettings}
         settingsInitialTab={settingsInitialTab}
         showModels={showModels}
+        showShortcuts={showShortcuts}
         activeRecordingLocalOnly={activeRecordingLocalOnly}
         onStartRecordingFromBanner={() => void handleStartRecordingAndFocus(true)}
         onDismissBanner={() => recording.setDetectedApp(null)}
         onDismissToast={dismissToast}
         onConfirmDelete={meetingActions.handleConfirmDeleteMeeting}
         onCancelDelete={() => setPendingDeleteMeeting(null)}
+        onConfirmBulkDelete={handleConfirmBulkDelete}
+        onCancelBulkDelete={() => setPendingBulkDeleteIds(null)}
         onCloseSettings={() => setShowSettings(false)}
         onSettingsUpdated={setSettings}
         onTemplatesUpdated={setTemplates}
         onSyncTargetsUpdated={setSyncTargets}
         onCompleteOnboarding={meetingActions.completeOnboarding}
         onOpenSettings={() => openSettingsTab("providers")}
+        onOpenHotkeySettings={() => openSettingsTab("audio")}
         onCloseModels={() => setShowModels(false)}
+        onCloseShortcuts={() => setShowShortcuts(false)}
         updater={updater}
       />
     </div>

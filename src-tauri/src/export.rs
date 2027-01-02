@@ -366,6 +366,16 @@ fn create_export_temp_file(parent: &Path) -> AppResult<(PathBuf, std::fs::File)>
     Ok((tmp_path, file))
 }
 
+fn rename_export_temp(tmp_path: &Path, validated: &Path) -> AppResult<()> {
+    ensure_safe_export_target_entry(validated)?;
+    #[cfg(windows)]
+    if matches!(std::fs::symlink_metadata(validated), Ok(meta) if meta.file_type().is_file()) {
+        std::fs::remove_file(validated)?;
+    }
+    std::fs::rename(tmp_path, validated)?;
+    Ok(())
+}
+
 /// Validates `path` against `allowed_exts`, writes `bytes` to a sibling temp file
 /// created with `create_new(true)`, re-checks the destination entry, and atomically renames.
 pub fn write_validated_export_file(
@@ -382,8 +392,7 @@ pub fn write_validated_export_file(
         tmp_file.write_all(bytes)?;
         tmp_file.flush()?;
         drop(tmp_file);
-        ensure_safe_export_target_entry(&validated)?;
-        std::fs::rename(&tmp_path, &validated)?;
+        rename_export_temp(&tmp_path, &validated)?;
         Ok(())
     })();
     if let Err(err) = write_res {
@@ -418,8 +427,7 @@ pub fn copy_validated_export_file(
         std::io::copy(&mut reader, &mut tmp_file)?;
         tmp_file.flush()?;
         drop(tmp_file);
-        ensure_safe_export_target_entry(&validated)?;
-        std::fs::rename(&tmp_path, &validated)?;
+        rename_export_temp(&tmp_path, &validated)?;
         Ok(())
     })();
     if let Err(err) = copy_res {
@@ -427,6 +435,73 @@ pub fn copy_validated_export_file(
         return Err(err);
     }
     Ok(validated)
+}
+
+/// Writes a batch ZIP archive of Markdown or HTML meeting exports using a
+/// validated destination path, exclusive temp file creation, and atomic rename.
+pub fn write_validated_meetings_zip(
+    meetings: &[MeetingDetail],
+    dest: &Path,
+    format: &str,
+    include_transcript: bool,
+) -> AppResult<usize> {
+    if meetings.is_empty() {
+        return Err(AppError::InvalidState(
+            "Select at least one meeting to export.".into(),
+        ));
+    }
+    let normalized = format.trim().to_ascii_lowercase();
+    let ext = match normalized.as_str() {
+        "markdown" | "md" => "md",
+        "html" => "html",
+        other => {
+            return Err(AppError::InvalidState(format!(
+                "Unsupported batch export format: {other}"
+            )))
+        }
+    };
+    let validated = validate_export_target_path(dest, &["zip"])?;
+    let parent = validated.parent().ok_or_else(|| {
+        AppError::InvalidState("Export destination must include a directory.".into())
+    })?;
+    let (tmp_path, tmp_file) = create_export_temp_file(parent)?;
+    let zip_res = (|| -> AppResult<()> {
+        let options = zip::write::SimpleFileOptions::default()
+            .compression_method(zip::CompressionMethod::Deflated);
+        let mut writer = zip::ZipWriter::new(tmp_file);
+        let mut used_names = std::collections::HashSet::<String>::new();
+        for meeting in meetings {
+            let date_prefix = DateTime::parse_from_rfc3339(&meeting.created_at)
+                .map(|dt| dt.format("%Y-%m-%d").to_string())
+                .unwrap_or_else(|_| chrono::Local::now().format("%Y-%m-%d").to_string());
+            let base = format!("{date_prefix} {}", sanitize_filename(&meeting.title));
+            let mut file_name = format!("{base}.{ext}");
+            let mut counter = 2usize;
+            while !used_names.insert(file_name.to_ascii_lowercase()) {
+                file_name = format!("{base} ({counter}).{ext}");
+                counter += 1;
+            }
+            let content = if ext == "html" {
+                render_meeting_html(meeting, include_transcript)
+            } else {
+                render_meeting_markdown(meeting)
+            };
+            writer
+                .start_file(&file_name, options)
+                .map_err(|e| AppError::Io(std::io::Error::other(e.to_string())))?;
+            writer.write_all(content.as_bytes())?;
+        }
+        writer
+            .finish()
+            .map_err(|e| AppError::Io(std::io::Error::other(e.to_string())))?;
+        rename_export_temp(&tmp_path, &validated)?;
+        Ok(())
+    })();
+    if let Err(err) = zip_res {
+        let _ = std::fs::remove_file(&tmp_path);
+        return Err(err);
+    }
+    Ok(meetings.len())
 }
 
 pub fn obsidian_note_path(created_at: &str, title: &str, vault_dir: &str) -> PathBuf {
@@ -1213,6 +1288,7 @@ mod tests {
             source_type: "live".into(),
             tags: vec!["eng".into()],
             folder_id: None,
+            is_pinned: false,
             speakers: vec![Speaker {
                 id: "s1".into(),
                 meeting_id: "m1".into(),
@@ -1268,6 +1344,7 @@ mod tests {
             source_type: "live".into(),
             tags: vec![],
             folder_id: None,
+            is_pinned: false,
             speakers: vec![],
             segments: vec![],
             qa_messages: vec![],
@@ -1316,6 +1393,7 @@ mod tests {
             source_type: "live".into(),
             tags: vec![],
             folder_id: None,
+            is_pinned: false,
             speakers: vec![],
             segments: vec![],
             qa_messages: vec![],
@@ -1413,6 +1491,7 @@ mod tests {
             source_type: "live".into(),
             tags: vec!["eng".into()],
             folder_id: None,
+            is_pinned: false,
             speakers: vec![Speaker {
                 id: "s1".into(),
                 meeting_id: "m1".into(),
@@ -1511,6 +1590,7 @@ mod tests {
             source_type: "live".into(),
             tags: vec![],
             folder_id: None,
+            is_pinned: false,
             speakers: vec![Speaker {
                 id: "s1".into(),
                 meeting_id: "m1".into(),
@@ -1702,6 +1782,120 @@ mod tests {
             let link = dir.join("link.wav");
             symlink(&victim, &link).unwrap();
             assert!(copy_validated_export_file(&src, &link, &["wav"]).is_err());
+            assert_eq!(std::fs::read(&victim).unwrap(), b"keep");
+        }
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn writes_validated_meetings_zip_deduping_names_and_rejecting_bad_targets() {
+        use std::io::Read;
+
+        let dir = make_temp_export_dir("zip-bundle");
+        let make_meeting = |id: &str, title: &str, notes: &str| MeetingDetail {
+            id: id.into(),
+            title: title.into(),
+            created_at: "2026-12-16T10:00:00Z".into(),
+            updated_at: "2026-12-16T10:30:00Z".into(),
+            duration_secs: 90,
+            status: "ready".into(),
+            audio_path: None,
+            local_only: true,
+            language: "auto".into(),
+            summary_language: "same".into(),
+            template_id: "tpl-general".into(),
+            manual_notes: notes.into(),
+            enhanced_notes: format!("## Summary\n{notes}"),
+            source_type: "live".into(),
+            tags: vec!["eng".into()],
+            folder_id: None,
+            is_pinned: true,
+            speakers: vec![],
+            segments: vec![TranscriptSegment {
+                id: format!("seg-{id}"),
+                meeting_id: id.into(),
+                channel: "mic".into(),
+                speaker_key: "you".into(),
+                start_ms: 1_000,
+                end_ms: 2_000,
+                text: format!("Spoken in {id}"),
+                is_final: true,
+                pass: "final".into(),
+            }],
+            qa_messages: vec![],
+            action_items: vec![],
+            calendar_event_id: None,
+            bookmarks: vec![],
+        };
+
+        let meetings = vec![
+            make_meeting("m1", "Weekly Sync", "First meeting notes"),
+            make_meeting("m2", "Weekly Sync", "Second meeting notes"),
+        ];
+
+        // Markdown zip with duplicate-title disambiguation
+        let md_zip = dir.join("notes-md.zip");
+        let count = write_validated_meetings_zip(&meetings, &md_zip, "markdown", true).unwrap();
+        assert_eq!(count, 2);
+        {
+            let file = std::fs::File::open(&md_zip).unwrap();
+            let mut archive = zip::ZipArchive::new(file).unwrap();
+            assert_eq!(archive.len(), 2);
+            let mut names = Vec::new();
+            let mut contents = Vec::new();
+            for i in 0..archive.len() {
+                let mut entry = archive.by_index(i).unwrap();
+                names.push(entry.name().to_string());
+                let mut body = String::new();
+                entry.read_to_string(&mut body).unwrap();
+                contents.push(body);
+            }
+            assert_eq!(
+                names,
+                vec!["2026-12-16 Weekly Sync.md", "2026-12-16 Weekly Sync (2).md"]
+            );
+            assert!(contents[0].contains("First meeting notes"));
+            assert!(contents[1].contains("Second meeting notes"));
+        }
+
+        // HTML zip respecting include_transcript = false
+        let html_zip = dir.join("notes-html.zip");
+        assert_eq!(
+            write_validated_meetings_zip(&meetings, &html_zip, "html", false).unwrap(),
+            2
+        );
+        {
+            let file = std::fs::File::open(&html_zip).unwrap();
+            let mut archive = zip::ZipArchive::new(file).unwrap();
+            let mut entry = archive.by_name("2026-12-16 Weekly Sync.html").unwrap();
+            let mut body = String::new();
+            entry.read_to_string(&mut body).unwrap();
+            assert!(body.contains("First meeting notes"));
+            assert!(!body.contains("Spoken in m1"));
+        }
+
+        // Bad extension, traversal, and empty input rejected
+        let bad_ext = dir.join("bundle.md");
+        assert!(write_validated_meetings_zip(&meetings, &bad_ext, "markdown", true).is_err());
+        assert!(!bad_ext.exists());
+
+        let sub = dir.join("sub");
+        std::fs::create_dir_all(&sub).unwrap();
+        let traversal = sub.join("..").join("escape.zip");
+        assert!(write_validated_meetings_zip(&meetings, &traversal, "markdown", true).is_err());
+        assert!(
+            write_validated_meetings_zip(&[], &dir.join("empty.zip"), "markdown", true).is_err()
+        );
+
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::symlink;
+            let victim = dir.join("victim.zip");
+            std::fs::write(&victim, b"keep").unwrap();
+            let link = dir.join("link.zip");
+            symlink(&victim, &link).unwrap();
+            assert!(write_validated_meetings_zip(&meetings, &link, "markdown", true).is_err());
             assert_eq!(std::fs::read(&victim).unwrap(), b"keep");
         }
 

@@ -38,4 +38,24 @@ describe("EmptyWorkspace upcoming strip", () => {
     // Demo api seeds two events; the strip heading proves the fetch ran.
     expect(await screen.findByText("Upcoming")).toBeTruthy();
   });
+
+  it("triggers onPrepCalendarEvent from the Prep note button", async () => {
+    const onPrepCalendarEvent = vi.fn().mockResolvedValue(undefined);
+    render(
+      <EmptyWorkspace
+        isSidebarOpen
+        onOpenSidebar={vi.fn()}
+        onStartRecording={vi.fn()}
+        onImportAudio={vi.fn()}
+        onNewMeeting={vi.fn()}
+        onPrepCalendarEvent={onPrepCalendarEvent}
+      />,
+    );
+
+    const prepBtn = await screen.findByRole("button", {
+      name: "Prep note for Design Review with Elena",
+    });
+    fireEvent.click(prepBtn);
+    expect(onPrepCalendarEvent).toHaveBeenCalledWith("mock-cal-1");
+  });
 });
