@@ -18,6 +18,7 @@ pub use action_items::{
     ActionItem, ActionItemDraft, ActionItemInput, ActionItemPatch, ActionItemWithMeeting,
 };
 pub use bookmarks::MeetingBookmark;
+pub(crate) use calendar::{format_attendee, is_plausible_email, split_attendee};
 pub use calendar::{CalendarEvent, CalendarEventInput};
 pub use chunks::{ChunkDraft, ChunkHit, LibraryCitation, LibraryQaMessage};
 pub use folders::Folder;

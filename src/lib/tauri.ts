@@ -10,6 +10,7 @@ import type {
   AudioDeviceInfo,
   BackupManifest,
   CalendarEvent,
+  EmailDraft,
   Folder,
   GlossaryTerm,
   GlossaryTermInput,
@@ -1169,4 +1170,14 @@ export const api = {
     isTauriEnv()
       ? invoke("open_external_url", { url })
       : Promise.resolve(void window.open(url, "_blank", "noopener,noreferrer")),
+
+  getEmailDraft: (meetingId: string): Promise<EmailDraft> =>
+    isTauriEnv()
+      ? invoke("get_email_draft", { meetingId })
+      : Promise.reject(new Error("Email summaries are available in the desktop app.")),
+
+  openMailDraft: (recipients: string[], subject: string, body: string): Promise<void> =>
+    isTauriEnv()
+      ? invoke("open_mail_draft", { recipients, subject, body })
+      : Promise.reject(new Error("Email summaries are available in the desktop app.")),
 };

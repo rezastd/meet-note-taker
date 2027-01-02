@@ -5,6 +5,7 @@ pub mod calendar_oauth;
 pub mod call_pill;
 pub mod commands;
 pub mod db;
+pub mod email_draft;
 pub mod error;
 pub mod export;
 pub mod llm;
@@ -377,6 +378,8 @@ pub fn run() {
             commands::system::sync_meeting_now,
             commands::system::sync_target_all_meetings,
             commands::system::open_external_url,
+            commands::system::get_email_draft,
+            commands::system::open_mail_draft,
         ])
         .run(tauri::generate_context!())
         .expect("error while running Folio");

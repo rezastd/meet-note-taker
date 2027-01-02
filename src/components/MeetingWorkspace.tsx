@@ -1,4 +1,5 @@
-import React, { useEffect, useState } from "react";
+import React, { useEffect, useRef, useState } from "react";
+import { Mail, X } from "lucide-react";
 import type {
   Folder,
   MeetingDetail,
@@ -15,6 +16,25 @@ import { useWorkspaceDrafts } from "./workspace/useWorkspaceDrafts";
 import { WorkspaceToolbar } from "./workspace/WorkspaceToolbar";
 import { WorkspaceMetadata } from "./workspace/WorkspaceMetadata";
 import { WorkspaceNoteViews } from "./workspace/WorkspaceNoteViews";
+import { EmailComposeDialog } from "./workspace/EmailComposeDialog";
+
+// Meetings whose "summary ready" email prompt was dismissed this
+// session (DESIGN.md §11 Q5-A); never re-prompt for them.
+const dismissedEmailPrompts = new Set<string>();
+
+export function shouldShowEmailPrompt(args: {
+  localOnly: boolean;
+  enhancedNotes: string;
+  notesBefore: string;
+  alreadyDismissed: boolean;
+}): boolean {
+  return (
+    !args.localOnly &&
+    args.enhancedNotes.trim().length > 0 &&
+    args.enhancedNotes !== args.notesBefore &&
+    !args.alreadyDismissed
+  );
+}
 
 export type { MeetingPatch };
 
@@ -98,10 +118,56 @@ export const MeetingWorkspace: React.FC<MeetingWorkspaceProps> = ({
   onPlaybackUpdate,
 }) => {
   const [copied, setCopied] = useState(false);
+  const [showEmailCompose, setShowEmailCompose] = useState(false);
+  const [showEmailPrompt, setShowEmailPrompt] = useState(false);
+  const wasEnhancingRef = useRef(false);
+  const notesAtEnhanceStartRef = useRef<string | null>(null);
+  const pendingEmailPromptRef = useRef<string | null>(null);
   const [audioSrc, setAudioSrc] = useState<string | null>(null);
   const [revisions, setRevisions] = useState<NoteRevision[]>([]);
   const [isRestoringRevision, setIsRestoringRevision] = useState(false);
   const drafts = useWorkspaceDrafts({ meeting, onUpdateMeeting });
+
+  // Prompt once when an enhance run finishes with changed, non-empty
+  // enhanced notes (DESIGN.md §11 Q5-A/Q7-A). The refreshed meeting may
+  // land after the enhancing flag drops, so the prompt arms on the
+  // transition and fires when the new notes arrive.
+  useEffect(() => {
+    if (isEnhancing && !wasEnhancingRef.current) {
+      notesAtEnhanceStartRef.current = meeting.enhancedNotes;
+    }
+    if (!isEnhancing && wasEnhancingRef.current) {
+      pendingEmailPromptRef.current = notesAtEnhanceStartRef.current ?? "";
+      notesAtEnhanceStartRef.current = null;
+    }
+    wasEnhancingRef.current = isEnhancing;
+  }, [isEnhancing, meeting.enhancedNotes]);
+
+  useEffect(() => {
+    const before = pendingEmailPromptRef.current;
+    if (before === null) return;
+    if (
+      shouldShowEmailPrompt({
+        localOnly: meeting.localOnly,
+        enhancedNotes: meeting.enhancedNotes,
+        notesBefore: before,
+        alreadyDismissed: dismissedEmailPrompts.has(meeting.id),
+      })
+    ) {
+      pendingEmailPromptRef.current = null;
+      setShowEmailPrompt(true);
+    }
+  }, [meeting.enhancedNotes, meeting.id, meeting.localOnly]);
+
+  const openEmailCompose = () => {
+    dismissedEmailPrompts.add(meeting.id);
+    setShowEmailPrompt(false);
+    setShowEmailCompose(true);
+  };
+  const dismissEmailPrompt = () => {
+    dismissedEmailPrompts.add(meeting.id);
+    setShowEmailPrompt(false);
+  };
 
   useEffect(() => {
     let cancelled = false;
@@ -189,7 +255,46 @@ export const MeetingWorkspace: React.FC<MeetingWorkspaceProps> = ({
         onPrintMeeting={onPrintMeeting}
         onSyncNow={onSyncNow}
         onOpenSyncSettings={onOpenSyncSettings}
+        onEmailSummary={() => setShowEmailCompose(true)}
       />
+
+      {showEmailPrompt && !meeting.localOnly && (
+        <div
+          role="status"
+          className="px-4 @[780px]/workspace:px-6 py-2 border-b flex items-center gap-3 shrink-0"
+          style={{
+            borderColor: "var(--border-hairline)",
+            backgroundColor: "var(--accent-subtle)",
+            color: "var(--ink-primary)",
+          }}
+        >
+          <Mail className="w-4 h-4 shrink-0" aria-hidden="true" />
+          <p className="text-[13px] m-0 flex-1 min-w-0 truncate">
+            Summary ready — email it to the attendees?
+          </p>
+          <button
+            type="button"
+            onClick={openEmailCompose}
+            className="px-2.5 py-1 rounded-lg border text-[12.5px] font-medium cursor-pointer shrink-0"
+            style={{
+              backgroundColor: "var(--bg-surface)",
+              borderColor: "var(--border-strong)",
+              color: "var(--ink-primary)",
+            }}
+          >
+            Email summary
+          </button>
+          <button
+            type="button"
+            onClick={dismissEmailPrompt}
+            aria-label="Dismiss email suggestion"
+            className="p-1 rounded-lg cursor-pointer shrink-0"
+            style={{ color: "var(--ink-secondary)" }}
+          >
+            <X className="w-4 h-4" />
+          </button>
+        </div>
+      )}
 
       <div className="flex-1 overflow-y-auto px-4 @[560px]/workspace:px-6 @[760px]/workspace:px-8 py-5 @[760px]/workspace:py-7 pb-28">
         <div
@@ -223,6 +328,13 @@ export const MeetingWorkspace: React.FC<MeetingWorkspaceProps> = ({
               onPlaybackUpdate={onPlaybackUpdate}
               onExportAudio={onExportAudio}
               onAddBookmark={onAddPlaybackBookmark}
+            />
+          )}
+
+          {showEmailCompose && (
+            <EmailComposeDialog
+              meetingId={meeting.id}
+              onClose={() => setShowEmailCompose(false)}
             />
           )}
 

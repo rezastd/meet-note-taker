@@ -513,6 +513,20 @@ export interface MeetingSyncState {
   updatedAt: string;
 }
 
+export interface EmailRecipient {
+  name: string;
+  email: string | null;
+}
+
+export interface EmailDraft {
+  subject: string;
+  body: string;
+  recipients: EmailRecipient[];
+  notionUrl: string | null;
+  notionTargetId: string | null;
+  localOnly: boolean;
+}
+
 export interface NotionSearchTarget {
   id: string;
   targetType: "database" | "page" | string;

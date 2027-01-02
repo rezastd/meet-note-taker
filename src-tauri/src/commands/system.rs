@@ -454,6 +454,27 @@ pub async fn sync_target_all_meetings(
         .await
 }
 
+fn open_with_os_handler(href: &str) -> AppResult<()> {
+    #[cfg(target_os = "windows")]
+    {
+        use std::os::windows::process::CommandExt;
+        const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+        std::process::Command::new("rundll32")
+            .args(["url.dll,FileProtocolHandler", href])
+            .creation_flags(CREATE_NO_WINDOW)
+            .spawn()?;
+    }
+    #[cfg(target_os = "macos")]
+    {
+        std::process::Command::new("open").arg(href).spawn()?;
+    }
+    #[cfg(all(not(target_os = "windows"), not(target_os = "macos")))]
+    {
+        std::process::Command::new("xdg-open").arg(href).spawn()?;
+    }
+    Ok(())
+}
+
 pub fn open_external_url_impl(url: &str) -> AppResult<()> {
     let parsed = url::Url::parse(url.trim())?;
     if parsed.scheme() != "http" && parsed.scheme() != "https" {
@@ -461,30 +482,39 @@ pub fn open_external_url_impl(url: &str) -> AppResult<()> {
             "Only http and https URLs can be opened.".into(),
         ));
     }
-    let href = parsed.to_string();
+    open_with_os_handler(parsed.as_str())
+}
 
-    #[cfg(target_os = "windows")]
-    {
-        use std::os::windows::process::CommandExt;
-        const CREATE_NO_WINDOW: u32 = 0x0800_0000;
-        std::process::Command::new("rundll32")
-            .args(["url.dll,FileProtocolHandler", &href])
-            .creation_flags(CREATE_NO_WINDOW)
-            .spawn()?;
+/// Opens a Folio-composed `mailto:` draft in the OS default mail
+/// handler (DESIGN.md §11 Q3-A). The URL is built by
+/// `email_draft::build_mailto` from validated parts; this opener
+/// accepts nothing but the `mailto:` scheme Folio constructed, and
+/// is deliberately separate from the http/https allowlist above.
+pub fn open_mail_draft_impl(recipients: &[String], subject: &str, body: &str) -> AppResult<()> {
+    let href = crate::email_draft::build_mailto(recipients, subject, body)?;
+    let parsed = url::Url::parse(&href)?;
+    if parsed.scheme() != "mailto" {
+        return Err(AppError::InvalidState(
+            "Only mailto drafts composed by Folio can be opened.".into(),
+        ));
     }
-    #[cfg(target_os = "macos")]
-    {
-        std::process::Command::new("open").arg(&href).spawn()?;
-    }
-    #[cfg(all(not(target_os = "windows"), not(target_os = "macos")))]
-    {
-        std::process::Command::new("xdg-open").arg(&href).spawn()?;
-    }
-
-    Ok(())
+    open_with_os_handler(&href)
 }
 
 #[tauri::command]
 pub fn open_external_url(url: String) -> AppResult<()> {
     open_external_url_impl(&url)
+}
+
+#[tauri::command]
+pub fn get_email_draft(
+    state: State<'_, AppState>,
+    meeting_id: String,
+) -> AppResult<crate::email_draft::EmailDraft> {
+    crate::email_draft::build_email_draft(&state.db, &meeting_id)
+}
+
+#[tauri::command]
+pub fn open_mail_draft(recipients: Vec<String>, subject: String, body: String) -> AppResult<()> {
+    open_mail_draft_impl(&recipients, &subject, &body)
 }

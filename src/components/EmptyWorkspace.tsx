@@ -1,7 +1,7 @@
 import React, { useEffect, useState } from "react";
 import { CalendarClock, FileAudio, Mic, PanelLeftOpen, Plus } from "lucide-react";
 import type { CalendarEvent, MeetingBrief } from "../types";
-import { api } from "../lib";
+import { api, attendeeDisplayName } from "../lib";
 
 interface EmptyWorkspaceProps {
   isSidebarOpen: boolean;
@@ -163,7 +163,9 @@ export const EmptyWorkspace: React.FC<EmptyWorkspaceProps> = ({
                     <span className="block text-[13.5px] font-medium truncate">{event.title}</span>
                     <span className="block text-[12px] mt-0.5 truncate" style={{ color: "var(--ink-secondary)" }}>
                       {formatEventWhen(event.startAt)}
-                      {event.attendees.length > 0 ? ` · ${event.attendees.join(", ")}` : ""}
+                      {event.attendees.length > 0
+                        ? ` · ${event.attendees.map(attendeeDisplayName).join(", ")}`
+                        : ""}
                     </span>
                   </button>
                   {onPrepCalendarEvent && (

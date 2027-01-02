@@ -4,7 +4,10 @@
 //! are expanded into per-occurrence rows over a rolling window
 //! (past 30 days through the next 180 days) at import time.
 
-use crate::db::{ActionItem, CalendarEvent, CalendarEventInput, Database, MeetingSummary};
+use crate::db::{
+    format_attendee, split_attendee, ActionItem, CalendarEvent, CalendarEventInput, Database,
+    MeetingSummary,
+};
 use crate::error::{AppError, AppResult};
 use chrono::{DateTime, Local, NaiveDateTime, TimeZone, Utc};
 use icalendar::{CalendarDateTime, Component, DatePerhapsTime, EventLike};
@@ -71,22 +74,18 @@ pub(crate) struct ParsedEvent {
 }
 
 fn attendee_display_name(attendee: &icalendar::Attendee) -> Option<String> {
-    if let Some(cn) = attendee.cn.as_deref().map(str::trim) {
-        if !cn.is_empty() {
-            return Some(cn.to_string());
-        }
-    }
+    let name = attendee
+        .cn
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty());
     let address = attendee
         .cal_address
         .trim()
         .strip_prefix("mailto:")
         .unwrap_or(attendee.cal_address.trim())
         .trim();
-    if address.is_empty() {
-        None
-    } else {
-        Some(address.to_string())
-    }
+    format_attendee(name, Some(address).filter(|s| !s.is_empty()))
 }
 
 /// Parses iCal text into per-occurrence events within `[window_start,
@@ -311,6 +310,10 @@ pub fn resolve_attendee_hints(
         return hints;
     }
 
+    // Attendees may carry a `Name <email>` suffix; hints must use the
+    // display name only so speaker names never gain the address.
+    let attendee_names: Vec<String> = attendees.iter().map(|a| split_attendee(a).0).collect();
+
     for (speaker_key, display_name) in speakers {
         if speaker_key == "you" || is_generic_speaker_name(display_name) {
             continue;
@@ -319,7 +322,7 @@ pub fn resolve_attendee_hints(
         if token.is_empty() {
             continue;
         }
-        let matches: Vec<&String> = attendees
+        let matches: Vec<&String> = attendee_names
             .iter()
             .filter(|a| first_token(a) == token && a.as_str() != display_name.as_str())
             .collect();
@@ -332,7 +335,7 @@ pub fn resolve_attendee_hints(
         hints.iter().map(|(key, _)| key.as_str()).collect();
     let assigned_attendees: std::collections::HashSet<&str> =
         hints.iter().map(|(_, name)| name.as_str()).collect();
-    let remaining_attendees: Vec<&String> = attendees
+    let remaining_attendees: Vec<&String> = attendee_names
         .iter()
         .filter(|a| !assigned_attendees.contains(a.as_str()))
         .collect();
@@ -421,7 +424,7 @@ pub fn find_meeting_brief(db: &Database, event_id: &str) -> AppResult<Option<Mee
                 event
                     .attendees
                     .iter()
-                    .any(|a| names_compatible(&s.display_name, a))
+                    .any(|a| names_compatible(&s.display_name, &split_attendee(a).0))
             });
             if shared {
                 consider(&summary, &mut best);
@@ -465,7 +468,12 @@ pub fn format_prep_notes(event: &CalendarEvent, brief: Option<&MeetingBrief>) ->
         .unwrap_or_else(|_| event.start_at.clone());
     lines.push(format!("**Scheduled:** {when}"));
     if !event.attendees.is_empty() {
-        lines.push(format!("**Attendees:** {}", event.attendees.join(", ")));
+        let names: Vec<String> = event
+            .attendees
+            .iter()
+            .map(|a| split_attendee(a).0)
+            .collect();
+        lines.push(format!("**Attendees:** {}", names.join(", ")));
     }
     if let Some(loc) = event
         .location
@@ -599,7 +607,10 @@ END:VCALENDAR\r\n";
         let design = events.iter().find(|e| e.title == "Design Review").unwrap();
         assert_eq!(design.start_at, utc(2026, 12, 22, 9, 0));
         assert_eq!(design.end_at, utc(2026, 12, 22, 10, 0));
-        assert_eq!(design.attendees, vec!["Elena Park", "sam@example.com"]);
+        assert_eq!(
+            design.attendees,
+            vec!["Elena Park <elena@example.com>", "sam@example.com"]
+        );
         assert_eq!(design.location.as_deref(), Some("Room A"));
         assert_eq!(design.url.as_deref(), Some("https://example.com/meet"));
 
