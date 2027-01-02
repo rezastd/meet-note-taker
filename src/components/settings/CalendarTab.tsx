@@ -1,7 +1,7 @@
 import React, { useEffect, useState } from "react";
 import { RefreshCw, X } from "lucide-react";
 import type { AppSettings, CalendarEvent } from "../../types";
-import { api } from "../../lib";
+import { api, attendeeDisplayName } from "../../lib";
 import { INPUT_STYLE } from "./constants";
 
 interface CalendarTabProps {
@@ -571,7 +571,7 @@ export const CalendarTab: React.FC<CalendarTabProps> = ({
                       className="text-[12px] truncate"
                       style={{ color: "var(--ink-muted)" }}
                     >
-                      {event.attendees.join(", ")}
+                      {event.attendees.map(attendeeDisplayName).join(", ")}
                     </div>
                   )}
                 </div>

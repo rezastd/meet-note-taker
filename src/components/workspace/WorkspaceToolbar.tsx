@@ -3,6 +3,7 @@ import {
   Check,
   Copy,
   Lock,
+  Mail,
   PanelLeftOpen,
   PanelRightOpen,
   Sparkles,
@@ -221,6 +222,7 @@ function WorkspaceActionControls({
   onSyncNow,
   onOpenSyncSettings,
   onOpenDrawer,
+  onEmailSummary,
 }: {
   meeting: MeetingDetail;
   templates: Template[];
@@ -241,6 +243,7 @@ function WorkspaceActionControls({
   onSyncNow: (targetId?: string) => Promise<void>;
   onOpenSyncSettings: () => void;
   onOpenDrawer: () => void;
+  onEmailSummary?: () => void;
 }) {
   return (
     <div className="flex flex-wrap @[520px]/workspace:flex-nowrap items-center gap-2 min-w-0 max-w-full">
@@ -302,6 +305,28 @@ function WorkspaceActionControls({
       >
         {copied ? <Check className="w-4 h-4" /> : <Copy className="w-4 h-4" />}
       </button>
+
+      {onEmailSummary && (
+        <button
+          type="button"
+          onClick={onEmailSummary}
+          disabled={!meeting.enhancedNotes.trim()}
+          title={
+            meeting.enhancedNotes.trim()
+              ? "Email the summary to the meeting attendees"
+              : "Enhance the notes first, then email the summary"
+          }
+          aria-label="Email summary"
+          className="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg border text-[13px] cursor-pointer whitespace-nowrap shrink-0 disabled:opacity-40 disabled:cursor-not-allowed"
+          style={{
+            borderColor: "var(--border-hairline)",
+            color: "var(--ink-primary)",
+          }}
+        >
+          <Mail className="w-4 h-4 shrink-0" aria-hidden="true" />
+          <span className="hidden @[560px]/workspace:inline">Email summary</span>
+        </button>
+      )}
 
       <ExportMenu
         onExportMarkdown={onExportMarkdown}
@@ -368,6 +393,7 @@ interface WorkspaceToolbarProps {
   onPrintMeeting: () => void;
   onSyncNow: (targetId?: string) => Promise<void>;
   onOpenSyncSettings: () => void;
+  onEmailSummary?: () => void;
 }
 
 export const WorkspaceToolbar: React.FC<WorkspaceToolbarProps> = ({
@@ -399,6 +425,7 @@ export const WorkspaceToolbar: React.FC<WorkspaceToolbarProps> = ({
   onPrintMeeting,
   onSyncNow,
   onOpenSyncSettings,
+  onEmailSummary,
 }) => {
   return (
     <header
@@ -444,6 +471,7 @@ export const WorkspaceToolbar: React.FC<WorkspaceToolbarProps> = ({
         onSyncNow={onSyncNow}
         onOpenSyncSettings={onOpenSyncSettings}
         onOpenDrawer={onOpenDrawer}
+        onEmailSummary={onEmailSummary}
       />
     </header>
   );

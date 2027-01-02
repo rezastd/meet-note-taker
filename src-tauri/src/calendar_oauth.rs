@@ -555,13 +555,9 @@ pub fn parse_google_events_json(
                     arr.iter()
                         .filter(|a| !a.get("resource").and_then(|v| v.as_bool()).unwrap_or(false))
                         .filter_map(|a| {
-                            a.get("displayName")
-                                .and_then(|v| v.as_str())
-                                .map(str::trim)
-                                .filter(|s| !s.is_empty())
-                                .or_else(|| a.get("email").and_then(|v| v.as_str()).map(str::trim))
-                                .filter(|s| !s.is_empty())
-                                .map(str::to_string)
+                            let name = a.get("displayName").and_then(|v| v.as_str());
+                            let email = a.get("email").and_then(|v| v.as_str());
+                            crate::db::format_attendee(name, email)
                         })
                         .collect::<Vec<_>>()
                 })
@@ -656,19 +652,9 @@ pub fn parse_microsoft_events_json(
                     arr.iter()
                         .filter_map(|a| {
                             let email_obj = a.get("emailAddress")?;
-                            email_obj
-                                .get("name")
-                                .and_then(|v| v.as_str())
-                                .map(str::trim)
-                                .filter(|s| !s.is_empty())
-                                .or_else(|| {
-                                    email_obj
-                                        .get("address")
-                                        .and_then(|v| v.as_str())
-                                        .map(str::trim)
-                                })
-                                .filter(|s| !s.is_empty())
-                                .map(str::to_string)
+                            let name = email_obj.get("name").and_then(|v| v.as_str());
+                            let address = email_obj.get("address").and_then(|v| v.as_str());
+                            crate::db::format_attendee(name, address)
                         })
                         .collect::<Vec<_>>()
                 })
@@ -1023,7 +1009,7 @@ mod tests {
         assert_eq!(g_events[0].source, "google");
         assert_eq!(
             g_events[0].attendees,
-            vec!["Elena Park", "budi@example.com"]
+            vec!["Elena Park <elena@example.com>", "budi@example.com"]
         );
         assert_eq!(
             g_events[0].url.as_deref(),
@@ -1057,7 +1043,7 @@ mod tests {
         assert_eq!(m_events.len(), 1);
         assert_eq!(m_events[0].title, "Quarterly Review");
         assert_eq!(m_events[0].source, "microsoft");
-        assert_eq!(m_events[0].attendees, vec!["Sam Ortiz"]);
+        assert_eq!(m_events[0].attendees, vec!["Sam Ortiz <sam@contoso.com>"]);
         assert_eq!(
             m_events[0].url.as_deref(),
             Some("https://teams.microsoft.com/l/meetup-join/xyz")

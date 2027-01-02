@@ -51,6 +51,65 @@ fn calendar_event_from_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<Calendar
 const CALENDAR_EVENT_COLUMNS: &str =
     "id, title, start_at, end_at, attendees_json, location, url, source, external_id, created_at";
 
+/// Loose email-address sanity check for attendee entries: exactly one
+/// `@` with non-empty local/domain parts and no whitespace or controls.
+pub(crate) fn is_plausible_email(value: &str) -> bool {
+    let value = value.trim();
+    if value.is_empty() || value.chars().any(|c| c.is_whitespace() || c.is_control()) {
+        return false;
+    }
+    let mut parts = value.split('@');
+    match (parts.next(), parts.next(), parts.next()) {
+        (Some(local), Some(domain), None) => !local.is_empty() && !domain.is_empty(),
+        _ => false,
+    }
+}
+
+/// Canonical stored attendee string: `Name <email>` when both are known,
+/// the bare email or bare name when only one is. Returns `None` when
+/// neither carries any content.
+pub(crate) fn format_attendee(name: Option<&str>, email: Option<&str>) -> Option<String> {
+    let name = name.map(str::trim).filter(|s| !s.is_empty());
+    let email = email.map(str::trim).filter(|s| is_plausible_email(s));
+    match (name, email) {
+        (Some(name), Some(email)) => {
+            if name == email {
+                Some(email.to_string())
+            } else {
+                Some(format!("{name} <{email}>"))
+            }
+        }
+        (None, Some(email)) => Some(email.to_string()),
+        (Some(name), None) => Some(name.to_string()),
+        (None, None) => None,
+    }
+}
+
+/// Splits a stored attendee string into (display name, email). Bare
+/// email strings yield themselves as both; name-only strings yield no
+/// email. The display name never contains the `<email>` suffix.
+pub(crate) fn split_attendee(value: &str) -> (String, Option<String>) {
+    let value = value.trim();
+    if let Some(open) = value.find('<') {
+        if let Some(stripped) = value.strip_suffix('>') {
+            let inside = stripped[open + 1..].trim();
+            let email = is_plausible_email(inside).then(|| inside.to_string());
+            let name = value[..open].trim();
+            let display = if name.is_empty() {
+                inside.to_string()
+            } else {
+                name.to_string()
+            };
+            return (display, email);
+        }
+    }
+    if is_plausible_email(value) {
+        (value.to_string(), Some(value.to_string()))
+    } else {
+        (value.to_string(), None)
+    }
+}
+
 impl Database {
     /// Inserts or updates a calendar event keyed by `(source, external_id)`
     /// and returns its stable id (existing id preserved on conflict).
@@ -228,5 +287,48 @@ impl Database {
                 .optional()?;
             Ok(id)
         })
+    }
+}
+
+#[cfg(test)]
+mod attendee_format_tests {
+    use super::{format_attendee, split_attendee};
+
+    #[test]
+    fn format_and_split_attendee_round_trip() {
+        assert_eq!(
+            format_attendee(Some("Elena Park"), Some("elena@example.com")).as_deref(),
+            Some("Elena Park <elena@example.com>")
+        );
+        assert_eq!(
+            split_attendee("Elena Park <elena@example.com>"),
+            (
+                "Elena Park".to_string(),
+                Some("elena@example.com".to_string())
+            )
+        );
+        assert_eq!(
+            format_attendee(None, Some("sam@example.com")).as_deref(),
+            Some("sam@example.com")
+        );
+        assert_eq!(
+            split_attendee("sam@example.com"),
+            (
+                "sam@example.com".to_string(),
+                Some("sam@example.com".to_string())
+            )
+        );
+        assert_eq!(
+            format_attendee(Some("Sam Ortiz"), None).as_deref(),
+            Some("Sam Ortiz")
+        );
+        assert_eq!(split_attendee("Sam Ortiz"), ("Sam Ortiz".to_string(), None));
+        // An implausible address is dropped, never stored in <…> form.
+        assert_eq!(
+            format_attendee(Some("Sam Ortiz"), Some("not an email")).as_deref(),
+            Some("Sam Ortiz")
+        );
+        assert_eq!(format_attendee(None, None), None);
+        assert_eq!(format_attendee(Some("  "), Some(" ")), None);
     }
 }
