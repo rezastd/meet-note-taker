@@ -1,6 +1,7 @@
 import React, { useEffect, useMemo, useRef, useState } from "react";
 import {
   Bookmark,
+  CalendarClock,
   Copy,
   Cpu,
   Download,
@@ -8,11 +9,13 @@ import {
   FileCode,
   FileText,
   Folder as FolderIcon,
+  Keyboard,
   ListChecks,
   Lock,
   Mic,
   Pause,
   PictureInPicture2,
+  Pin,
   Play,
   Plus,
   Printer,
@@ -22,7 +25,7 @@ import {
   Square,
   Subtitles,
 } from "lucide-react";
-import type { Folder, MeetingSummary, TranscriptExportFormat } from "../types";
+import type { CalendarEvent, Folder, MeetingSummary, TranscriptExportFormat } from "../types";
 
 export interface CommandPaletteItem {
   id: string;
@@ -39,14 +42,17 @@ interface CommandPaletteProps {
   onClose: () => void;
   meetings: MeetingSummary[];
   folders?: Folder[];
+  upcomingEvents?: CalendarEvent[];
   hasActiveMeeting: boolean;
   hasActiveTranscript?: boolean;
   activeMeetingLocalOnly: boolean;
+  activeMeetingPinned?: boolean;
   isRecording: boolean;
   isPaused: boolean;
   semanticSearchEnabled: boolean;
   onSelectMeeting: (id: string) => void;
   onSelectFolder?: (folderId: string | null) => void;
+  onPrepCalendarEvent?: (eventId: string) => void;
   onOpenActionItems: () => void;
   onNewMeeting: () => void;
   onImportAudio: () => void;
@@ -58,14 +64,17 @@ interface CommandPaletteProps {
   onToggleSemanticSearch: () => void;
   onToggleDrawer: () => void;
   onEnhanceNotes: () => void;
+  onTogglePin?: () => void;
   onCopyMarkdown: () => void;
   onExportMarkdown: () => void;
   onExportHtml?: () => void;
   onExportTranscript?: (format: TranscriptExportFormat) => void;
+  onExportBundle?: (format: "markdown" | "html") => void;
   onPrintMeeting?: () => void;
   onToggleLocalOnly: () => void;
   onOpenSettings: () => void;
   onOpenModels: () => void;
+  onOpenShortcuts?: () => void;
 }
 
 export const CommandPalette: React.FC<CommandPaletteProps> = ({
@@ -73,14 +82,17 @@ export const CommandPalette: React.FC<CommandPaletteProps> = ({
   onClose,
   meetings,
   folders = [],
+  upcomingEvents = [],
   hasActiveMeeting,
   hasActiveTranscript = false,
   activeMeetingLocalOnly,
+  activeMeetingPinned = false,
   isRecording,
   isPaused,
   semanticSearchEnabled,
   onSelectMeeting,
   onSelectFolder,
+  onPrepCalendarEvent,
   onOpenActionItems,
   onNewMeeting,
   onImportAudio,
@@ -92,14 +104,17 @@ export const CommandPalette: React.FC<CommandPaletteProps> = ({
   onToggleSemanticSearch,
   onToggleDrawer,
   onEnhanceNotes,
+  onTogglePin,
   onCopyMarkdown,
   onExportMarkdown,
   onExportHtml,
   onExportTranscript,
+  onExportBundle,
   onPrintMeeting,
   onToggleLocalOnly,
   onOpenSettings,
   onOpenModels,
+  onOpenShortcuts,
 }) => {
   const [query, setQuery] = useState("");
   const [selectedIndex, setSelectedIndex] = useState(0);
@@ -275,6 +290,16 @@ export const CommandPalette: React.FC<CommandPaletteProps> = ({
           run: onPrintMeeting,
         });
       }
+      if (onTogglePin) {
+        list.push({
+          id: "mtg-pin",
+          group: "Current Meeting",
+          label: activeMeetingPinned ? "Unpin meeting" : "Pin meeting",
+          keywords: "pin favorite star top",
+          icon: <Pin className="w-4 h-4" />,
+          run: onTogglePin,
+        });
+      }
       list.push({
         id: "mtg-local",
         group: "Current Meeting",
@@ -284,6 +309,40 @@ export const CommandPalette: React.FC<CommandPaletteProps> = ({
         icon: <Lock className="w-4 h-4" />,
         run: onToggleLocalOnly,
       });
+    }
+
+    if (onExportBundle && meetings.length > 0) {
+      list.push(
+        {
+          id: "batch-export-md",
+          group: "Library Export",
+          label: "Export visible meetings as Markdown (.zip)",
+          keywords: "bundle archive batch zip markdown",
+          icon: <Download className="w-4 h-4" />,
+          run: () => onExportBundle("markdown"),
+        },
+        {
+          id: "batch-export-html",
+          group: "Library Export",
+          label: "Export visible meetings as HTML (.zip)",
+          keywords: "bundle archive batch zip html",
+          icon: <FileCode className="w-4 h-4" />,
+          run: () => onExportBundle("html"),
+        }
+      );
+    }
+
+    if (onPrepCalendarEvent && upcomingEvents.length > 0) {
+      for (const event of upcomingEvents.slice(0, 5)) {
+        list.push({
+          id: `prep-${event.id}`,
+          group: "Upcoming Calendar",
+          label: `Prep: ${event.title}`,
+          keywords: `calendar upcoming prep note ${event.attendees.join(" ")}`,
+          icon: <CalendarClock className="w-4 h-4" />,
+          run: () => onPrepCalendarEvent(event.id),
+        });
+      }
     }
 
     if (onSelectFolder && folders.length > 0) {
@@ -329,6 +388,16 @@ export const CommandPalette: React.FC<CommandPaletteProps> = ({
         run: onOpenModels,
       }
     );
+    if (onOpenShortcuts) {
+      list.push({
+        id: "sys-shortcuts",
+        group: "System",
+        label: "Keyboard shortcuts (?)",
+        keywords: "hotkeys help keys cheatsheet",
+        icon: <Keyboard className="w-4 h-4" />,
+        run: onOpenShortcuts,
+      });
+    }
 
     const q = query.trim().toLowerCase();
     const filteredActions = q
@@ -363,9 +432,11 @@ export const CommandPalette: React.FC<CommandPaletteProps> = ({
     hasActiveMeeting,
     hasActiveTranscript,
     activeMeetingLocalOnly,
+    activeMeetingPinned,
     semanticSearchEnabled,
     meetings,
     folders,
+    upcomingEvents,
     query,
     onStopRecording,
     onTogglePause,
@@ -378,14 +449,18 @@ export const CommandPalette: React.FC<CommandPaletteProps> = ({
     onToggleSemanticSearch,
     onToggleDrawer,
     onEnhanceNotes,
+    onTogglePin,
     onCopyMarkdown,
     onExportMarkdown,
     onExportHtml,
     onExportTranscript,
+    onExportBundle,
     onPrintMeeting,
     onToggleLocalOnly,
     onOpenSettings,
     onOpenModels,
+    onOpenShortcuts,
+    onPrepCalendarEvent,
     onSelectMeeting,
     onSelectFolder,
   ]);

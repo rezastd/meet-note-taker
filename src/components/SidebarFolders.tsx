@@ -1,5 +1,5 @@
 import React, { useId, useState } from "react";
-import { Check, Edit2, Folder as FolderIcon, Plus, Trash2, X } from "lucide-react";
+import { Check, Download, Edit2, Folder as FolderIcon, Plus, Trash2, X } from "lucide-react";
 import type { Folder, MeetingSummary, Template } from "../types";
 
 const FOLDER_COLORS = ["#1F5E4B", "#3B6E8C", "#8C5E3B", "#6D4C7D", "#4E7A51", "#915362"];
@@ -17,6 +17,7 @@ interface SidebarFoldersProps {
     defaultTemplateId?: string | null;
   }) => Promise<void>;
   onDeleteFolder?: (id: string) => Promise<void>;
+  onExportFolder?: (folderId: string) => void;
 }
 
 function FolderInlineForm({
@@ -176,6 +177,7 @@ export const SidebarFolders: React.FC<SidebarFoldersProps> = ({
   onSelectFolder,
   onUpsertFolder,
   onDeleteFolder,
+  onExportFolder,
 }) => {
   const [isCreating, setIsCreating] = useState(false);
   const [editingFolderId, setEditingFolderId] = useState<string | null>(null);
@@ -287,6 +289,18 @@ export const SidebarFolders: React.FC<SidebarFoldersProps> = ({
                 <span className="truncate">{folder.name}</span>
               </button>
               <div className="flex items-center gap-0.5 shrink-0">
+                {onExportFolder && folder.meetingCount > 0 && (
+                  <button
+                    type="button"
+                    aria-label={`Export folder ${folder.name}`}
+                    title="Export folder as Markdown (.zip)"
+                    onClick={() => onExportFolder(folder.id)}
+                    className="opacity-0 group-hover:opacity-100 focus:opacity-100 p-0.5 rounded cursor-pointer"
+                    style={{ color: "var(--ink-muted)" }}
+                  >
+                    <Download className="w-3 h-3" aria-hidden="true" />
+                  </button>
+                )}
                 {onUpsertFolder && (
                   <button
                     type="button"

@@ -454,6 +454,129 @@ pub fn find_meeting_brief(db: &Database, event_id: &str) -> AppResult<Option<Mee
     }))
 }
 
+pub fn format_prep_notes(event: &CalendarEvent, brief: Option<&MeetingBrief>) -> String {
+    let mut lines = Vec::new();
+    let when = DateTime::parse_from_rfc3339(&event.start_at)
+        .map(|dt| {
+            dt.with_timezone(&chrono::Local)
+                .format("%a, %b %d, %Y %H:%M")
+                .to_string()
+        })
+        .unwrap_or_else(|_| event.start_at.clone());
+    lines.push(format!("**Scheduled:** {when}"));
+    if !event.attendees.is_empty() {
+        lines.push(format!("**Attendees:** {}", event.attendees.join(", ")));
+    }
+    if let Some(loc) = event
+        .location
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+    {
+        lines.push(format!("**Location:** {loc}"));
+    }
+
+    if let Some(b) = brief {
+        let prev_date = DateTime::parse_from_rfc3339(&b.meeting.created_at)
+            .map(|dt| dt.format("%Y-%m-%d").to_string())
+            .unwrap_or_else(|_| b.meeting.created_at.clone());
+        lines.push(String::new());
+        lines.push(format!(
+            "### From last time: {} ({prev_date})",
+            b.meeting.title
+        ));
+        let preview = b.meeting.preview.trim();
+        if !preview.is_empty() {
+            lines.push(preview.to_string());
+        }
+        if !b.open_action_items.is_empty() {
+            lines.push(String::new());
+            lines.push("### Open Action Items".into());
+            for item in &b.open_action_items {
+                let owner_prefix = item
+                    .owner_name
+                    .as_deref()
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+                    .map(|o| format!("**{o}:** "))
+                    .unwrap_or_default();
+                let due_suffix = item
+                    .due_date
+                    .as_deref()
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+                    .map(|d| format!(" (due {d})"))
+                    .unwrap_or_default();
+                lines.push(format!("- [ ] {owner_prefix}{}{due_suffix}", item.title));
+            }
+        }
+    }
+
+    lines.push(String::new());
+    lines.push("### Agenda & Notes".into());
+    lines.push("- ".into());
+    lines.join("\n")
+}
+
+/// Idempotently creates or reopens a meeting pre-populated from a calendar
+/// event, its prior-meeting brief, and inherited folder/template defaults.
+pub fn create_or_open_meeting_from_calendar_event(
+    db: &Database,
+    event_id: &str,
+    folder_id: Option<&str>,
+) -> AppResult<crate::db::MeetingDetail> {
+    let event = db
+        .get_calendar_event(event_id)?
+        .ok_or_else(|| AppError::NotFound(format!("Calendar event {event_id} not found")))?;
+
+    if let Some(existing_id) = db.find_meeting_by_calendar_event(&event.id)? {
+        return db.get_meeting(&existing_id);
+    }
+
+    let brief = find_meeting_brief(db, &event.id).ok().flatten();
+    let target_folder = folder_id
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .or_else(|| {
+            brief
+                .as_ref()
+                .and_then(|b| b.meeting.folder_id.as_deref())
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+        });
+    let effective_template_id = target_folder.and_then(|fid| {
+        db.get_folder(fid)
+            .ok()
+            .flatten()
+            .and_then(|f| f.default_template_id)
+    });
+
+    let meeting = db.create_meeting(
+        Some(event.title.clone()),
+        "live",
+        false,
+        None,
+        None,
+        effective_template_id,
+    )?;
+    db.set_meeting_calendar_event(&meeting.id, Some(&event.id))?;
+    if let Some(fid) = target_folder {
+        let _ = db.set_meeting_folder(&meeting.id, Some(fid))?;
+    }
+    let notes = format_prep_notes(&event, brief.as_ref());
+    db.update_meeting_fields(
+        &meeting.id,
+        None,
+        Some(notes),
+        None,
+        None,
+        None,
+        None,
+        None,
+        None,
+    )
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -634,6 +757,115 @@ END:VCALENDAR\r\n",
         assert_eq!(brief.meeting.id, past.id);
         assert_eq!(brief.open_action_items.len(), 1);
         assert_eq!(brief.open_action_items[0].title, "Send the budget draft");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn creates_prep_meeting_idempotently_with_prior_brief_and_folder_template() {
+        let dir =
+            std::env::temp_dir().join(format!("folio_test_calendar_prep_{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let db = Database::open(&dir.join("folio.db")).unwrap();
+
+        let custom_tpl = db
+            .upsert_template(
+                None,
+                "Weekly 1:1 Prep".into(),
+                "Prep template".into(),
+                "Summarize goals".into(),
+            )
+            .unwrap();
+        let folder = db
+            .upsert_folder(
+                None,
+                "People".into(),
+                Some("#1F5E4B".into()),
+                Some(custom_tpl.id.clone()),
+            )
+            .unwrap();
+
+        let event_id = db
+            .upsert_calendar_event(&CalendarEventInput {
+                title: "Elena 1:1".into(),
+                start_at: utc(2026, 12, 23, 15, 0).to_rfc3339(),
+                end_at: utc(2026, 12, 23, 15, 30).to_rfc3339(),
+                attendees: vec!["Elena Park".into()],
+                location: Some("Room B".into()),
+                url: None,
+                source: "ics_file".into(),
+                external_id: "evt-prep@test".into(),
+            })
+            .unwrap();
+
+        let past = db
+            .create_meeting(
+                Some("Elena Check-in".into()),
+                "live",
+                false,
+                None,
+                None,
+                None,
+            )
+            .unwrap();
+        db.set_meeting_folder(&past.id, Some(&folder.id)).unwrap();
+        db.update_meeting_fields(
+            &past.id,
+            None,
+            None,
+            Some("Agreed to finalize the launch checklist.".into()),
+            None,
+            None,
+            None,
+            None,
+            None,
+        )
+        .unwrap();
+        {
+            let conn = rusqlite::Connection::open(dir.join("folio.db")).unwrap();
+            conn.execute(
+                "INSERT INTO speakers (id, meeting_id, speaker_key, display_name, color) VALUES ('sp-prep-1', ?1, 'remote_0', 'Elena', '')",
+                rusqlite::params![past.id],
+            )
+            .unwrap();
+            conn.execute(
+                "UPDATE meetings SET created_at = '2026-12-16T10:00:00+00:00' WHERE id = ?1",
+                rusqlite::params![past.id],
+            )
+            .unwrap();
+        }
+        db.add_action_item(&crate::db::ActionItemInput {
+            meeting_id: past.id.clone(),
+            title: "Share launch timeline".into(),
+            owner_name: Some("Elena".into()),
+            due_date: Some("2026-12-28".into()),
+        })
+        .unwrap();
+
+        let created = create_or_open_meeting_from_calendar_event(&db, &event_id, None).unwrap();
+        assert_eq!(created.title, "Elena 1:1");
+        assert_eq!(
+            created.calendar_event_id.as_deref(),
+            Some(event_id.as_str())
+        );
+        assert_eq!(created.folder_id.as_deref(), Some(folder.id.as_str()));
+        assert_eq!(created.template_id, custom_tpl.id);
+        assert!(created.manual_notes.contains("**Scheduled:**"));
+        assert!(created.manual_notes.contains("**Attendees:** Elena Park"));
+        assert!(created.manual_notes.contains("**Location:** Room B"));
+        assert!(created
+            .manual_notes
+            .contains("### From last time: Elena Check-in (2026-12-16)"));
+        assert!(created
+            .manual_notes
+            .contains("Agreed to finalize the launch checklist."));
+        assert!(created
+            .manual_notes
+            .contains("- [ ] **Elena:** Share launch timeline (due 2026-12-28)"));
+        assert!(created.manual_notes.contains("### Agenda & Notes"));
+
+        // Second call is idempotent and returns the same meeting ID.
+        let reopened = create_or_open_meeting_from_calendar_event(&db, &event_id, None).unwrap();
+        assert_eq!(reopened.id, created.id);
         let _ = std::fs::remove_dir_all(&dir);
     }
 }

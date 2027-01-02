@@ -17,6 +17,7 @@ const meetings: MeetingSummary[] = [
     speakerCount: 2,
     tags: [],
     folderId: null,
+    isPinned: false,
   },
 ];
 
@@ -76,5 +77,52 @@ describe("CommandPalette", () => {
     fireEvent.change(input, { target: { value: "design" } });
     fireEvent.keyDown(input, { key: "Enter" });
     expect(props.onSelectMeeting).toHaveBeenCalledWith("m1");
+  });
+
+  it("exposes pin, batch zip export, calendar prep, and shortcuts commands", () => {
+    const onTogglePin = vi.fn();
+    const onExportBundle = vi.fn();
+    const onPrepCalendarEvent = vi.fn();
+    const onOpenShortcuts = vi.fn();
+    render(
+      <CommandPalette
+        {...makeProps({
+          activeMeetingPinned: true,
+          upcomingEvents: [
+            {
+              id: "evt-1",
+              title: "Elena 1:1",
+              startAt: "2027-01-03T10:00:00Z",
+              endAt: "2027-01-03T10:30:00Z",
+              attendees: ["Elena Park"],
+              location: null,
+              url: null,
+              source: "ics_file",
+              externalId: "ext-1",
+              createdAt: "2027-01-01T00:00:00Z",
+            },
+          ],
+          onTogglePin,
+          onExportBundle,
+          onPrepCalendarEvent,
+          onOpenShortcuts,
+        })}
+      />
+    );
+
+    fireEvent.click(screen.getByText("Unpin meeting"));
+    expect(onTogglePin).toHaveBeenCalledTimes(1);
+
+    fireEvent.click(screen.getByText("Export visible meetings as Markdown (.zip)"));
+    expect(onExportBundle).toHaveBeenCalledWith("markdown");
+
+    fireEvent.click(screen.getByText("Export visible meetings as HTML (.zip)"));
+    expect(onExportBundle).toHaveBeenCalledWith("html");
+
+    fireEvent.click(screen.getByText("Prep: Elena 1:1"));
+    expect(onPrepCalendarEvent).toHaveBeenCalledWith("evt-1");
+
+    fireEvent.click(screen.getByText("Keyboard shortcuts (?)"));
+    expect(onOpenShortcuts).toHaveBeenCalledTimes(1);
   });
 });

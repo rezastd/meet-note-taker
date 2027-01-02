@@ -7,7 +7,7 @@ use std::path::PathBuf;
 
 /// Current SQLite schema version, stored in `PRAGMA user_version`.
 /// Bump when adding a migration in `apply_migrations`.
-pub const SCHEMA_VERSION: i64 = 9;
+pub const SCHEMA_VERSION: i64 = 10;
 
 /// v1 baseline schema (shared by fresh installs and legacy `user_version = 0`
 /// upgrades before `apply_migrations` runs 1 -> 2 -> ... -> SCHEMA_VERSION).
@@ -453,6 +453,19 @@ PRAGMA foreign_keys = ON;",
                     )?;
                     conn.pragma_update(None, "user_version", 9)?;
                     version = 9;
+                }
+                9 => {
+                    Self::ensure_column(
+                        conn,
+                        "meetings",
+                        "is_pinned",
+                        "ALTER TABLE meetings ADD COLUMN is_pinned INTEGER NOT NULL DEFAULT 0;",
+                    )?;
+                    conn.execute_batch(
+                        "CREATE INDEX IF NOT EXISTS idx_meetings_pinned ON meetings(is_pinned DESC, created_at DESC);",
+                    )?;
+                    conn.pragma_update(None, "user_version", 10)?;
+                    version = 10;
                 }
                 _ => {
                     return Err(AppError::InvalidState(format!(

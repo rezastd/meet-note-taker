@@ -136,6 +136,15 @@ pub fn get_meeting_brief(
 }
 
 #[tauri::command]
+pub fn create_meeting_from_calendar_event(
+    state: State<'_, AppState>,
+    event_id: String,
+    folder_id: Option<String>,
+) -> AppResult<crate::db::MeetingDetail> {
+    calendar::create_or_open_meeting_from_calendar_event(&state.db, &event_id, folder_id.as_deref())
+}
+
+#[tauri::command]
 pub async fn connect_calendar_oauth(
     state: State<'_, AppState>,
     provider: String,

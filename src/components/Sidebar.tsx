@@ -1,11 +1,15 @@
-import React from "react";
+import React, { useMemo, useState } from "react";
 import {
+  CalendarClock,
+  CheckSquare,
   Command,
   Cpu,
   FileAudio,
+  Keyboard,
   ListChecks,
   Lock,
   PanelLeftClose,
+  Pin,
   Plus,
   Search,
   Settings,
@@ -13,8 +17,9 @@ import {
   Trash2,
   X,
 } from "lucide-react";
-import type { Folder, MeetingSummary, SemanticHit, Template } from "../types";
+import type { CalendarEvent, Folder, MeetingSummary, SemanticHit, Template } from "../types";
 import type { AudioImportQueueItem } from "../useAudioImportQueue";
+import { SidebarBulkBar } from "./SidebarBulkBar";
 import { SidebarFolders } from "./SidebarFolders";
 
 interface SidebarProps {
@@ -33,6 +38,14 @@ interface SidebarProps {
     defaultTemplateId?: string | null;
   }) => Promise<void>;
   onDeleteFolder?: (id: string) => Promise<void>;
+  onExportFolder?: (folderId: string) => void;
+  onTogglePin?: (meetingId: string, pinned: boolean) => Promise<void>;
+  onBulkMoveToFolder?: (ids: string[], folderId: string | null) => Promise<void>;
+  onBulkAddTag?: (ids: string[], tag: string) => Promise<void>;
+  onBulkExportBundle?: (ids: string[], format: "markdown" | "html") => Promise<void>;
+  onRequestBulkDelete?: (ids: string[]) => void;
+  upcomingEvents?: CalendarEvent[];
+  onPrepCalendarEvent?: (eventId: string) => Promise<void>;
   activeMeetingId: string | null;
   recordingMeetingId: string | null;
   searchQuery: string;
@@ -45,6 +58,7 @@ interface SidebarProps {
   onRequestDeleteMeeting: (meeting: MeetingSummary) => void;
   onOpenModels: () => void;
   onOpenSettings: () => void;
+  onOpenShortcuts?: () => void;
   strictLocalOnly: boolean;
   overdueActionCount?: number;
   semanticEnabled?: boolean;
@@ -65,11 +79,16 @@ function groupMeetings(items: MeetingSummary[]) {
   const startOfToday = new Date(now.getFullYear(), now.getMonth(), now.getDate()).getTime();
   const startOfYesterday = startOfToday - 86_400_000;
 
+  const pinned: MeetingSummary[] = [];
   const today: MeetingSummary[] = [];
   const yesterday: MeetingSummary[] = [];
   const earlier: MeetingSummary[] = [];
 
   for (const m of items) {
+    if (m.isPinned) {
+      pinned.push(m);
+      continue;
+    }
     const t = new Date(m.createdAt).getTime();
     if (t >= startOfToday) today.push(m);
     else if (t >= startOfYesterday) yesterday.push(m);
@@ -77,6 +96,7 @@ function groupMeetings(items: MeetingSummary[]) {
   }
 
   return [
+    { label: "Pinned", items: pinned },
     { label: "Today", items: today },
     { label: "Yesterday", items: yesterday },
     { label: "Earlier", items: earlier },
@@ -455,10 +475,14 @@ function SidebarMeetingItem({
   isActive,
   isLive,
   isEarlier,
+  isSelecting = false,
+  isSelected = false,
   dateLabelOverride,
   snippetOverride,
   citationStartMs,
   onOpenCitation,
+  onToggleSelect,
+  onTogglePin,
   onSelect,
   onRequestDelete,
 }: {
@@ -466,38 +490,64 @@ function SidebarMeetingItem({
   isActive: boolean;
   isLive: boolean;
   isEarlier: boolean;
+  isSelecting?: boolean;
+  isSelected?: boolean;
   dateLabelOverride?: string;
   snippetOverride?: string;
   citationStartMs?: number | null;
   onOpenCitation?: (meetingId: string, startMs: number | null) => void;
+  onToggleSelect?: (id: string) => void;
+  onTogglePin?: (meetingId: string, pinned: boolean) => Promise<void>;
   onSelect: (id: string) => void;
   onRequestDelete: (meeting: MeetingSummary) => void;
 }) {
   const snippet = snippetOverride || meeting.preview;
+  const handleRowActivate = () => {
+    if (isSelecting) {
+      if (!isLive && onToggleSelect) onToggleSelect(meeting.id);
+      return;
+    }
+    onSelect(meeting.id);
+  };
+
   return (
     <div
-      onClick={() => onSelect(meeting.id)}
+      onClick={handleRowActivate}
       role="button"
       tabIndex={0}
       onKeyDown={(e) => {
         if (e.key === "Enter" || e.key === " ") {
           e.preventDefault();
-          onSelect(meeting.id);
+          handleRowActivate();
         }
       }}
       className="group relative px-2.5 py-2 rounded-lg cursor-pointer transition-colors"
       style={{
-        backgroundColor: isActive ? "var(--bg-active)" : "transparent",
+        backgroundColor: isSelected
+          ? "var(--accent-subtle)"
+          : isActive
+            ? "var(--bg-active)"
+            : "transparent",
       }}
       onMouseEnter={(e) => {
-        if (!isActive) e.currentTarget.style.backgroundColor = "var(--bg-hover)";
+        if (!isActive && !isSelected) e.currentTarget.style.backgroundColor = "var(--bg-hover)";
       }}
       onMouseLeave={(e) => {
-        if (!isActive) e.currentTarget.style.backgroundColor = "transparent";
+        if (!isActive && !isSelected) e.currentTarget.style.backgroundColor = "transparent";
       }}
     >
       <div className="flex items-center justify-between gap-2">
         <div className="flex items-center gap-1.5 min-w-0">
+          {isSelecting && !isLive && onToggleSelect && (
+            <input
+              type="checkbox"
+              checked={isSelected}
+              aria-label={`Select ${meeting.title}`}
+              onClick={(e) => e.stopPropagation()}
+              onChange={() => onToggleSelect(meeting.id)}
+              className="w-3.5 h-3.5 shrink-0 cursor-pointer accent-[var(--accent)]"
+            />
+          )}
           {isLive && (
             <span
               className="w-2 h-2 rounded-full shrink-0 animate-pulse"
@@ -518,7 +568,27 @@ function SidebarMeetingItem({
           <span className="text-[11.5px]" style={{ color: "var(--ink-muted)" }}>
             {dateLabelOverride ?? formatShortTime(meeting.createdAt, isEarlier)}
           </span>
-          {!isLive && (
+          {!isSelecting && onTogglePin && (
+            <button
+              type="button"
+              aria-label={meeting.isPinned ? `Unpin ${meeting.title}` : `Pin ${meeting.title}`}
+              aria-pressed={meeting.isPinned}
+              title={meeting.isPinned ? "Unpin meeting" : "Pin meeting"}
+              onClick={(e) => {
+                e.stopPropagation();
+                void onTogglePin(meeting.id, !meeting.isPinned);
+              }}
+              className={`p-0.5 rounded transition-opacity cursor-pointer ${
+                meeting.isPinned
+                  ? "opacity-100"
+                  : "opacity-0 group-hover:opacity-100 focus:opacity-100"
+              }`}
+              style={{ color: meeting.isPinned ? "var(--accent)" : "var(--ink-muted)" }}
+            >
+              <Pin className="w-3 h-3" aria-hidden="true" />
+            </button>
+          )}
+          {!isSelecting && !isLive && (
             <button
               type="button"
               aria-label="Delete meeting"
@@ -526,10 +596,10 @@ function SidebarMeetingItem({
                 e.stopPropagation();
                 onRequestDelete(meeting);
               }}
-              className="opacity-0 group-hover:opacity-100 p-0.5 rounded transition-opacity cursor-pointer"
+              className="opacity-0 group-hover:opacity-100 focus:opacity-100 p-0.5 rounded transition-opacity cursor-pointer"
               style={{ color: "var(--ink-muted)" }}
             >
-              <Trash2 className="w-3.5 h-3.5" />
+              <Trash2 className="w-3.5 h-3.5" aria-hidden="true" />
             </button>
           )}
         </div>
@@ -574,6 +644,10 @@ function SidebarMeetingList({
   selectedFolderId,
   activeMeetingId,
   recordingMeetingId,
+  isSelecting,
+  selectedIds,
+  onToggleSelect,
+  onTogglePin,
   onSelectTag,
   onSelectFolder,
   onSelectMeeting,
@@ -589,6 +663,10 @@ function SidebarMeetingList({
   selectedFolderId?: string | null;
   activeMeetingId: string | null;
   recordingMeetingId: string | null;
+  isSelecting: boolean;
+  selectedIds: Set<string>;
+  onToggleSelect: (id: string) => void;
+  onTogglePin?: (meetingId: string, pinned: boolean) => Promise<void>;
   onSelectTag: (tag: string | null) => void;
   onSelectFolder?: (folderId: string | null) => void;
   onSelectMeeting: (id: string) => void;
@@ -640,10 +718,14 @@ function SidebarMeetingList({
                   isActive={m.id === activeMeetingId}
                   isLive={m.id === recordingMeetingId}
                   isEarlier={false}
+                  isSelecting={isSelecting}
+                  isSelected={selectedIds.has(m.id)}
                   dateLabelOverride={formatInlineDate(m.createdAt)}
                   snippetOverride={hit?.snippet}
                   citationStartMs={hit?.startMs ?? null}
                   onOpenCitation={onOpenCitation}
+                  onToggleSelect={onToggleSelect}
+                  onTogglePin={onTogglePin}
                   onSelect={onSelectMeeting}
                   onRequestDelete={onRequestDeleteMeeting}
                 />
@@ -669,7 +751,11 @@ function SidebarMeetingList({
                 meeting={m}
                 isActive={m.id === activeMeetingId}
                 isLive={m.id === recordingMeetingId}
-                isEarlier={group.label === "Earlier"}
+                isEarlier={group.label === "Earlier" || group.label === "Pinned"}
+                isSelecting={isSelecting}
+                isSelected={selectedIds.has(m.id)}
+                onToggleSelect={onToggleSelect}
+                onTogglePin={onTogglePin}
                 onSelect={onSelectMeeting}
                 onRequestDelete={onRequestDeleteMeeting}
               />
@@ -681,12 +767,74 @@ function SidebarMeetingList({
   );
 }
 
+function SidebarUpcomingEvents({
+  events,
+  onPrepCalendarEvent,
+}: {
+  events: CalendarEvent[];
+  onPrepCalendarEvent?: (eventId: string) => Promise<void>;
+}) {
+  if (events.length === 0) return null;
+
+  const formatTime = (iso: string) =>
+    new Date(iso).toLocaleString([], {
+      weekday: "short",
+      hour: "numeric",
+      minute: "2-digit",
+    });
+
+  return (
+    <details className="mx-2 mb-2 rounded-xl border px-2.5 py-1.5" style={{ borderColor: "var(--border-hairline)", backgroundColor: "var(--bg-surface)" }}>
+      <summary
+        className="text-[11.5px] font-medium uppercase tracking-wider cursor-pointer select-none py-0.5"
+        style={{ color: "var(--ink-muted)" }}
+      >
+        <span className="inline-flex items-center gap-1.5 align-middle">
+          <CalendarClock className="w-3.5 h-3.5 shrink-0" aria-hidden="true" />
+          Upcoming ({events.length})
+        </span>
+      </summary>
+      <div className="pt-1.5 pb-0.5 space-y-1.5 max-h-[160px] overflow-y-auto">
+        {events.slice(0, 5).map((event) => (
+          <div key={event.id} className="flex items-center justify-between gap-2 text-[12px]">
+            <div className="min-w-0">
+              <div className="truncate font-medium" style={{ color: "var(--ink-primary)" }}>
+                {event.title}
+              </div>
+              <div className="truncate text-[11px]" style={{ color: "var(--ink-muted)" }}>
+                {formatTime(event.startAt)}
+              </div>
+            </div>
+            {onPrepCalendarEvent && (
+              <button
+                type="button"
+                onClick={() => void onPrepCalendarEvent(event.id)}
+                aria-label={`Prep note for ${event.title}`}
+                className="px-2 py-0.5 rounded-md border text-[11px] font-medium shrink-0 cursor-pointer"
+                style={{
+                  backgroundColor: "var(--bg-canvas)",
+                  borderColor: "var(--border-hairline)",
+                  color: "var(--accent)",
+                }}
+              >
+                Prep
+              </button>
+            )}
+          </div>
+        ))}
+      </div>
+    </details>
+  );
+}
+
 function SidebarFooter({
   onOpenModels,
   onOpenSettings,
+  onOpenShortcuts,
 }: {
   onOpenModels: () => void;
   onOpenSettings: () => void;
+  onOpenShortcuts?: () => void;
 }) {
   return (
     <div
@@ -701,7 +849,7 @@ function SidebarFooter({
         onMouseEnter={(e) => (e.currentTarget.style.backgroundColor = "var(--bg-hover)")}
         onMouseLeave={(e) => (e.currentTarget.style.backgroundColor = "transparent")}
       >
-        <Cpu className="w-3.5 h-3.5 shrink-0" />
+        <Cpu className="w-3.5 h-3.5 shrink-0" aria-hidden="true" />
         Models
       </button>
       <button
@@ -712,9 +860,23 @@ function SidebarFooter({
         onMouseEnter={(e) => (e.currentTarget.style.backgroundColor = "var(--bg-hover)")}
         onMouseLeave={(e) => (e.currentTarget.style.backgroundColor = "transparent")}
       >
-        <Settings className="w-3.5 h-3.5 shrink-0" />
+        <Settings className="w-3.5 h-3.5 shrink-0" aria-hidden="true" />
         Settings
       </button>
+      {onOpenShortcuts && (
+        <button
+          type="button"
+          onClick={onOpenShortcuts}
+          aria-label="Keyboard shortcuts"
+          title="Keyboard shortcuts (?)"
+          className="p-1.5 rounded-lg transition-colors cursor-pointer shrink-0"
+          style={{ color: "var(--ink-secondary)" }}
+          onMouseEnter={(e) => (e.currentTarget.style.backgroundColor = "var(--bg-hover)")}
+          onMouseLeave={(e) => (e.currentTarget.style.backgroundColor = "transparent")}
+        >
+          <Keyboard className="w-3.5 h-3.5 shrink-0" aria-hidden="true" />
+        </button>
+      )}
     </div>
   );
 }
@@ -730,6 +892,14 @@ export const Sidebar: React.FC<SidebarProps> = ({
   onSelectFolder,
   onUpsertFolder,
   onDeleteFolder,
+  onExportFolder,
+  onTogglePin,
+  onBulkMoveToFolder,
+  onBulkAddTag,
+  onBulkExportBundle,
+  onRequestBulkDelete,
+  upcomingEvents = [],
+  onPrepCalendarEvent,
   activeMeetingId,
   recordingMeetingId,
   searchQuery,
@@ -742,6 +912,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
   onRequestDeleteMeeting,
   onOpenModels,
   onOpenSettings,
+  onOpenShortcuts,
   strictLocalOnly,
   overdueActionCount = 0,
   semanticEnabled = false,
@@ -756,22 +927,51 @@ export const Sidebar: React.FC<SidebarProps> = ({
   onCancelImport,
   onClearFinishedImports,
 }) => {
+  const [isSelecting, setIsSelecting] = useState(false);
+  const [selectedIds, setSelectedIds] = useState<Set<string>>(() => new Set());
+
+  const visibleMeetings = useMemo(
+    () =>
+      meetings.filter((m) => {
+        if (selectedFolderId === "__unfiled__") {
+          if (m.folderId) return false;
+        } else if (selectedFolderId && m.folderId !== selectedFolderId) {
+          return false;
+        }
+        if (selectedTag && !m.tags.includes(selectedTag)) {
+          return false;
+        }
+        return true;
+      }),
+    [meetings, selectedFolderId, selectedTag]
+  );
+
   if (!isOpen) return null;
 
-  const visibleMeetings = meetings.filter((m) => {
-    if (selectedFolderId === "__unfiled__") {
-      if (m.folderId) return false;
-    } else if (selectedFolderId && m.folderId !== selectedFolderId) {
-      return false;
-    }
-    if (selectedTag && !m.tags.includes(selectedTag)) {
-      return false;
-    }
-    return true;
-  });
   const groups = isSemanticActive ? [] : groupMeetings(visibleMeetings);
   const hasFilter = Boolean(searchQuery.trim() || selectedTag || selectedFolderId);
   const actionsActive = workspaceMode === "actions";
+  const hasBulkActions = Boolean(
+    onBulkMoveToFolder || onBulkAddTag || onBulkExportBundle || onRequestBulkDelete
+  );
+  const selectableIds = visibleMeetings
+    .filter((m) => m.id !== recordingMeetingId)
+    .map((m) => m.id);
+  const activeSelectedIds = selectableIds.filter((id) => selectedIds.has(id));
+
+  const toggleSelect = (id: string) => {
+    setSelectedIds((prev) => {
+      const next = new Set(prev);
+      if (next.has(id)) next.delete(id);
+      else next.add(id);
+      return next;
+    });
+  };
+
+  const exitSelection = () => {
+    setIsSelecting(false);
+    setSelectedIds(new Set());
+  };
 
   return (
     <aside
@@ -806,6 +1006,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
           onSelectFolder={onSelectFolder}
           onUpsertFolder={onUpsertFolder}
           onDeleteFolder={onDeleteFolder}
+          onExportFolder={onExportFolder}
         />
       )}
       {onOpenActionItems ? (
@@ -866,6 +1067,65 @@ export const Sidebar: React.FC<SidebarProps> = ({
         onCancel={onCancelImport}
         onClearFinished={onClearFinishedImports}
       />
+      <SidebarUpcomingEvents
+        events={upcomingEvents}
+        onPrepCalendarEvent={onPrepCalendarEvent}
+      />
+      {hasBulkActions && visibleMeetings.length > 0 && (
+        <div className="px-3 pb-1 flex items-center justify-between gap-2">
+          <span
+            className="text-[11px] font-medium uppercase tracking-wider"
+            style={{ color: "var(--ink-muted)" }}
+          >
+            Meetings
+          </span>
+          <button
+            type="button"
+            aria-pressed={isSelecting}
+            onClick={() => {
+              if (isSelecting) exitSelection();
+              else setIsSelecting(true);
+            }}
+            className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded text-[11px] cursor-pointer transition-colors"
+            style={{
+              backgroundColor: isSelecting ? "var(--bg-active)" : "transparent",
+              color: isSelecting ? "var(--accent)" : "var(--ink-secondary)",
+            }}
+          >
+            <CheckSquare className="w-3 h-3" aria-hidden="true" />
+            {isSelecting ? "Done" : "Select"}
+          </button>
+        </div>
+      )}
+      {isSelecting && (
+        <SidebarBulkBar
+          selectedCount={activeSelectedIds.length}
+          totalSelectableCount={selectableIds.length}
+          folders={folders}
+          onSelectAll={() => setSelectedIds(new Set(selectableIds))}
+          onClearSelection={() => setSelectedIds(new Set())}
+          onExitSelection={exitSelection}
+          onMoveToFolder={async (folderId) => {
+            if (!onBulkMoveToFolder || activeSelectedIds.length === 0) return;
+            await onBulkMoveToFolder(activeSelectedIds, folderId);
+            exitSelection();
+          }}
+          onAddTag={async (tag) => {
+            if (!onBulkAddTag || activeSelectedIds.length === 0) return;
+            await onBulkAddTag(activeSelectedIds, tag);
+            exitSelection();
+          }}
+          onExportBundle={async (format) => {
+            if (!onBulkExportBundle || activeSelectedIds.length === 0) return;
+            await onBulkExportBundle(activeSelectedIds, format);
+          }}
+          onRequestDelete={() => {
+            if (!onRequestBulkDelete || activeSelectedIds.length === 0) return;
+            onRequestBulkDelete(activeSelectedIds);
+            exitSelection();
+          }}
+        />
+      )}
       <SidebarMeetingList
         groups={groups}
         flatMeetings={visibleMeetings}
@@ -876,13 +1136,21 @@ export const Sidebar: React.FC<SidebarProps> = ({
         selectedFolderId={selectedFolderId}
         activeMeetingId={actionsActive ? null : activeMeetingId}
         recordingMeetingId={recordingMeetingId}
+        isSelecting={isSelecting}
+        selectedIds={selectedIds}
+        onToggleSelect={toggleSelect}
+        onTogglePin={onTogglePin}
         onSelectTag={onSelectTag}
         onSelectFolder={onSelectFolder}
         onSelectMeeting={onSelectMeeting}
         onRequestDeleteMeeting={onRequestDeleteMeeting}
         onOpenCitation={onOpenCitation}
       />
-      <SidebarFooter onOpenModels={onOpenModels} onOpenSettings={onOpenSettings} />
+      <SidebarFooter
+        onOpenModels={onOpenModels}
+        onOpenSettings={onOpenSettings}
+        onOpenShortcuts={onOpenShortcuts}
+      />
     </aside>
   );
 };

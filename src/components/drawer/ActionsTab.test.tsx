@@ -38,6 +38,7 @@ function makeMeeting(items: ActionItem[]): MeetingDetail {
     sourceType: "live",
     tags: [],
     folderId: null,
+    isPinned: false,
     speakers: [],
     segments: [],
     qaMessages: [],

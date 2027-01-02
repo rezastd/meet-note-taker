@@ -965,7 +965,7 @@ mod tests {
         let db = Database::open_in_memory().unwrap();
         let conn = db.writer.lock().unwrap();
         assert_eq!(Database::schema_version(&conn).unwrap(), SCHEMA_VERSION);
-        assert_eq!(SCHEMA_VERSION, 9);
+        assert_eq!(SCHEMA_VERSION, 10);
         drop(conn);
         let meeting = db
             .create_meeting(Some("Fresh Sync".into()), "live", false, None, None, None)
@@ -2026,7 +2026,7 @@ mod tests {
 
         let db = Database::open(&path).unwrap();
         let conn = db.writer.lock().unwrap();
-        assert_eq!(Database::schema_version(&conn).unwrap(), 9);
+        assert_eq!(Database::schema_version(&conn).unwrap(), SCHEMA_VERSION);
         drop(conn);
         assert!(dir.join("folio.db.pre-migration-v8").is_file());
 
@@ -2142,5 +2142,101 @@ mod tests {
             .unwrap();
         assert_eq!(updated.label.chars().count(), 160);
         assert!(db.update_bookmark("missing-id", "Nope").is_err());
+    }
+
+    #[test]
+    fn migrates_v9_to_v10_with_is_pinned_and_bulk_ops() {
+        let dir = temp_db_dir("folio_test_db_v9_v10");
+        let path = dir.join("folio.db");
+        let old_id = {
+            let db = Database::open(&path).unwrap();
+            db.create_meeting(Some("V9 Older".into()), "live", false, None, None, None)
+                .unwrap()
+                .id
+        };
+        {
+            let conn = Connection::open(&path).unwrap();
+            conn.execute_batch(
+                "DROP INDEX IF EXISTS idx_meetings_pinned; \
+                 ALTER TABLE meetings DROP COLUMN is_pinned;",
+            )
+            .unwrap();
+            conn.pragma_update(None, "user_version", 9).unwrap();
+        }
+        assert_eq!(raw_user_version(&path), 9);
+
+        let db = Database::open(&path).unwrap();
+        let conn = db.writer.lock().unwrap();
+        assert_eq!(Database::schema_version(&conn).unwrap(), SCHEMA_VERSION);
+        assert_eq!(SCHEMA_VERSION, 10);
+        drop(conn);
+        assert!(dir.join("folio.db.pre-migration-v9").is_file());
+
+        // Existing meeting defaults to unpinned.
+        assert!(!db.get_meeting(&old_id).unwrap().is_pinned);
+
+        // Create two newer meetings; pin the oldest and confirm it sorts first.
+        let m2 = db
+            .create_meeting(Some("Middle".into()), "live", false, None, None, None)
+            .unwrap();
+        let m3 = db
+            .create_meeting(Some("Newest".into()), "live", false, None, None, None)
+            .unwrap();
+        let pinned = db.set_meeting_pinned(&old_id, true).unwrap();
+        assert!(pinned.is_pinned);
+
+        let ordered = db.list_meetings(None).unwrap();
+        assert_eq!(ordered[0].id, old_id);
+        assert!(ordered[0].is_pinned);
+
+        // Bulk move to folder (deduping IDs).
+        let folder = db
+            .upsert_folder(None, "Bulk Folder".into(), None, None)
+            .unwrap();
+        let moved = db
+            .bulk_set_meetings_folder(
+                &[old_id.clone(), m2.id.clone(), old_id.clone()],
+                Some(&folder.id),
+            )
+            .unwrap();
+        assert_eq!(moved, 2);
+        assert_eq!(
+            db.get_meeting(&old_id).unwrap().folder_id.as_deref(),
+            Some(folder.id.as_str())
+        );
+        assert_eq!(
+            db.get_meeting(&m2.id).unwrap().folder_id.as_deref(),
+            Some(folder.id.as_str())
+        );
+        assert!(db.get_meeting(&m3.id).unwrap().folder_id.is_none());
+
+        // Bulk add tag (dedupes and rebuilds FTS).
+        let tagged = db
+            .bulk_add_tag_to_meetings(&[old_id.clone(), m2.id.clone()], " Q1-Review ")
+            .unwrap();
+        assert_eq!(tagged, 2);
+        // Re-adding same tag is idempotent.
+        let tagged_again = db
+            .bulk_add_tag_to_meetings(&[old_id.clone(), m2.id.clone()], "q1-review")
+            .unwrap();
+        assert_eq!(tagged_again, 0);
+        assert!(db
+            .get_meeting(&old_id)
+            .unwrap()
+            .tags
+            .contains(&"q1-review".into()));
+
+        // Bulk delete removes targeted rows and returns audio paths.
+        db.set_meeting_audio_and_status(&m2.id, Some("/tmp/demo-m2.wav"), Some(12), "ready")
+            .unwrap();
+        let (deleted_count, audio_paths) = db
+            .bulk_delete_meetings(&[m2.id.clone(), m3.id.clone(), m2.id.clone()])
+            .unwrap();
+        assert_eq!(deleted_count, 2);
+        assert_eq!(audio_paths, vec!["/tmp/demo-m2.wav".to_string()]);
+        assert_eq!(db.list_meetings(None).unwrap().len(), 1);
+        assert_eq!(db.list_meetings(None).unwrap()[0].id, old_id);
+
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

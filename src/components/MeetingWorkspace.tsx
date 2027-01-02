@@ -46,6 +46,7 @@ interface MeetingWorkspaceProps {
   onExportAudio: () => Promise<void>;
   onAddPlaybackBookmark?: (timestampMs: number) => void;
   onRestoreRevision?: (meetingId: string, revisionId: string) => Promise<void>;
+  onTogglePin?: (meetingId: string, pinned: boolean) => Promise<void>;
   currentTimestampSecs?: number | null;
   syncTargets: SyncTarget[];
   syncStates: MeetingSyncState[];
@@ -85,6 +86,7 @@ export const MeetingWorkspace: React.FC<MeetingWorkspaceProps> = ({
   onExportAudio,
   onAddPlaybackBookmark,
   onRestoreRevision,
+  onTogglePin,
   currentTimestampSecs = null,
   syncTargets,
   syncStates,
@@ -207,6 +209,7 @@ export const MeetingWorkspace: React.FC<MeetingWorkspaceProps> = ({
             allTags={allTags}
             folders={folders}
             onUpdateMeeting={onUpdateMeeting}
+            onTogglePin={onTogglePin}
           />
 
           {audioSrc && (
